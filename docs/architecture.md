@@ -15,6 +15,7 @@ The "Brain" of the engine. It implements the `winit::ApplicationHandler` trait.
 - **Responsibility:** Orchestrates the application lifecycle (Initialization, Update Loop, Render Loop, Shutdown) and manages the `TimeManager`.
 - **Behavior:** Owns the sub-systems and safely routes OS events to the platform and graphics modules.
 - **Commands:** Buffers the game's draw calls as `DrawCommand`s and texture loads as `TextureRequest`s, then dispatches them to the renderer each frame.
+- **Text:** Rasterises glyphs with `ab_glyph` into atlas pages the renderer treats as ordinary textures, and lays strings out as quads on the current layer.
 - **Headless Mode:** `HeadlessRuntime` drives only the fixed-update loop, with no window or GPU, so the same `Game` runs unmodified as a dedicated server.
 
 ## 3\. Graphics Layer (`redixel-renderer`)

@@ -23,12 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `Camera2d`: position, zoom and rotation, with `screen_to_world` to find the world point under the mouse.
   - `Camera3d`: position, target and a perspective or orthographic `Projection`, with `screen_to_ray` for picking.
 - **Core:** `Layer` and `GameContext::set_layer`: any number of 2D layers, drawn in ascending order, each with its own camera. Layers below zero draw behind the 3D scene; draws land on `Layer::WORLD` unless told otherwise.
+- **Core:** text, with `GameContext::load_font`, `draw_text` and `measure_text`: any TrueType or OpenType font, on any layer and at any size. Scripts that need shaping, such as Arabic, are not supported.
+- **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
-- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E, and L moves the hearts to the interface layer.
+- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E, and L moves the hearts to the interface layer and T shows text.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d` and `set_layer` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text` and `measure_text` as required methods. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.

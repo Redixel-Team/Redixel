@@ -520,6 +520,7 @@ impl<G: Game> Runtime<G> {
         Self::upload_sounds(state.audio.as_mut(), &mut state.sim.context);
 
         profile::phase("dispatch");
+        state.renderer.set_cameras(state.sim.context.cameras);
         state.renderer.swap_batch_2d(&mut state.sim.context.batch_2d);
         for cmd in state.sim.context.drain_commands() {
             match cmd {

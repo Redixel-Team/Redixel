@@ -21,7 +21,7 @@ use super::{
     texture::TextureRegistry,
 };
 use crate::{
-    config::{RendererConfig, frame_uniforms},
+    config::{Cameras, RendererConfig, frame_uniforms},
     quad::Batch2d,
     shader::GlobalUniforms,
 };
@@ -44,6 +44,7 @@ pub struct Renderer {
     textures:   TextureRegistry,
     queue:      DrawQueue,
     buffers_2d: Batch2dBuffers,
+    cameras:    Cameras,
 }
 
 impl Renderer {
@@ -65,6 +66,7 @@ impl Renderer {
                 batch_3d: MeshBatch::new(),
             },
             buffers_2d: Batch2dBuffers::new(),
+            cameras: Cameras::default(),
         })
     }
 
@@ -127,6 +129,11 @@ impl Renderer {
         self.queue.clear = color;
     }
 
+    /// Sets where frames are seen from, until changed again.
+    pub fn set_cameras(&mut self, cameras: Cameras) {
+        self.cameras = cameras;
+    }
+
     /// Queues a filled rectangle.
     pub fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
         self.queue.batch_2d.push_rect(position, size, color);
@@ -150,12 +157,12 @@ impl Renderer {
         batch.clear();
     }
 
-    /// Queues a filled triangle in 3D view space.
+    /// Queues a filled triangle in the 3D world.
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         self.queue.batch_3d.draw_triangle_3d(p1, p2, p3, color);
     }
 
-    /// Queues a textured triangle in 3D view space.
+    /// Queues a textured triangle in the 3D world.
     pub fn draw_triangle_3d_textured(&mut self, points: [Vec3; 3], uvs: [Vec2; 3], texture: TextureId, tint: Color) {
         self.queue
             .batch_3d
@@ -170,7 +177,7 @@ impl Renderer {
     /// it could reach a draw call.
     fn update_uniforms(&self, time: f32) {
         let (w, h): (u32, u32) = self.surface_size();
-        let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) = frame_uniforms(w, h, time);
+        let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) = frame_uniforms(w, h, time, &self.cameras);
         self.pipeline.globals_2d.update(&self.device.queue, &uniforms_2d);
         self.pipeline.globals_3d.update(&self.device.queue, &uniforms_3d);
     }

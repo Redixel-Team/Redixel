@@ -2,6 +2,7 @@
 //! `AudioManager` traits and `RedixelError`.
 
 pub mod audio;
+pub mod camera;
 pub mod error;
 pub mod game;
 pub mod input;
@@ -9,6 +10,7 @@ pub mod net;
 pub mod texture;
 
 pub use audio::{AudioChannel, AudioConfig, AudioManager, MusicOptions, NoOpAudio, SoundId};
+pub use camera::{Camera2d, Camera3d, Projection, Ray};
 pub use error::RedixelError;
 pub use game::{Game, GameContext, InputBind, InputQuery};
 pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton};

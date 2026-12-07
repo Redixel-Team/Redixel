@@ -25,10 +25,10 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 
 - [x] **Vertex & Index Buffers:** `Vertex` carries position, colour, and UV; geometry is uploaded through growable vertex and index buffers and drawn indexed ([#40]).
 - [x] **Math Library:** Custom Linear Algebra module (`Vec2`, `Vec3`, `Mat4`, orthographic and perspective projections, `Color`).
-- [ ] **Math Extensions:** `look_at`, rotations around X/Y, matrix inverse, and quaternions — needed by a 3D camera and model transforms.
+- [ ] **Math Extensions:** Quaternions and the remaining vector and matrix helpers needed by model transforms. _(partial: `look_at`, rotations around X/Y and matrix inverse are done)_
 - [x] **Shaders & Uniforms:** `GlobalUniforms` passes the `view` and `projection` matrices, resolution, and time to the shaders ([#41]).
 - [x] **Depth Buffer:** `Depth32Float` depth testing resolves 3D occlusion per pixel; 2D content stays painter-ordered, drawn over the depth-tested scene ([#68]).
-- [ ] **Camera System:** World-to-screen transformation for both renderers — an orthographic 2D camera and a perspective 3D camera — plugged into the `projection * view` seam the shader already has; `view` is the identity today ([#42]).
+- [x] **Camera System:** `Camera2d` (position, zoom, rotation) and `Camera3d` (perspective or orthographic) drive the `view` and `projection` matrices of each renderer ([#42]).
 - [ ] **Render Targets / Framebuffers:** Create intermediate textures to allow offscreen rendering, Pixel-Perfect scaling, and Post-Processing ([#44]).
 - [x] **Texture Support:** PNG decoding via the `image` crate, uploaded to `Rgba8UnormSrgb` textures sampled with `FilterMode::Nearest`. Alpha is blended, and a failed load draws a checkerboard instead of failing ([#43]).
 - [ ] **Mipmaps:** Generate a mip chain per texture. `FilterMode::Nearest` with no mips keeps pixel art crisp at native scale and above, but a sprite minified below its native size aliases and shimmers as it moves.
@@ -65,7 +65,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Input State Machine:** Track "Just Pressed," "Held," and "Just Released" states manually.
 - [ ] **Gamepad Integration:** Integrate `gilrs` to support USB/Bluetooth controllers alongside keyboard mappings.
 - [ ] **Touchscreen Support:** Map touch events (especially for WASM/Mobile environments) seamlessly into the Input Manager. _(partial: a single touch acts as the left mouse button — no multitouch or gestures)_
-- [ ] **Coordinate Conversion:** Convert screen coordinates (pixels) to world coordinates, and unproject screen points into 3D rays.
+- [x] **Coordinate Conversion:** `Camera2d::screen_to_world` converts pixels to world coordinates, and `Camera3d::screen_to_ray` unprojects them into 3D rays ([#42]).
 
 ## **Phase 6 — Platforms**
 

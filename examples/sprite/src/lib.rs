@@ -16,6 +16,12 @@ const HEART_MARGIN: f32 = 28.0;
 const HEART_COUNT: usize = 4;
 const PANEL_PADDING: f32 = 16.0;
 
+/// How fast the arrow keys move the 2D camera, in pixels per second.
+const PAN_SPEED: f32 = 400.0;
+
+/// How fast Q and E turn the 2D camera, in radians per second.
+const TURN_SPEED: f32 = 1.5;
+
 /// Distance from the camera to the centre of the cube, along `+Z`.
 const CAMERA_DISTANCE: f32 = 4.0;
 
@@ -58,16 +64,46 @@ const FACE_UVS: [Vec2; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Action {
     Exit,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
+    TurnLeft,
+    TurnRight,
 }
 
 #[derive(Default)]
 struct Sprite {
     rotation:  f32,
+    camera:    Camera2d,
     crate_tex: Option<TextureId>,
     heart_tex: Option<TextureId>,
 }
 
 impl Sprite {
+    /// Moves the 2D camera with the arrow keys, zooms it with the mouse wheel
+    /// and turns it with Q and E. Its position is kept relative to the centre
+    /// of the surface, so untouched it shows the hearts where they would be
+    /// with no camera at all.
+    fn move_camera(&mut self, ctx: &mut dyn GameContext<Action>) {
+        let dt: f32 = ctx.delta_time() as f32;
+        let axis = |negative: Action, positive: Action| -> f32 {
+            f32::from(ctx.input().held(positive)) - f32::from(ctx.input().held(negative))
+        };
+        let pan: Vec2 = Vec2::new(axis(Action::PanLeft, Action::PanRight), axis(Action::PanUp, Action::PanDown));
+        let turn: f32 = axis(Action::TurnLeft, Action::TurnRight);
+
+        self.camera.position += pan * (PAN_SPEED * dt);
+        self.camera.rotation += turn * TURN_SPEED * dt;
+        self.camera.zoom = (self.camera.zoom * 1.1_f32.powf(ctx.input().scroll_delta().y)).clamp(0.1, 10.0);
+
+        let centre: Vec2 = Vec2::new(ctx.surface_width() as f32, ctx.surface_height() as f32) / 2.0;
+        ctx.set_camera_2d(Some(Camera2d {
+            position: centre + self.camera.position,
+            ..self.camera
+        }));
+    }
+
     /// Spins `corner` around the vertical axis and pushes it out in front of
     /// the camera.
     ///
@@ -144,6 +180,12 @@ impl Game for Sprite {
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.input_mut().bind(Action::PanLeft, KeyCode::ArrowLeft.into());
+        ctx.input_mut().bind(Action::PanRight, KeyCode::ArrowRight.into());
+        ctx.input_mut().bind(Action::PanUp, KeyCode::ArrowUp.into());
+        ctx.input_mut().bind(Action::PanDown, KeyCode::ArrowDown.into());
+        ctx.input_mut().bind(Action::TurnLeft, KeyCode::KeyQ.into());
+        ctx.input_mut().bind(Action::TurnRight, KeyCode::KeyE.into());
         log::info!("sprite::on_start");
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));
@@ -154,6 +196,8 @@ impl Game for Sprite {
         if ctx.input().just_pressed(Action::Exit) {
             ctx.exit();
         }
+
+        self.move_camera(ctx);
 
         self.rotation += (ctx.delta_time() as f32) * 0.8;
         self.rotation %= std::f32::consts::TAU;

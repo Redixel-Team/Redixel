@@ -4,6 +4,7 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 use crate::{
     InputAction, InputSource, RedixelError,
     audio::{AudioChannel, MusicOptions, SoundId},
+    camera::{Camera2d, Camera3d},
     net::NetworkManager,
     texture::TextureId,
 };
@@ -218,23 +219,42 @@ pub trait GameContext<A: InputAction> {
     /// changed again.
     fn clear_color(&mut self, color: Color);
 
+    /// Sets where the 2D world is seen from. It persists across frames until
+    /// changed again, and applies to every 2D draw of the frame, whether made
+    /// before or after.
+    ///
+    /// `None`, the default, makes the world the surface itself: coordinates
+    /// are pixels, with the origin at the top-left corner.
+    ///
+    /// [`mouse_position`](InputQuery::mouse_position) is always in surface
+    /// pixels; [`Camera2d::screen_to_world`] converts it.
+    fn set_camera_2d(&mut self, camera: Option<Camera2d>);
+
+    /// Sets where the 3D world is seen from. It persists across frames until
+    /// changed again, and applies to every 3D draw of the frame, whether made
+    /// before or after.
+    ///
+    /// The default camera sits at the origin looking down `+Z`.
+    fn set_camera_3d(&mut self, camera: Camera3d);
+
     /// Draws a filled triangle.
     ///
-    /// - `p1`, `p2`, `p3` — the three vertices, in surface pixels (y-down)
+    /// - `p1`, `p2`, `p3` — the three vertices, in 2D world units: surface
+    ///   pixels (y-down) unless [`set_camera_2d`](Self::set_camera_2d) says otherwise
     /// - `color`          — fill colour
     fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color);
 
     /// Draws a filled, axis-aligned rectangle.
     ///
-    /// - `position` — top-left corner in surface pixels (y-down)
-    /// - `size`     — width × height in pixels
+    /// - `position` — top-left corner in 2D world units (y-down)
+    /// - `size`     — width × height in 2D world units
     /// - `color`    — fill colour
     fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color);
 
     /// Draws a texture stretched across an axis-aligned rectangle.
     ///
-    /// - `position` — top-left corner in surface pixels (y-down)
-    /// - `size`     — width × height in pixels
+    /// - `position` — top-left corner in 2D world units (y-down)
+    /// - `size`     — width × height in 2D world units
     /// - `texture`  — a handle from [`load_texture`](Self::load_texture)
     ///
     /// The alpha channel is honoured, so a cut-out sprite blends against
@@ -249,17 +269,17 @@ pub trait GameContext<A: InputAction> {
     /// or fading one out through the tint's alpha.
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color);
 
-    /// Draws a filled triangle in 3D view space.
+    /// Draws a filled triangle in the 3D world.
     ///
-    /// - `p1`, `p2`, `p3` — the three vertices, in the engine's perspective
-    ///   camera's view space: camera at the origin, looking down `+Z`, `+Y`
-    ///   up (see [`Mat4::perspective`](redixel_math::Mat4::perspective))
+    /// - `p1`, `p2`, `p3` — the three vertices, as seen by the camera from
+    ///   [`set_camera_3d`](Self::set_camera_3d)
     /// - `color`          — fill colour
     fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color);
 
-    /// Draws a textured triangle in 3D view space.
+    /// Draws a textured triangle in the 3D world.
     ///
-    /// - `points`  — the three vertices, in the perspective camera's view space
+    /// - `points`  — the three vertices, as seen by the camera from
+    ///   [`set_camera_3d`](Self::set_camera_3d)
     /// - `uvs`     — where each vertex lands on the texture, `(0, 0)` at the
     ///   top-left and `(1, 1)` at the bottom-right
     /// - `texture` — a handle from [`load_texture`](Self::load_texture)

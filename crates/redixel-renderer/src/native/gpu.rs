@@ -37,6 +37,10 @@ const FRAMES_IN_FLIGHT: usize = 2;
 /// rates.
 const FRAME_LATENCY: u32 = 4;
 
+/// [`FRAME_LATENCY`] when every queued image waits its turn on screen, where
+/// each extra one delays input by a whole display refresh.
+const VSYNC_FRAME_LATENCY: u32 = 2;
+
 /// A uniform buffer and the group-0 bind group exposing it.
 struct Uniform<A: hal::Api> {
     buffer: A::Buffer,
@@ -927,8 +931,13 @@ fn surface_config(
             caps.composite_alpha_modes[0]
         };
 
+    let frame_latency: u32 = match present_mode {
+        wgt::PresentMode::Fifo | wgt::PresentMode::FifoRelaxed => VSYNC_FRAME_LATENCY,
+        _ => FRAME_LATENCY,
+    };
+
     Ok(hal::SurfaceConfiguration {
-        maximum_frame_latency: FRAME_LATENCY
+        maximum_frame_latency: frame_latency
             .clamp(*caps.maximum_frame_latency.start(), *caps.maximum_frame_latency.end()),
         present_mode,
         composite_alpha_mode,

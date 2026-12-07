@@ -122,7 +122,7 @@ impl UnitesWar {
 
     pub(super) fn start_runner_test(&mut self) {
         self.start_battle();
-        self.player_coins = 300.0;
+        self.sides[Faction::Player].coins = 300.0;
         self.clan.camera = 180.0;
         for (faction, x) in [
             (Faction::Player, 290.0),
@@ -130,8 +130,7 @@ impl UnitesWar {
             (Faction::Enemy, 1040.0),
             (Faction::Enemy, 1100.0),
         ] {
-            self.units
-                .push(Unit::new(UnitKind::Runner, faction, Vec2::new(x, 0.0), 0));
+            self.units.push(Unit::new(UnitKind::Runner, faction, Vec2::new(x, 0.0)));
         }
         self.align_forest_units();
         self.clan.notice = "TESTE DO SAQUEADOR: F6 REINICIA | ESPACO PAUSA | 1 RECRUTA".into();
@@ -154,7 +153,7 @@ mod tests {
     #[test]
     fn attack_takes_priority_over_running_and_returns_to_the_current_state() {
         let sprites = sprites();
-        let mut unit = Unit::new(UnitKind::Runner, Faction::Player, Vec2::ZERO, 0);
+        let mut unit = Unit::new(UnitKind::Runner, Faction::Player, Vec2::ZERO);
         unit.animation_time = RunnerSprites::cycle_seconds() * 0.51;
         assert_eq!(sprites.texture(&unit), sprites.idle);
         unit.moving = true;

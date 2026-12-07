@@ -3,6 +3,14 @@ use super::*;
 pub(super) const WORLD_WIDTH: f32 = 2400.0;
 pub(super) const WORLD_HEIGHT: f32 = 540.0;
 pub(super) const HERO_UNLOCK_XP: f32 = 250.0;
+pub(super) const METEOR_UNLOCK_XP: f32 = 500.0;
+pub(super) const METEOR_RADIUS: f32 = 160.0;
+pub(super) const METEOR_DAMAGE: f32 = 170.0;
+pub(super) const METEOR_TOWER_DAMAGE: f32 = 100.0;
+pub(super) const METEOR_COOLDOWN: f32 = 32.0;
+pub(super) const FURY_DURATION: f32 = 8.0;
+pub(super) const FURY_COOLDOWN: f32 = 28.0;
+pub(super) const POPULATION_CAP: usize = 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Difficulty {
@@ -71,11 +79,18 @@ pub(super) enum Spell {
     Meteor,
 }
 
+impl Spell {
+    pub(super) fn unlock_xp(self) -> f32 {
+        match self {
+            Self::Lightning => 0.0,
+            Self::Meteor => METEOR_UNLOCK_XP,
+        }
+    }
+}
+
 pub(super) struct ClanWar {
     pub(super) experience: [f32; 2],
     pub(super) reputation: u32,
-    pub(super) research: [u8; 2],
-    pub(super) enemy_research: [u8; 2],
     pub(super) difficulty: Difficulty,
     pub(super) camera: f32,
     pub(super) elapsed: f32,
@@ -96,8 +111,6 @@ impl Default for ClanWar {
         Self {
             experience: [0.0; 2],
             reputation: 0,
-            research: [0; 2],
-            enemy_research: [0; 2],
             difficulty: Difficulty::default(),
             camera: 0.0,
             elapsed: 0.0,
@@ -151,15 +164,11 @@ impl UnitesWar {
             .filter(|unit| unit.faction == faction && unit.alive())
             .map(|unit| unit.kind.population())
             .sum::<usize>()
-            + if faction == Faction::Player {
-                self.player_recruit_queue.iter().map(|kind| kind.population()).sum()
-            } else {
-                0
-            }
-    }
-
-    pub(super) fn population_cap(&self, _faction: Faction) -> usize {
-        20
+            + self.sides[faction]
+                .recruit_queue
+                .iter()
+                .map(|kind| kind.population())
+                .sum::<usize>()
     }
 
     pub(super) fn unit_unlocked(&self, kind: UnitKind, faction: Faction) -> bool {
@@ -172,10 +181,7 @@ impl UnitesWar {
     }
 
     pub(super) fn research_level(&self, faction: Faction, research: Research) -> u8 {
-        match faction {
-            Faction::Player => self.clan.research[research.index()],
-            Faction::Enemy => self.clan.enemy_research[research.index()],
-        }
+        self.sides[faction].research[research.index()]
     }
 
     pub(super) fn faction_research_cost(&self, faction: Faction, research: Research) -> f32 {
@@ -193,18 +199,12 @@ impl UnitesWar {
     pub(super) fn buy_faction_research(&mut self, faction: Faction, research: Research) -> bool {
         let level = self.research_level(faction, research);
         let cost = self.faction_research_cost(faction, research);
-        let coins = match faction {
-            Faction::Player => &mut self.player_coins,
-            Faction::Enemy => &mut self.enemy_coins,
-        };
-        if self.state != BattleState::Playing || level >= 3 || *coins < cost {
+        if self.state != BattleState::Playing || self.clan.paused || level >= 3 || self.sides[faction].coins < cost {
             return false;
         }
-        *coins -= cost;
-        match faction {
-            Faction::Player => self.clan.research[research.index()] += 1,
-            Faction::Enemy => self.clan.enemy_research[research.index()] += 1,
-        }
+        let side = &mut self.sides[faction];
+        side.coins -= cost;
+        side.research[research.index()] += 1;
         if research == Research::Armor {
             let ratio = (1.0 + (level + 1) as f32 * 0.2) / (1.0 + level as f32 * 0.2);
             for unit in self
@@ -248,9 +248,10 @@ impl UnitesWar {
     }
 
     pub(super) fn select_spell(&mut self, spell: Spell) {
-        let (cooldown, xp) = match spell {
-            Spell::Lightning => (self.spell_cooldown, 0.0),
-            Spell::Meteor => (self.clan.meteor_cooldown, 500.0),
+        let xp = spell.unlock_xp();
+        let cooldown = match spell {
+            Spell::Lightning => self.spell_cooldown,
+            Spell::Meteor => self.clan.meteor_cooldown,
         };
         if self.clan.experience[0] < xp {
             self.announce(format!("REQUER {} XP", xp as u32));
@@ -274,19 +275,21 @@ impl UnitesWar {
         let target = Vec2::new(target.x, Self::ground_at(target.x) - 24.0);
         let success = match self.clan.selected_spell {
             Some(Spell::Lightning) => self.cast_spell(target, WORLD_WIDTH, WORLD_HEIGHT),
-            Some(Spell::Meteor) if self.clan.meteor_cooldown <= 0.0 && self.clan.experience[0] >= 500.0 => {
+            Some(Spell::Meteor) if self.clan.meteor_cooldown <= 0.0 && self.clan.experience[0] >= METEOR_UNLOCK_XP => {
                 let targets: Vec<usize> = self
                     .units
                     .iter()
                     .enumerate()
-                    .filter(|(_, u)| u.alive() && u.faction == Faction::Enemy && (u.pos.x - target.x).abs() < 160.0)
+                    .filter(|(_, u)| {
+                        u.alive() && u.faction == Faction::Enemy && (u.pos.x - target.x).abs() < METEOR_RADIUS
+                    })
                     .map(|(i, _)| i)
                     .collect();
                 for index in targets {
-                    self.apply_damage(index, 170.0, 0.3);
+                    self.apply_damage(index, METEOR_DAMAGE, 0.3);
                 }
-                if (Self::castle_x(Faction::Enemy, WORLD_WIDTH) - target.x).abs() < 160.0 {
-                    self.enemy_castle.health -= 100.0;
+                if (Self::castle_x(Faction::Enemy, WORLD_WIDTH) - target.x).abs() < METEOR_RADIUS {
+                    self.sides[Faction::Enemy].castle.health -= METEOR_TOWER_DAMAGE;
                 }
                 self.effects.push(AttackEffect {
                     start: target + Vec2::new(-180.0, -370.0),
@@ -296,7 +299,7 @@ impl UnitesWar {
                     color: Color::from_rgba8(255, 158, 53, 255),
                     kind: AttackEffectKind::Meteor,
                 });
-                self.clan.meteor_cooldown = 32.0;
+                self.clan.meteor_cooldown = METEOR_COOLDOWN;
                 true
             }
             _ => false,
@@ -311,8 +314,8 @@ impl UnitesWar {
         if !self.hero.alive() || self.clan.fury_cooldown > 0.0 {
             return false;
         }
-        self.clan.fury_time = 8.0;
-        self.clan.fury_cooldown = 28.0;
+        self.clan.fury_time = FURY_DURATION;
+        self.clan.fury_cooldown = FURY_COOLDOWN;
         self.announce("GRITO DE GUERRA! DANO DO CHEFE DOBRADO");
         true
     }

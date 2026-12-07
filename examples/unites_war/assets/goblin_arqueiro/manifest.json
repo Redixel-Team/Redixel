@@ -1,9 +1,9 @@
 {
-  "source_sha256": "503be44ce7a7f3999e4307ff54e3e16f059b91ccb3bf2ee09cb4b2ce61490d04",
+  "source_sha256": "49f427d28c46dbe2b9888ac4972285e6bb2248321c41cda20585f6a845eb6d7a",
   "blender_version": "5.2.1 LTS",
   "size": 192,
   "anchor_uv": [
-    0.37104877919791035,
+    0.368893895307075,
     0.9464285424222529
   ],
   "canvas_height_ratio": 1.1237651593983173,
@@ -76,5 +76,6 @@
     ]
   },
   "facing": "right",
-  "root_motion": false
+  "root_motion": false,
+  "arrow_sha256": "28ce3aff871831953b208dcb9ab7055a545e7b76773b726904603e501afbbb49"
 }

@@ -48,6 +48,11 @@ impl UnitesWar {
             nearest_threat: f32::INFINITY,
             hero_present: self.hero.alive(),
         };
+        // Units in training already answer the current threat; count them so
+        // the composition logic does not order the same counter twice.
+        for kind in &self.sides[Faction::Enemy].recruit_queue {
+            field.own[*kind as usize] += 1.0;
+        }
         for unit in self.units.iter().filter(|unit| unit.alive()) {
             let power = unit.health.sqrt() * unit.kind.stats().damage / unit.kind.stats().cooldown;
             let distance = (home - unit.pos.x).abs();
@@ -97,13 +102,11 @@ impl UnitesWar {
                 weights[2] *= 0.35;
             }
         }
-        let available = self
-            .population_cap(Faction::Enemy)
-            .saturating_sub(self.population(Faction::Enemy));
+        let available = POPULATION_CAP.saturating_sub(self.population(Faction::Enemy));
         UnitKind::ALL
             .into_iter()
             .filter(|kind| self.unit_unlocked(*kind, Faction::Enemy) && kind.population() <= available)
-            .filter(|kind| !field.emergency() || kind.stats().cost <= self.enemy_coins)
+            .filter(|kind| !field.emergency() || kind.stats().cost <= self.sides[Faction::Enemy].coins)
             .max_by(|a, b| {
                 let score = |kind: UnitKind| weights[kind as usize] / (field.own[kind as usize] + 1.0);
                 score(*a).total_cmp(&score(*b))
@@ -121,7 +124,7 @@ impl UnitesWar {
             return false;
         }
 
-        let repair = self.enemy_castle.health < self.enemy_castle.max_health * 0.65;
+        let repair = self.sides[Faction::Enemy].castle.health < self.sides[Faction::Enemy].castle.max_health * 0.65;
         let tower = if repair {
             Some(TowerUpgrade::Repair)
         } else if difficulty == Difficulty::Scout {
@@ -156,7 +159,7 @@ impl UnitesWar {
         };
         // Save for the chosen improvement, retaining enough gold for an
         // emergency recruit. Reassess safety on every subsequent decision.
-        if self.enemy_coins >= cost + UnitKind::Runner.stats().cost {
+        if self.sides[Faction::Enemy].coins >= cost + UnitKind::Runner.stats().cost {
             let bought = if let Some(upgrade) = tower {
                 self.buy_tower_upgrade(Faction::Enemy, upgrade)
             } else {
@@ -169,7 +172,7 @@ impl UnitesWar {
         true
     }
 
-    pub(super) fn update_enemy_ai(&mut self, dt: f32, width: f32, height: f32) {
+    pub(super) fn update_enemy_ai(&mut self, dt: f32, width: f32) {
         if self.state != BattleState::Playing || self.clan.paused {
             return;
         }
@@ -183,7 +186,7 @@ impl UnitesWar {
         let field = self.enemy_battlefield(width);
         if self.clan.difficulty != Difficulty::Scout
             && field.emergency()
-            && self.enemy_castle.health < self.enemy_castle.max_health * 0.3
+            && self.sides[Faction::Enemy].castle.health < self.sides[Faction::Enemy].castle.max_health * 0.3
             && field.home_defense > 0.0
             && self.buy_tower_upgrade(Faction::Enemy, TowerUpgrade::Health)
         {
@@ -195,7 +198,7 @@ impl UnitesWar {
         if let Some(kind) = self.enemy_recruit_choice(&field) {
             // Do not squander savings on a runner just because the planned
             // guard/archer/ogre is not affordable yet.
-            self.recruit(Faction::Enemy, kind, width, height);
+            self.enqueue_recruit(Faction::Enemy, kind);
         }
     }
 
@@ -260,12 +263,22 @@ mod tests {
     }
 
     fn add(game: &mut UnitesWar, kind: UnitKind, faction: Faction, x: f32) {
-        game.units.push(Unit::new(kind, faction, Vec2::new(x, 300.0), 0));
+        game.units.push(Unit::new(kind, faction, Vec2::new(x, 300.0)));
+    }
+
+    /// Fielded enemy units followed by those still in training.
+    fn enemy_orders(game: &UnitesWar) -> Vec<UnitKind> {
+        game.units
+            .iter()
+            .filter(|unit| unit.faction == Faction::Enemy)
+            .map(|unit| unit.kind)
+            .chain(game.sides[Faction::Enemy].recruit_queue.iter().copied())
+            .collect()
     }
 
     fn decide(game: &mut UnitesWar) {
         game.enemy_think_timer = 0.0;
-        game.update_enemy_ai(0.0, WORLD_WIDTH, WORLD_HEIGHT);
+        game.update_enemy_ai(0.0, WORLD_WIDTH);
     }
 
     #[test]
@@ -275,14 +288,14 @@ mod tests {
         for x in [1100.0, 1200.0, 1300.0] {
             add(&mut game, UnitKind::Brute, Faction::Player, x);
         }
-        game.enemy_coins = 30.0;
+        game.sides[Faction::Enemy].coins = 30.0;
         decide(&mut game);
-        assert_eq!(game.enemy_coins, 30.0);
-        assert_eq!(game.units.len(), 4);
-        game.enemy_coins = 65.0;
+        assert_eq!(game.sides[Faction::Enemy].coins, 30.0);
+        assert!(game.sides[Faction::Enemy].recruit_queue.is_empty());
+        game.sides[Faction::Enemy].coins = 65.0;
         decide(&mut game);
-        assert_eq!(game.units.last().unwrap().kind, UnitKind::Archer);
-        assert_eq!(game.enemy_coins, 0.0);
+        assert_eq!(enemy_orders(&game).last(), Some(&UnitKind::Archer));
+        assert_eq!(game.sides[Faction::Enemy].coins, 0.0);
     }
 
     #[test]
@@ -291,13 +304,12 @@ mod tests {
         add(&mut game, UnitKind::Guard, Faction::Enemy, 1500.0);
         let home = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH);
         add(&mut game, UnitKind::Brute, Faction::Player, home - 100.0);
-        game.enemy_coins = 30.0;
+        game.sides[Faction::Enemy].coins = 30.0;
         game.clan.elapsed = 100.0;
         decide(&mut game);
-        assert_eq!(game.units.last().unwrap().kind, UnitKind::Runner);
-        assert_eq!(game.units.last().unwrap().faction, Faction::Enemy);
-        assert_eq!(game.enemy_coins, 0.0);
-        assert_eq!(game.clan.enemy_research, [0; 2]);
+        assert_eq!(enemy_orders(&game).last(), Some(&UnitKind::Runner));
+        assert_eq!(game.sides[Faction::Enemy].coins, 0.0);
+        assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
     }
 
     #[test]
@@ -311,9 +323,9 @@ mod tests {
             for i in 0..5 {
                 add(&mut game, opponent, Faction::Player, 1000.0 + i as f32 * 40.0);
             }
-            game.enemy_coins = 100.0;
+            game.sides[Faction::Enemy].coins = 100.0;
             decide(&mut game);
-            counters.push(game.units.last().unwrap().kind);
+            counters.push(*enemy_orders(&game).last().unwrap());
         }
         assert_eq!(counters, vec![UnitKind::Archer, UnitKind::Runner]);
     }
@@ -326,15 +338,15 @@ mod tests {
                 add(&mut game, UnitKind::Guard, Faction::Enemy, 1700.0 + i as f32 * 40.0);
             }
             game.clan.elapsed = 31.0;
-            game.enemy_coins = 130.0;
+            game.sides[Faction::Enemy].coins = 130.0;
             decide(&mut game);
             if difficulty == Difficulty::Warlord {
-                assert_eq!(game.clan.enemy_research[Research::Weapons.index()], 1);
-                assert_eq!(game.enemy_coins, 30.0);
-                assert_eq!(game.units.len(), 4);
+                assert_eq!(game.sides[Faction::Enemy].research[Research::Weapons.index()], 1);
+                assert_eq!(game.sides[Faction::Enemy].coins, 30.0);
+                assert!(game.sides[Faction::Enemy].recruit_queue.is_empty());
             } else {
-                assert_eq!(game.clan.enemy_research, [0; 2]);
-                assert_eq!(game.units.len(), 5);
+                assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
+                assert_eq!(game.sides[Faction::Enemy].recruit_queue.len(), 1);
             }
         }
     }
@@ -345,12 +357,12 @@ mod tests {
         let home = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH);
         add(&mut game, UnitKind::Guard, Faction::Enemy, home - 30.0);
         add(&mut game, UnitKind::Brute, Faction::Player, home - 100.0);
-        game.enemy_castle.health = 50.0;
-        game.enemy_coins = 130.0;
+        game.sides[Faction::Enemy].castle.health = 50.0;
+        game.sides[Faction::Enemy].coins = 130.0;
         decide(&mut game);
-        assert_eq!(game.enemy_castle.upgrades[TowerUpgrade::Health.index()], 1);
-        assert_eq!(game.enemy_castle.health, 250.0);
-        assert_eq!(game.enemy_coins, 10.0);
+        assert_eq!(game.sides[Faction::Enemy].castle.upgrades[TowerUpgrade::Health.index()], 1);
+        assert_eq!(game.sides[Faction::Enemy].castle.health, 250.0);
+        assert_eq!(game.sides[Faction::Enemy].coins, 10.0);
     }
 
     #[test]
@@ -361,18 +373,18 @@ mod tests {
         game.units[0].health *= 0.5;
         let enemy_health = game.units[0].health;
         let player_health = game.units[1].health;
-        let player_coins = game.player_coins;
-        game.enemy_coins = 100.0;
+        let player_coins = game.sides[Faction::Player].coins;
+        game.sides[Faction::Enemy].coins = 100.0;
         assert!(game.buy_faction_research(Faction::Enemy, Research::Armor));
         assert!((game.units[0].health - enemy_health * 1.2).abs() < 0.001);
         assert_eq!(game.units[1].health, player_health);
-        assert_eq!(game.player_coins, player_coins);
-        assert_eq!(game.clan.research, [0; 2]);
+        assert_eq!(game.sides[Faction::Player].coins, player_coins);
+        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
         assert!(!game.buy_faction_research(Faction::Enemy, Research::Weapons));
-        game.enemy_coins = 1000.0;
+        game.sides[Faction::Enemy].coins = 1000.0;
         assert!(game.buy_faction_research(Faction::Enemy, Research::Armor));
         assert!(game.buy_faction_research(Faction::Enemy, Research::Armor));
-        assert_eq!(game.enemy_coins, 470.0);
+        assert_eq!(game.sides[Faction::Enemy].coins, 470.0);
         assert!(!game.buy_faction_research(Faction::Enemy, Research::Armor));
         assert!(game.spawn_unit(Faction::Enemy, UnitKind::Guard, WORLD_WIDTH, WORLD_HEIGHT));
         assert!((game.units.last().unwrap().max_health - 155.0 * 1.6).abs() < 0.001);
@@ -418,31 +430,33 @@ mod tests {
         for difficulty in Difficulty::ALL {
             let mut game = game(difficulty);
             game.clan.experience[1] = 0.0;
-            game.enemy_coins = 10000.0;
+            game.sides[Faction::Enemy].coins = 10000.0;
             for _ in 0..50 {
                 decide(&mut game);
             }
-            assert!(game.population(Faction::Enemy) <= game.population_cap(Faction::Enemy));
+            assert!(game.population(Faction::Enemy) <= POPULATION_CAP);
+            let orders = enemy_orders(&game);
+            assert!(!orders.is_empty());
             assert!(
-                game.units
+                orders
                     .iter()
-                    .all(|unit| matches!(unit.kind, UnitKind::Runner | UnitKind::Guard))
+                    .all(|kind| matches!(kind, UnitKind::Runner | UnitKind::Guard))
             );
-            let coins = game.enemy_coins;
+            let coins = game.sides[Faction::Enemy].coins;
             game.clan.paused = true;
-            game.update_enemy_ai(100.0, WORLD_WIDTH, WORLD_HEIGHT);
-            assert_eq!(game.enemy_coins, coins);
+            game.update_enemy_ai(100.0, WORLD_WIDTH);
+            assert_eq!(game.sides[Faction::Enemy].coins, coins);
         }
     }
 
     #[test]
     fn enemy_research_affects_combat_without_increasing_income() {
         let mut game = game(Difficulty::Warrior);
-        game.enemy_coins = 200.0;
+        game.sides[Faction::Enemy].coins = 200.0;
         assert!(game.buy_faction_research(Faction::Enemy, Research::Weapons));
         assert!(game.buy_faction_research(Faction::Enemy, Research::Armor));
         game.update_economy(10.0);
-        assert_eq!(game.enemy_coins, 60.0);
+        assert_eq!(game.sides[Faction::Enemy].coins, 60.0);
         add(&mut game, UnitKind::Runner, Faction::Enemy, 600.0);
         add(&mut game, UnitKind::Guard, Faction::Player, 575.0);
         game.units[0].attack_cooldown = 0.0;
@@ -460,11 +474,11 @@ mod tests {
             add(&mut game, UnitKind::Guard, Faction::Enemy, x);
         }
         game.clan.elapsed = 61.0;
-        game.enemy_coins = 130.0;
+        game.sides[Faction::Enemy].coins = 130.0;
         decide(&mut game);
-        assert_eq!(game.clan.enemy_research[Research::Weapons.index()], 1);
-        assert_eq!(game.clan.enemy_research[Research::Armor.index()], 0);
-        assert_eq!(game.enemy_coins, 30.0);
+        assert_eq!(game.sides[Faction::Enemy].research[Research::Weapons.index()], 1);
+        assert_eq!(game.sides[Faction::Enemy].research[Research::Armor.index()], 0);
+        assert_eq!(game.sides[Faction::Enemy].coins, 30.0);
     }
 
     #[test]
@@ -479,8 +493,8 @@ mod tests {
                 for _ in 0..18000 {
                     game.update_battle(0.05, WORLD_WIDTH, WORLD_HEIGHT);
                     game.align_forest_units();
-                    assert!(game.enemy_coins >= 0.0);
-                    assert!(game.population(Faction::Enemy) <= game.population_cap(Faction::Enemy));
+                    assert!(game.sides[Faction::Enemy].coins >= 0.0);
+                    assert!(game.population(Faction::Enemy) <= POPULATION_CAP);
                     if game.state != BattleState::Playing {
                         break;
                     }

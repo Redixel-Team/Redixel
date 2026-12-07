@@ -116,7 +116,7 @@ impl UnitesWar {
                 rects.push((p, z));
             }
         }
-        if !self.player_recruit_queue.is_empty() {
+        if !self.sides[Faction::Player].recruit_queue.is_empty() {
             rects.push((Vec2::new(296.0 * s, height - 35.0 * s), Vec2::new(300.0, 27.0) * s));
         }
         !rects.into_iter().any(|(p, z)| Self::point_in_rect(point, p, z))
@@ -125,7 +125,7 @@ impl UnitesWar {
     fn command_locked(&self, command: &Command) -> bool {
         match command {
             Command::Recruit(kind) => !self.unit_unlocked(*kind, Faction::Player),
-            Command::Spell(Spell::Meteor) => self.clan.experience[0] < 500.0,
+            Command::Spell(Spell::Meteor) => self.clan.experience[0] < METEOR_UNLOCK_XP,
             Command::Summon => self.clan.experience[0] < HERO_UNLOCK_XP,
             Command::Advance | Command::Retreat | Command::Fury => !self.hero.alive(),
             _ => false,
@@ -160,9 +160,8 @@ impl UnitesWar {
                         ),
                         key: ["1", "2", "3", "4"][i],
                         enabled: unlocked
-                            && self.player_coins >= kind.stats().cost
-                            && self.population(Faction::Player) + kind.population()
-                                <= self.population_cap(Faction::Player),
+                            && self.sides[Faction::Player].coins >= kind.stats().cost
+                            && self.population(Faction::Player) + kind.population() <= POPULATION_CAP,
                         portrait: Some((kind, false)),
                         command: Command::Recruit(kind),
                     }
@@ -173,19 +172,19 @@ impl UnitesWar {
                     .into_iter()
                     .map(|research| Card {
                         title: research.name().into(),
-                        status: if self.clan.research[research.index()] >= 3 {
+                        status: if self.sides[Faction::Player].research[research.index()] >= 3 {
                             "MAXIMO".into()
                         } else {
                             format!(
                                 "{} OURO - NV {}",
                                 self.research_cost(research) as u32,
-                                self.clan.research[research.index()] + 1
+                                self.sides[Faction::Player].research[research.index()] + 1
                             )
                         },
                         detail: research.description().into(),
                         key: ["I", "II", "+"][research.index()],
-                        enabled: self.clan.research[research.index()] < 3
-                            && self.player_coins >= self.research_cost(research),
+                        enabled: self.sides[Faction::Player].research[research.index()] < 3
+                            && self.sides[Faction::Player].coins >= self.research_cost(research),
                         portrait: None,
                         command: Command::Research(research),
                     })
@@ -206,7 +205,7 @@ impl UnitesWar {
                         },
                         detail: upgrade.description().into(),
                         key: ["M", "V", "A", "R", "+"][upgrade.index()],
-                        enabled: level < 3 && self.player_coins >= cost,
+                        enabled: level < 3 && self.sides[Faction::Player].coins >= cost,
                         portrait: None,
                         command: Command::Tower(upgrade),
                     }
@@ -225,7 +224,7 @@ impl UnitesWar {
                     "METEORO",
                     "E",
                     self.clan.meteor_cooldown,
-                    self.clan.experience[0] >= 500.0,
+                    self.clan.experience[0] >= METEOR_UNLOCK_XP,
                     Command::Spell(Spell::Meteor),
                     "EXPLOSAO EM AREA. TAMBEM ATINGE A TORRE.",
                 ),
@@ -235,7 +234,11 @@ impl UnitesWar {
             .map(|(i, (title, key, cooldown, unlocked, command, detail))| Card {
                 title: title.into(),
                 status: if !unlocked {
-                    if i == 1 { "500 XP".into() } else { "REQUER CHEFE".into() }
+                    if i == 1 {
+                        format!("{} XP", METEOR_UNLOCK_XP as u32)
+                    } else {
+                        "REQUER CHEFE".into()
+                    }
                 } else if cooldown > 0.0 {
                     format!("{} S", cooldown.ceil() as u32)
                 } else {
@@ -252,7 +255,7 @@ impl UnitesWar {
                 Card {
                     title: "CONVOCAR CHEFE".into(),
                     status: if self.clan.experience[0] < HERO_UNLOCK_XP {
-                        "250 XP".into()
+                        format!("{} XP", HERO_UNLOCK_XP as u32)
                     } else if self.hero.alive() {
                         "EM CAMPO".into()
                     } else if self.hero.summoned {
@@ -387,13 +390,9 @@ impl UnitesWar {
         let mouse = ctx.input().mouse_position();
         ctx.draw_rect(Vec2::ZERO, Vec2::new(width, 38.0 * s), Color::from_rgba8(25, 31, 25, 225));
         for (i, value) in [
-            format!("OURO  {}", self.player_coins as u32),
+            format!("OURO  {}", self.sides[Faction::Player].coins as u32),
             format!("XP  {}", self.clan.experience[0] as u32),
-            format!(
-                "POP  {}/{}",
-                self.population(Faction::Player),
-                self.population_cap(Faction::Player)
-            ),
+            format!("POP  {}/{}", self.population(Faction::Player), POPULATION_CAP),
             format!("REP  {}", self.clan.reputation),
         ]
         .into_iter()
@@ -610,12 +609,16 @@ impl UnitesWar {
                 gold(),
             );
         }
-        if let Some(kind) = self.player_recruit_queue.front() {
+        if let Some(kind) = self.sides[Faction::Player].recruit_queue.front() {
             let p = Vec2::new(296.0 * s, height - 35.0 * s);
             Self::wood_panel(ctx, p, Vec2::new(300.0, 27.0) * s, s, false);
             Self::draw_text(
                 ctx,
-                &format!("TREINANDO {}  -  FILA {}", kind.name(), self.player_recruit_queue.len()),
+                &format!(
+                    "TREINANDO {}  -  FILA {}",
+                    kind.name(),
+                    self.sides[Faction::Player].recruit_queue.len()
+                ),
                 p + Vec2::new(8.0, 7.0) * s,
                 0.95 * s,
                 text_color(),
@@ -624,7 +627,7 @@ impl UnitesWar {
                 ctx,
                 p + Vec2::new(8.0, 20.0) * s,
                 Vec2::new(284.0, 3.0) * s,
-                1.0 - self.player_recruit_timer / PLAYER_RECRUIT_INTERVAL,
+                1.0 - self.sides[Faction::Player].recruit_timer / RECRUIT_INTERVAL,
                 gold(),
             );
         }
@@ -711,11 +714,11 @@ mod tests {
             click_tab(&mut game, i);
             assert!(game.clan.panel_open);
             assert_eq!(game.clan.tab, tab);
-            assert_eq!(game.player_coins, STARTING_COINS);
+            assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
         }
         click_tab(&mut game, 4);
         assert!(!game.clan.panel_open);
-        assert!(game.player_recruit_queue.is_empty());
+        assert!(game.sides[Faction::Player].recruit_queue.is_empty());
     }
 
     #[test]
@@ -723,14 +726,17 @@ mod tests {
         let mut game = UnitesWar::new();
         game.start_battle();
         click_card(&mut game, 0);
-        assert!(game.player_recruit_queue.is_empty());
+        assert!(game.sides[Faction::Player].recruit_queue.is_empty());
         click_tab(&mut game, 0);
         click_card(&mut game, 0);
-        assert_eq!(game.player_recruit_queue.len(), 1);
-        assert_eq!(game.player_coins, STARTING_COINS - UnitKind::Runner.stats().cost);
+        assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
+        assert_eq!(
+            game.sides[Faction::Player].coins,
+            STARTING_COINS - UnitKind::Runner.stats().cost
+        );
         click_tab(&mut game, 0);
         click_card(&mut game, 0);
-        assert_eq!(game.player_recruit_queue.len(), 1);
+        assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
     }
 
     #[test]
@@ -757,11 +763,11 @@ mod tests {
         click_tab(&mut game, 0);
         assert!(game.clan.panel_open);
         click_card(&mut game, 0);
-        assert!(game.player_recruit_queue.is_empty());
-        assert_eq!(game.player_coins, STARTING_COINS);
+        assert!(game.sides[Faction::Player].recruit_queue.is_empty());
+        assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
         game.clan.paused = false;
         click_card(&mut game, 0);
-        assert_eq!(game.player_recruit_queue.len(), 1);
+        assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
     }
 
     #[test]
@@ -769,7 +775,7 @@ mod tests {
         let mut game = UnitesWar::new();
         game.start_battle();
         game.clan.experience[0] = 1000.0;
-        game.player_coins = 1000.0;
+        game.sides[Faction::Player].coins = 1000.0;
         click_tab(&mut game, 3);
         click_card(&mut game, 0);
         assert!(game.hero.alive());
@@ -779,8 +785,8 @@ mod tests {
         assert_eq!(game.hero.move_direction, 1.0);
         click_tab(&mut game, 4);
         click_card(&mut game, 4);
-        assert_eq!(game.player_castle.upgrades[TowerUpgrade::Health.index()], 1);
-        assert_eq!(game.player_coins, 880.0);
+        assert_eq!(game.sides[Faction::Player].castle.upgrades[TowerUpgrade::Health.index()], 1);
+        assert_eq!(game.sides[Faction::Player].coins, 880.0);
     }
 
     #[test]
@@ -828,7 +834,7 @@ mod tests {
             assert!(game.is_battlefield_point(old + z * 0.5, width, height));
         }
         click_card(&mut game, 3);
-        assert_eq!(game.clan.fury_time, 8.0);
+        assert_eq!(game.clan.fury_time, FURY_DURATION);
         assert!(!game.sidebar_cards()[3].enabled);
         assert_eq!(game.sidebar_cards()[3].status, "28 S");
         game.update_clan(1.0);
@@ -840,14 +846,14 @@ mod tests {
     fn locks_follow_unlock_requirements_not_gold_or_cooldowns() {
         let mut game = UnitesWar::new();
         game.start_battle();
-        game.player_coins = 0.0;
+        game.sides[Faction::Player].coins = 0.0;
         assert!(!game.command_locked(&Command::Recruit(UnitKind::Guard)));
         assert!(!game.command_locked(&Command::Research(Research::Weapons)));
         for (command, xp) in [
-            (Command::Recruit(UnitKind::Archer), 120.0),
-            (Command::Recruit(UnitKind::Brute), 360.0),
-            (Command::Summon, 250.0),
-            (Command::Spell(Spell::Meteor), 500.0),
+            (Command::Recruit(UnitKind::Archer), UnitKind::Archer.unlock_xp()),
+            (Command::Recruit(UnitKind::Brute), UnitKind::Brute.unlock_xp()),
+            (Command::Summon, HERO_UNLOCK_XP),
+            (Command::Spell(Spell::Meteor), METEOR_UNLOCK_XP),
         ] {
             game.clan.experience[0] = xp - 1.0;
             assert!(game.command_locked(&command));
@@ -868,22 +874,22 @@ mod tests {
     fn locked_troop_card_stays_unpurchased_until_xp_unlock() {
         let mut game = UnitesWar::new();
         game.start_battle();
-        game.player_coins = 1000.0;
+        game.sides[Faction::Player].coins = 1000.0;
         click_tab(&mut game, 0);
         click_card(&mut game, 2);
-        assert!(game.player_recruit_queue.is_empty());
-        assert_eq!(game.player_coins, 1000.0);
+        assert!(game.sides[Faction::Player].recruit_queue.is_empty());
+        assert_eq!(game.sides[Faction::Player].coins, 1000.0);
         game.clan.experience[0] = 120.0;
         click_card(&mut game, 2);
-        assert_eq!(game.player_recruit_queue.front(), Some(&UnitKind::Archer));
-        assert_eq!(game.player_coins, 935.0);
+        assert_eq!(game.sides[Faction::Player].recruit_queue.front(), Some(&UnitKind::Archer));
+        assert_eq!(game.sides[Faction::Player].coins, 935.0);
     }
 
     #[test]
     fn tower_panel_has_five_independent_upgrades_and_troop_panel_only_two() {
         let mut game = UnitesWar::new();
         game.start_battle();
-        game.player_coins = 2000.0;
+        game.sides[Faction::Player].coins = 2000.0;
         click_tab(&mut game, 1);
         assert_eq!(game.sidebar_cards().len(), 2);
         click_tab(&mut game, 4);
@@ -891,9 +897,9 @@ mod tests {
         for i in 0..5 {
             click_card(&mut game, i);
         }
-        assert_eq!(game.player_castle.upgrades, [1; 5]);
-        assert_eq!(game.clan.research, [0; 2]);
-        assert_eq!(game.player_coins, 1400.0);
+        assert_eq!(game.sides[Faction::Player].castle.upgrades, [1; 5]);
+        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+        assert_eq!(game.sides[Faction::Player].coins, 1400.0);
         for (width, height) in [(960.0, 540.0), (1280.0, 720.0), (1024.0, 768.0)] {
             for i in 0..5 {
                 let (p, z) = game.command_rect(i, width, height);

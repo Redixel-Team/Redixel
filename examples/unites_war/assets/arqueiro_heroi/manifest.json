@@ -1,13 +1,13 @@
 {
-  "source_sha256": "b0a73eb0d3fdebbe690950b5e14fded622965bb5d22c3b3b8eaf677d66f7457d",
+  "source_sha256": "88c3e4116bf38af8be2443c5c24fe25cbd28dd4b1d4ba28cb5827f22b1b49025",
   "blender_version": "5.2.1 LTS",
   "size": 192,
   "anchor_uv": [
-    0.3521937989705043,
-    0.9432908142453997
+    0.47232419809874776,
+    0.9026278850259881
   ],
-  "canvas_height_ratio": 1.3978361667335384,
-  "stride_height_ratio": 0.8284600389863548,
+  "canvas_height_ratio": 1.6095104727404201,
+  "stride_height_ratio": 0.5717257848301006,
   "run_seconds": 1.0666666666666667,
   "attack_seconds": 1.2,
   "hit_fraction": 0.5833333333333334,
@@ -91,5 +91,6 @@
     ]
   },
   "facing": "right",
-  "root_motion": false
+  "root_motion": false,
+  "arrow_sha256": "28ce3aff871831953b208dcb9ab7055a545e7b76773b726904603e501afbbb49"
 }

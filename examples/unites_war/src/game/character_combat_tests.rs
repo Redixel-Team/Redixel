@@ -3,10 +3,9 @@ use super::*;
 fn duel(kind: UnitKind) -> UnitesWar {
     let mut game = UnitesWar::new();
     game.start_battle();
+    game.units.push(Unit::new(kind, Faction::Player, Vec2::new(500.0, 0.0)));
     game.units
-        .push(Unit::new(kind, Faction::Player, Vec2::new(500.0, 0.0), 0));
-    game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(525.0, 0.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(525.0, 0.0)));
     game.units[0].attack_cooldown = 0.0;
     game.units[1].attack_cooldown = 10.0;
     game
@@ -51,9 +50,9 @@ fn an_attack_cancels_if_the_target_leaves_range() {
 fn removing_a_target_during_windup_does_not_damage_an_ally_at_its_old_index() {
     let mut game = duel(UnitKind::Guard);
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(475.0, 0.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(475.0, 0.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(530.0, 0.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(530.0, 0.0)));
     game.units[3].attack_cooldown = 10.0;
     game.update_units(0.0, WORLD_WIDTH);
     game.units[1].health = 0.0;

@@ -243,7 +243,7 @@ impl UnitesWar {
 
     pub(super) fn start_army_test(&mut self) {
         self.start_battle();
-        self.player_coins = 1000.0;
+        self.sides[Faction::Player].coins = 1000.0;
         self.clan.experience[0] = 400.0;
         self.clan.camera = 240.0;
         self.enemy_think_timer = 30.0;
@@ -256,7 +256,6 @@ impl UnitesWar {
                     kind,
                     faction,
                     Vec2::new(front - faction.direction() * i as f32 * 70.0, 0.0),
-                    0,
                 ));
             }
         }

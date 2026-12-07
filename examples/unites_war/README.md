@@ -24,7 +24,8 @@ As configurações permitem ajustar resolução e tela cheia.
 | Guerreiro | Adapta tropas, protege arqueiros e investe quando tem segurança | 1,0 |
 | Senhor da Guerra | Reage e investe mais cedo; concentra disparos em alvos vulneráveis | 1,3 |
 
-O inimigo usa ouro, população, XP e os mesmos custos e limites de melhorias do jogador.
+O inimigo usa ouro, população, XP, o mesmo tempo de treinamento e os mesmos custos e
+limites de melhorias do jogador.
 
 Para entrar diretamente em uma cena de teste, acrescente uma opção ao comando:
 
@@ -67,7 +68,8 @@ há unidades em preparação. A aba Herói reúne convocação, avanço, recuo e
 ## Combate e progressão
 
 - A partida começa com 120 de ouro, renda de 6 por segundo e limite de 20 de população.
-- Recrutar cobra ouro e reserva população imediatamente; o treinamento leva 0,85 s por unidade.
+- Recrutar cobra ouro e reserva população imediatamente; o treinamento leva 0,85 s por unidade
+  nos dois exércitos.
 - Abates concedem ouro, XP e reputação. XP é acumulativo e não é gasto nos desbloqueios.
 - Aliados podem se ultrapassar durante a marcha. Ao alcançar aliados em combate,
   os reforços formam fila; arqueiros disparam da retaguarda quando estão ao alcance.
@@ -105,8 +107,14 @@ As melhorias de torre não alteram as tropas.
 
 ### Herói e magias
 
-O **herói arqueiro** é liberado com 250 XP e não ocupa população. Cada flecha
-atinge um único alvo, com dano adicional ao mirar diretamente na torre.
+O **herói arqueiro** é liberado com 250 XP e não ocupa população. Ele ergue o arco
+e dispara em arco, 15° acima da horizontal, mirando onde o alvo estará quando a
+flecha chegar, supondo que mantenha o passo. A flecha não corrige o voo: acerta
+quem estiver no ponto previsto. Se o inimigo parar ou começar a andar depois do
+disparo, ela tende a errar e fica cravada no chão. Cada flecha atinge um único
+alvo, com 25% de dano adicional ao mirar diretamente na torre. As flechas das
+tropas continuam acompanhando o alvo.
+Sozinho, ele não derruba uma torre sem defensores antes de ser vencido pelo canhão.
 Avanço e recuo são controlados pelos botões da aba Herói. Ao recuar até o próprio
 castelo, ele entra e sai do campo; após **30 segundos**, pode ser convocado
 novamente com vida completa. A mesma espera vale após sua derrota.
@@ -115,7 +123,7 @@ novamente com vida completa. A mesma espera vale após sua derrota.
 | --- | --- | ---: | ---: |
 | Raio | Dano em área | 0 | 15 s |
 | Meteoro | Área maior; também danifica a torre rival | 500 | 32 s |
-| Fúria | Dobra o dano do herói por 8 s | Herói em campo | 28 s |
+| Fúria | Dobra o dano do herói contra tropas por 8 s | Herói em campo | 28 s |
 
 Raio e Meteoro ficam na aba Magias e exigem selecionar um alvo no campo.
 Fúria fica na aba Herói. As habilidades não custam ouro.
@@ -128,7 +136,8 @@ Edite e salve as fontes integradas antes de exportar:
 | --- | --- | --- |
 | Saqueador | [assets/goblin_saqueador/source.blend](assets/goblin_saqueador/source.blend) | [export_goblin_sprites.py](tools/export_goblin_sprites.py) |
 | Arqueiro goblin, guardião e ogro | [assets/tropas/source.blend](assets/tropas/source.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `troops` |
-| Herói com arco preto recurvo | [assets/arqueiro_heroi/source.blend](assets/arqueiro_heroi/source.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
+| Herói arqueiro, Vigia da Mata | [assets/arqueiro_heroi/vigia_da_mata.blend](assets/arqueiro_heroi/vigia_da_mata.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
+| Flecha dos arqueiros e do herói | [assets/flecha/flecha.blend](assets/flecha/flecha.blend) | [build_arrow.py](tools/build_arrow.py), opção `--export` (voo das tropas) |
 | Floresta e castelos | [assets/forest/source.blend](assets/forest/source.blend) | [export_forest_sprites.py](tools/export_forest_sprites.py) |
 
 Exporte apenas o conteúdo alterado. Para tropas e herói:
@@ -137,9 +146,16 @@ Exporte apenas o conteúdo alterado. Para tropas e herói:
 blender --background examples/unites_war/assets/tropas/source.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_character_sprites.py -- --group troops
-blender --background examples/unites_war/assets/arqueiro_heroi/source.blend \
+blender --background examples/unites_war/assets/arqueiro_heroi/vigia_da_mata.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_character_sprites.py -- --group hero
+```
+
+Ao editar a flecha, trabalhe na malha `Flecha do bosque` em modo de edição. O encaixe fica na origem e a ponta em X = 1. Os dois comandos acima ajustam a malha ao comprimento da flecha de cada arco e preservam o instante de soltura. O grupo `hero` também renderiza a flecha do herói em voo (`assets/arqueiro_heroi/voo_*.png`), na mesma cena e com a mesma luz do arco, para que ela não mude ao ser disparada; use `--clips flight` para refazer só esses quadros. Para atualizar a aparência em voo das flechas das tropas:
+
+```sh
+blender --background examples/unites_war/assets/flecha/flecha.blend \
+  --python-exit-code 1 --python examples/unites_war/tools/build_arrow.py -- --export
 ```
 
 Para o saqueador ou cenário:
@@ -172,6 +188,17 @@ Os scripts de construção e animação originais permanecem em [tools/](tools/)
 Reaproveite as fontes atuais, materiais e rigs; após edições manuais, use os
 exportadores. Construtores e migrações antigas podem recriar ou substituir
 partes já ajustadas. Para prévias leves, use o viewport sólido e menos amostras.
+
+A corrida, a pose de espera e os braços do herói vêm de
+[reanimate_archer_hero.py](tools/reanimate_archer_hero.py), já aplicado a
+`vigia_da_mata.blend`. Em seguida, [raise_archer_aim.py](tools/raise_archer_aim.py)
+monta o disparo com a pose esculpida: ombros, braço do arco e flecha em linha,
+com a mão da corda na bochecha. O tronco se inclina na cintura até a flecha
+atingir `AIMED_ARROW_ANGLE_DEGREES` ([arrows.rs](src/game/arrows.rs)). O script
+informa a ponta da flecha usada em `HERO_ARROW_RELEASE`. Rode os dois, nessa
+ordem, sobre o herói anterior a essas revisões. Ambos recusam um arquivo já
+revisado; ajuste as ações salvas diretamente no Blender e exporte em seguida. Ao
+mudar o ângulo, mude o script e o jogo juntos.
 
 Os ícones de espada, escudo e cadeado ficam em [assets/ui_icons/](assets/ui_icons/).
 A origem e os prompts de geração estão em [generation.json](assets/ui_icons/generation.json).

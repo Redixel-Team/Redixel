@@ -40,10 +40,7 @@ impl TowerUpgrade {
 }
 impl UnitesWar {
     pub(super) fn tower_level(&self, faction: Faction, upgrade: TowerUpgrade) -> u8 {
-        match faction {
-            Faction::Player => self.player_castle.upgrades[upgrade.index()],
-            Faction::Enemy => self.enemy_castle.upgrades[upgrade.index()],
-        }
+        self.sides[faction].castle.upgrades[upgrade.index()]
     }
     pub(super) fn tower_upgrade_cost(&self, faction: Faction, upgrade: TowerUpgrade) -> f32 {
         120.0 + 100.0 * self.tower_level(faction, upgrade) as f32
@@ -53,14 +50,12 @@ impl UnitesWar {
             return false;
         }
         let cost = self.tower_upgrade_cost(faction, upgrade);
-        let (castle, coins) = match faction {
-            Faction::Player => (&mut self.player_castle, &mut self.player_coins),
-            Faction::Enemy => (&mut self.enemy_castle, &mut self.enemy_coins),
-        };
-        if castle.health <= 0.0 || castle.upgrades[upgrade.index()] >= 3 || *coins < cost {
+        let side = &mut self.sides[faction];
+        let castle = &mut side.castle;
+        if castle.health <= 0.0 || castle.upgrades[upgrade.index()] >= 3 || side.coins < cost {
             return false;
         }
-        *coins -= cost;
+        side.coins -= cost;
         castle.upgrades[upgrade.index()] += 1;
         if upgrade == TowerUpgrade::Health {
             castle.max_health += 200.0;
@@ -72,7 +67,7 @@ impl UnitesWar {
         true
     }
     pub(super) fn update_tower_repairs(&mut self, dt: f32) {
-        for castle in [&mut self.player_castle, &mut self.enemy_castle] {
+        for castle in self.sides.iter_mut().map(|side| &mut side.castle) {
             if castle.health > 0.0 {
                 castle.health = (castle.health
                     + 3.0 * castle.upgrades[TowerUpgrade::Repair.index()] as f32 * dt.max(0.0))
@@ -106,55 +101,58 @@ mod tests {
     fn upgrades_have_independent_levels_costs_caps_and_factions() {
         let mut game = UnitesWar::new();
         game.start_battle();
-        game.player_coins = 5000.0;
+        game.sides[Faction::Player].coins = 5000.0;
         for upgrade in TowerUpgrade::ALL {
             for level in 0..3 {
-                let before = game.player_coins;
+                let before = game.sides[Faction::Player].coins;
                 assert!(game.buy_tower_upgrade(Faction::Player, upgrade));
-                assert_eq!(before - game.player_coins, 120.0 + 100.0 * level as f32);
+                assert_eq!(before - game.sides[Faction::Player].coins, 120.0 + 100.0 * level as f32);
                 assert_eq!(game.tower_level(Faction::Player, upgrade), level + 1);
                 assert_eq!(game.tower_level(Faction::Enemy, upgrade), 0);
             }
-            let before = game.player_coins;
+            let before = game.sides[Faction::Player].coins;
             assert!(!game.buy_tower_upgrade(Faction::Player, upgrade));
-            assert_eq!(game.player_coins, before);
+            assert_eq!(game.sides[Faction::Player].coins, before);
         }
-        assert_eq!(game.player_castle.max_health, CASTLE_MAX_HEALTH + 600.0);
-        assert_eq!(game.clan.research, [0; 2]);
-        assert_eq!(game.population_cap(Faction::Player), 20);
+        assert_eq!(game.sides[Faction::Player].castle.max_health, CASTLE_MAX_HEALTH + 600.0);
+        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+        assert_eq!(POPULATION_CAP, 20);
         game.reset();
-        assert_eq!(game.player_castle.upgrades, [0; 5]);
-        assert_eq!(game.player_castle.max_health, CASTLE_MAX_HEALTH);
+        assert_eq!(game.sides[Faction::Player].castle.upgrades, [0; 5]);
+        assert_eq!(game.sides[Faction::Player].castle.max_health, CASTLE_MAX_HEALTH);
     }
     #[test]
     fn repair_is_gradual_capped_paused_and_cannot_revive_destroyed_castles() {
         let mut game = UnitesWar::new();
         game.start_battle();
-        game.player_castle.health = 500.0;
+        game.sides[Faction::Player].castle.health = 500.0;
         assert!(game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Repair));
-        assert_eq!(game.player_castle.health, 500.0);
+        assert_eq!(game.sides[Faction::Player].castle.health, 500.0);
         game.update_tower_repairs(2.0);
-        assert_eq!(game.player_castle.health, 506.0);
+        assert_eq!(game.sides[Faction::Player].castle.health, 506.0);
         game.clan.paused = true;
         game.update_battle(30.0, WORLD_WIDTH, WORLD_HEIGHT);
-        assert_eq!(game.player_castle.health, 506.0);
+        assert_eq!(game.sides[Faction::Player].castle.health, 506.0);
         game.update_tower_repairs(1000.0);
-        assert_eq!(game.player_castle.health, game.player_castle.max_health);
-        game.player_castle.health = 0.0;
+        assert_eq!(
+            game.sides[Faction::Player].castle.health,
+            game.sides[Faction::Player].castle.max_health
+        );
+        game.sides[Faction::Player].castle.health = 0.0;
         game.update_tower_repairs(1000.0);
-        assert_eq!(game.player_castle.health, 0.0);
+        assert_eq!(game.sides[Faction::Player].castle.health, 0.0);
     }
     #[test]
     fn unaffordable_paused_or_destroyed_towers_cannot_buy_upgrades() {
         let mut game = UnitesWar::new();
-        game.player_coins = 119.0;
+        game.sides[Faction::Player].coins = 119.0;
         assert!(!game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Health));
-        game.player_coins = 1000.0;
+        game.sides[Faction::Player].coins = 1000.0;
         game.clan.paused = true;
         assert!(!game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Health));
         game.clan.paused = false;
-        game.player_castle.health = 0.0;
+        game.sides[Faction::Player].castle.health = 0.0;
         assert!(!game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Health));
-        assert_eq!(game.player_coins, 1000.0);
+        assert_eq!(game.sides[Faction::Player].coins, 1000.0);
     }
 }

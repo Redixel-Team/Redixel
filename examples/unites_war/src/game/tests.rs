@@ -126,7 +126,6 @@ fn clan_chief_holds_position_until_combat_ends() {
         UnitKind::Guard,
         Faction::Enemy,
         Vec2::new(initial_x + HERO_RANGE - 10.0, game.hero.pos.y),
-        0,
     ));
 
     assert!(game.fire_hero(width));
@@ -177,7 +176,6 @@ fn clan_chief_arrow_hits_only_the_first_enemy() {
             UnitKind::Guard,
             Faction::Enemy,
             Vec2::new(300.0 + index as f32 * 12.0, 400.0),
-            0,
         ));
     }
     let health_before: Vec<f32> = game.units.iter().map(|unit| unit.health).collect();
@@ -210,11 +208,14 @@ fn clan_chief_deals_bonus_damage_to_the_enemy_castle() {
     let width: f32 = 1280.0;
     assert!(game.summon_hero(width, 720.0));
     game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, width) - HERO_RANGE + 1.0;
-    let health_before: f32 = game.enemy_castle.health;
+    let health_before: f32 = game.sides[Faction::Enemy].castle.health;
 
     assert!(game.fire_hero(width));
     game.update_arrows(1.0, 1280.0, game.arrows.len());
-    assert!((game.enemy_castle.health - (health_before - HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER)).abs() < 0.001);
+    assert!(
+        (game.sides[Faction::Enemy].castle.health - (health_before - HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER)).abs()
+            < 0.001
+    );
 }
 
 #[test]
@@ -244,7 +245,6 @@ fn clan_chief_waits_for_a_target_before_firing_automatically() {
         UnitKind::Runner,
         Faction::Enemy,
         game.hero.pos + Vec2::new(HERO_RANGE + 1.0, 0.0),
-        0,
     ));
     assert!(!game.fire_hero(1280.0));
 
@@ -260,7 +260,7 @@ fn enemy_troops_can_attack_the_clan_chief() {
     assert!(game.summon_hero(1280.0, 720.0));
     game.hero.pos = Vec2::new(300.0, 400.0);
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(330.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(330.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
     let health_before: f32 = game.hero.health;
 
@@ -277,9 +277,9 @@ fn melee_troops_lunge_and_only_create_an_impact_at_the_target() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.units
-        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
 
     game.update_units(0.0, 1280.0);
@@ -304,9 +304,9 @@ fn regular_archers_create_visible_arrows_and_start_their_attack_animation() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.units
-        .push(Unit::new(UnitKind::Archer, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Archer, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(420.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(420.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
 
     game.update_units(0.0, 1280.0);
@@ -324,9 +324,9 @@ fn allied_troops_move_freely_outside_combat() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(315.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(315.0, 400.0)));
     let initial_positions: Vec<f32> = game.units.iter().map(|unit| unit.pos.x).collect();
 
     game.update_units(0.1, 1280.0);
@@ -343,9 +343,9 @@ fn enemy_troops_share_allied_marching_rules_outside_combat() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(900.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(900.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(885.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(885.0, 400.0)));
     let initial_positions: Vec<f32> = game.units.iter().map(|unit| unit.pos.x).collect();
 
     game.update_units(0.1, 1280.0);
@@ -360,9 +360,9 @@ fn allied_troops_stop_moving_when_they_enter_combat() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0)));
     let initial_x: f32 = game.units[0].pos.x;
 
     game.update_units(0.1, 1280.0);
@@ -388,18 +388,19 @@ fn stronger_units_cost_more() {
 #[test]
 fn recruit_spends_coins_and_creates_unit() {
     let mut game: UnitesWar = UnitesWar::new();
-    let initial_coins: f32 = game.player_coins;
-    assert!(game.recruit(Faction::Player, UnitKind::Runner, 1280.0, 720.0));
+    let initial_coins: f32 = game.sides[Faction::Player].coins;
+    assert!(game.enqueue_recruit(Faction::Player, UnitKind::Runner));
+    game.update_recruit_queue(Faction::Player, RECRUIT_INTERVAL, 1280.0, 720.0);
     assert_eq!(game.units.len(), 1);
     assert_eq!(game.units[0].faction, Faction::Player);
-    assert!((game.player_coins - (initial_coins - UnitKind::Runner.stats().cost)).abs() < 0.001);
+    assert!((game.sides[Faction::Player].coins - (initial_coins - UnitKind::Runner.stats().cost)).abs() < 0.001);
 }
 
 #[test]
 fn unaffordable_unit_is_not_recruited() {
     let mut game: UnitesWar = UnitesWar::new();
-    game.player_coins = 0.0;
-    assert!(!game.recruit(Faction::Player, UnitKind::Brute, 1280.0, 720.0));
+    game.sides[Faction::Player].coins = 0.0;
+    assert!(!game.enqueue_recruit(Faction::Player, UnitKind::Brute));
     assert!(game.units.is_empty());
 }
 
@@ -408,22 +409,28 @@ fn player_recruits_are_paid_and_added_to_the_queue_in_order() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
-    let coins_before: f32 = game.player_coins;
+    game.sides[Faction::Player].coins = MAX_COINS;
+    let coins_before: f32 = game.sides[Faction::Player].coins;
 
     assert!(game.enqueue_player_recruit(UnitKind::Guard));
     assert!(game.enqueue_player_recruit(UnitKind::Runner));
 
     assert!(game.units.is_empty());
     assert_eq!(
-        game.player_recruit_queue.iter().copied().collect::<Vec<_>>(),
+        game.sides[Faction::Player]
+            .recruit_queue
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
         vec![UnitKind::Guard, UnitKind::Runner]
     );
     assert!(
-        (game.player_coins - (coins_before - UnitKind::Guard.stats().cost - UnitKind::Runner.stats().cost)).abs()
+        (game.sides[Faction::Player].coins
+            - (coins_before - UnitKind::Guard.stats().cost - UnitKind::Runner.stats().cost))
+            .abs()
             < 0.001
     );
-    assert_eq!(game.player_recruit_timer, PLAYER_RECRUIT_INTERVAL);
+    assert_eq!(game.sides[Faction::Player].recruit_timer, RECRUIT_INTERVAL);
 }
 
 #[test]
@@ -431,39 +438,39 @@ fn player_recruit_queue_spawns_only_one_unit_per_interval() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
     assert!(game.enqueue_player_recruit(UnitKind::Guard));
     assert!(game.enqueue_player_recruit(UnitKind::Runner));
 
-    game.update_player_recruit_queue(PLAYER_RECRUIT_INTERVAL * 0.5, 1280.0, 720.0);
+    game.update_recruit_queue(Faction::Player, RECRUIT_INTERVAL * 0.5, 1280.0, 720.0);
     assert!(game.units.is_empty());
 
-    game.update_player_recruit_queue(PLAYER_RECRUIT_INTERVAL * 0.5, 1280.0, 720.0);
+    game.update_recruit_queue(Faction::Player, RECRUIT_INTERVAL * 0.5, 1280.0, 720.0);
     assert_eq!(game.units.len(), 1);
     assert_eq!(game.units[0].kind, UnitKind::Guard);
-    assert_eq!(game.player_recruit_queue.len(), 1);
+    assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
 
-    game.update_player_recruit_queue(PLAYER_RECRUIT_INTERVAL, 1280.0, 720.0);
+    game.update_recruit_queue(Faction::Player, RECRUIT_INTERVAL, 1280.0, 720.0);
     assert_eq!(game.units.len(), 2);
     assert_eq!(game.units[1].kind, UnitKind::Runner);
-    assert!(game.player_recruit_queue.is_empty());
+    assert!(game.sides[Faction::Player].recruit_queue.is_empty());
 }
 
 #[test]
 fn spell_only_damages_enemies_in_radius() {
     let mut game: UnitesWar = UnitesWar::new();
-    game.player_coins = 0.0;
+    game.sides[Faction::Player].coins = 0.0;
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(600.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(600.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(610.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(610.0, 400.0)));
     let enemy_health: f32 = game.units[0].health;
     let ally_health: f32 = game.units[1].health;
 
     assert!(game.cast_spell(Vec2::new(600.0, 400.0), 1280.0, 720.0));
     assert!(game.units[0].health < enemy_health);
     assert_eq!(game.units[1].health, ally_health);
-    assert_eq!(game.player_coins, 0.0);
+    assert_eq!(game.sides[Faction::Player].coins, 0.0);
     assert_eq!(game.spell_cooldown, SPELL_COOLDOWN);
     assert!(!game.cast_spell(Vec2::new(600.0, 400.0), 1280.0, 720.0));
 }
@@ -471,42 +478,42 @@ fn spell_only_damages_enemies_in_radius() {
 #[test]
 fn upgrade_improves_and_repairs_castle() {
     let mut game: UnitesWar = UnitesWar::new();
-    game.player_coins = MAX_COINS;
-    game.player_castle.health = 500.0;
-    let previous_max: f32 = game.player_castle.max_health;
+    game.sides[Faction::Player].coins = MAX_COINS;
+    game.sides[Faction::Player].castle.health = 500.0;
+    let previous_max: f32 = game.sides[Faction::Player].castle.max_health;
 
     assert!(game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Health));
-    assert_eq!(game.player_castle.upgrades[TowerUpgrade::Health.index()], 1);
-    assert!(game.player_castle.health > 500.0);
-    assert!(game.player_castle.max_health > previous_max);
+    assert_eq!(game.sides[Faction::Player].castle.upgrades[TowerUpgrade::Health.index()], 1);
+    assert!(game.sides[Faction::Player].castle.health > 500.0);
+    assert!(game.sides[Faction::Player].castle.max_health > previous_max);
 }
 
 #[test]
 fn economy_generates_passive_coins() {
     let mut game: UnitesWar = UnitesWar::new();
-    let player_before: f32 = game.player_coins;
-    let enemy_before: f32 = game.enemy_coins;
+    let player_before: f32 = game.sides[Faction::Player].coins;
+    let enemy_before: f32 = game.sides[Faction::Enemy].coins;
     game.update_economy(2.0);
-    assert!((game.player_coins - player_before - PASSIVE_COIN_RATE * 2.0).abs() < 0.001);
-    assert!((game.enemy_coins - enemy_before - ENEMY_PASSIVE_COIN_RATE * 2.0).abs() < 0.001);
+    assert!((game.sides[Faction::Player].coins - player_before - PASSIVE_COIN_RATE * 2.0).abs() < 0.001);
+    assert!((game.sides[Faction::Enemy].coins - enemy_before - PASSIVE_COIN_RATE * 2.0).abs() < 0.001);
 }
 
 #[test]
 fn defeated_enemy_grants_bounty_once() {
     let mut game: UnitesWar = UnitesWar::new();
-    game.player_coins = 0.0;
-    let mut enemy: Unit = Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::ZERO, 0);
+    game.sides[Faction::Player].coins = 0.0;
+    let mut enemy: Unit = Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::ZERO);
     enemy.health = 0.0;
     game.units.push(enemy);
 
     let (player_reward, enemy_reward): (f32, f32) = game.collect_defeated_units();
     assert_eq!(player_reward, UnitKind::Guard.stats().bounty);
     assert_eq!(enemy_reward, 0.0);
-    assert_eq!(game.player_coins, UnitKind::Guard.stats().bounty);
+    assert_eq!(game.sides[Faction::Player].coins, UnitKind::Guard.stats().bounty);
 
-    let coins_after_first_collection: f32 = game.player_coins;
+    let coins_after_first_collection: f32 = game.sides[Faction::Player].coins;
     assert_eq!(game.collect_defeated_units(), (0.0, 0.0));
-    assert_eq!(game.player_coins, coins_after_first_collection);
+    assert_eq!(game.sides[Faction::Player].coins, coins_after_first_collection);
 }
 
 #[test]
@@ -514,12 +521,12 @@ fn runner_uses_base_attack_speed() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
 
     game.units
-        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(325.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
 
     game.update_units(0.0, 1280.0);
@@ -532,14 +539,14 @@ fn guards_and_nearby_allies_take_full_damage() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
 
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(250.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(250.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(350.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(350.0, 400.0)));
 
     assert!((game.apply_damage(0, 100.0, 0.1) - 100.0).abs() < 0.001);
     assert!((game.apply_damage(1, 100.0, 0.1) - 100.0).abs() < 0.001);
@@ -551,14 +558,14 @@ fn archer_arrows_only_damage_the_primary_target() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
 
     game.units
-        .push(Unit::new(UnitKind::Archer, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Archer, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(400.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(400.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(500.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(500.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
     let first_health: f32 = game.units[1].health;
     let second_health: f32 = game.units[2].health;
@@ -580,12 +587,12 @@ fn low_health_does_not_change_brute_damage_or_attack_speed() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
 
     game.units
-        .push(Unit::new(UnitKind::Brute, Faction::Player, Vec2::new(300.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Brute, Faction::Player, Vec2::new(300.0, 400.0)));
     game.units
-        .push(Unit::new(UnitKind::Brute, Faction::Enemy, Vec2::new(330.0, 400.0), 0));
+        .push(Unit::new(UnitKind::Brute, Faction::Enemy, Vec2::new(330.0, 400.0)));
     game.units[0].health = game.units[0].max_health * 0.35;
     game.units[0].attack_cooldown = 0.0;
     let enemy_health: f32 = game.units[1].health;
@@ -602,7 +609,7 @@ fn low_health_does_not_change_brute_damage_or_attack_speed() {
 fn progression_unlocks_units_and_chief_without_spending_experience() {
     let mut game = UnitesWar::new();
     game.start_battle();
-    game.player_coins = 1000.0;
+    game.sides[Faction::Player].coins = 1000.0;
     assert!(game.enqueue_player_recruit(UnitKind::Runner));
     assert!(!game.enqueue_player_recruit(UnitKind::Archer));
     assert!(!game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
@@ -619,43 +626,43 @@ fn progression_unlocks_units_and_chief_without_spending_experience() {
 #[test]
 fn population_reserves_queued_troops_and_returns_slots_after_death() {
     let mut game = UnitesWar::new();
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
     for _ in 0..10 {
         assert!(game.enqueue_player_recruit(UnitKind::Guard));
     }
-    let coins = game.player_coins;
+    let coins = game.sides[Faction::Player].coins;
     assert_eq!(game.population(Faction::Player), 20);
     assert!(!game.enqueue_player_recruit(UnitKind::Runner));
-    assert_eq!(game.player_coins, coins);
-    game.update_player_recruit_queue(1.0, WORLD_WIDTH, WORLD_HEIGHT);
+    assert_eq!(game.sides[Faction::Player].coins, coins);
+    game.update_recruit_queue(Faction::Player, 1.0, WORLD_WIDTH, WORLD_HEIGHT);
     assert_eq!(game.population(Faction::Player), 20);
     game.units[0].health = 0.0;
     game.collect_defeated_units();
     assert_eq!(game.population(Faction::Player), 18);
     assert!(game.enqueue_player_recruit(UnitKind::Guard));
     assert!(game.buy_tower_upgrade(Faction::Player, TowerUpgrade::Health));
-    assert_eq!(game.population_cap(Faction::Player), 20);
+    assert_eq!(POPULATION_CAP, 20);
     assert!(!game.enqueue_player_recruit(UnitKind::Runner));
 }
 
 #[test]
 fn enemy_population_and_unlocks_are_enforced_too() {
     let mut game = UnitesWar::new();
-    game.enemy_coins = MAX_COINS;
-    assert!(!game.recruit(Faction::Enemy, UnitKind::Brute, WORLD_WIDTH, WORLD_HEIGHT));
+    game.sides[Faction::Enemy].coins = MAX_COINS;
+    assert!(!game.enqueue_recruit(Faction::Enemy, UnitKind::Brute));
     for _ in 0..20 {
-        assert!(game.recruit(Faction::Enemy, UnitKind::Runner, WORLD_WIDTH, WORLD_HEIGHT));
+        assert!(game.enqueue_recruit(Faction::Enemy, UnitKind::Runner));
     }
-    let coins = game.enemy_coins;
-    assert!(!game.recruit(Faction::Enemy, UnitKind::Guard, WORLD_WIDTH, WORLD_HEIGHT));
-    assert_eq!(game.enemy_coins, coins);
+    let coins = game.sides[Faction::Enemy].coins;
+    assert!(!game.enqueue_recruit(Faction::Enemy, UnitKind::Guard));
+    assert_eq!(game.sides[Faction::Enemy].coins, coins);
 }
 
 #[test]
 fn attacking_deeper_rewards_more_gold_and_xp_once() {
     let reward = |x| {
         let mut game = UnitesWar::new();
-        let mut victim = Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(x, 320.0), 0);
+        let mut victim = Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(x, 320.0));
         victim.health = 0.0;
         game.units.push(victim);
         let coins = game.collect_defeated_units().0;
@@ -674,7 +681,7 @@ fn attacking_deeper_rewards_more_gold_and_xp_once() {
 #[test]
 fn armor_preserves_health_ratio_and_applies_to_future_units() {
     let mut game = UnitesWar::new();
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
     game.spawn_unit(Faction::Player, UnitKind::Guard, WORLD_WIDTH, WORLD_HEIGHT);
     game.units[0].health *= 0.5;
     let base = game.units[0].max_health;
@@ -689,16 +696,16 @@ fn armor_preserves_health_ratio_and_applies_to_future_units() {
 #[test]
 fn research_costs_scale_and_stop_at_three_levels() {
     let mut game = UnitesWar::new();
-    game.player_coins = MAX_COINS;
+    game.sides[Faction::Player].coins = MAX_COINS;
     for cost in [100.0, 210.0, 320.0] {
-        let coins = game.player_coins;
+        let coins = game.sides[Faction::Player].coins;
         assert!(game.buy_research(Research::Weapons));
-        assert_eq!(game.player_coins, coins - cost);
+        assert_eq!(game.sides[Faction::Player].coins, coins - cost);
     }
-    let coins = game.player_coins;
+    let coins = game.sides[Faction::Player].coins;
     assert!(!game.buy_research(Research::Weapons));
-    assert_eq!(game.player_coins, coins);
-    game.player_coins = 0.0;
+    assert_eq!(game.sides[Faction::Player].coins, coins);
+    game.sides[Faction::Player].coins = 0.0;
     assert!(!game.buy_research(Research::Armor));
 }
 
@@ -706,11 +713,11 @@ fn research_costs_scale_and_stop_at_three_levels() {
 fn weapons_increase_actual_combat_damage() {
     let damage = |level| {
         let mut game = UnitesWar::new();
-        game.clan.research[Research::Weapons.index()] = level;
+        game.sides[Faction::Player].research[Research::Weapons.index()] = level;
         game.units
-            .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(400.0, 330.0), 0));
+            .push(Unit::new(UnitKind::Runner, Faction::Player, Vec2::new(400.0, 330.0)));
         game.units
-            .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(420.0, 330.0), 0));
+            .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(420.0, 330.0)));
         let health = game.units[1].health;
         game.update_units(0.2, WORLD_WIDTH);
         let windup = game.units[0].attack_duration * character_sprites::hit_fraction(UnitKind::Runner);
@@ -724,13 +731,13 @@ fn weapons_increase_actual_combat_damage() {
 #[test]
 fn troop_research_does_not_change_passive_income() {
     let mut game = UnitesWar::new();
-    game.clan.research[Research::Armor.index()] = 2;
+    game.sides[Faction::Player].research[Research::Armor.index()] = 2;
     game.clan.difficulty = Difficulty::Warlord;
-    game.player_coins = 0.0;
-    game.enemy_coins = 0.0;
+    game.sides[Faction::Player].coins = 0.0;
+    game.sides[Faction::Enemy].coins = 0.0;
     game.update_economy(10.0);
-    assert_eq!(game.player_coins, 60.0);
-    assert!((game.enemy_coins - 78.0).abs() < 0.001);
+    assert_eq!(game.sides[Faction::Player].coins, 60.0);
+    assert!((game.sides[Faction::Enemy].coins - 78.0).abs() < 0.001);
 }
 
 #[test]
@@ -773,10 +780,10 @@ fn hud_clicks_do_not_cast_selected_spell_and_field_uses_camera() {
     assert_eq!(game.spell_cooldown, 0.0);
     let (p, z) = UnitesWar::button_rect(0, 960.0, 540.0);
     game.handle_war_click(p + z * 0.5, 960.0, 540.0);
-    assert_eq!(game.player_recruit_queue.len(), 1);
+    assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
     assert_eq!(game.spell_cooldown, 0.0);
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(1200.0, 360.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(1200.0, 360.0)));
     game.handle_war_click(Vec2::new(400.0, 320.0), 960.0, 540.0);
     assert!(game.units[0].health < game.units[0].max_health);
     assert_eq!(game.spell_cooldown, SPELL_COOLDOWN);
@@ -796,13 +803,14 @@ fn meteor_requires_xp_and_only_damages_enemies_in_area() {
         (Faction::Enemy, 1900.0),
     ] {
         game.units
-            .push(Unit::new(UnitKind::Brute, faction, Vec2::new(x, 280.0), 0));
+            .push(Unit::new(UnitKind::Brute, faction, Vec2::new(x, 280.0)));
     }
+    let brute = UnitKind::Brute.stats().health;
     assert!(game.cast_selected_spell(Vec2::new(2300.0, 310.0)));
-    assert_eq!(game.units[0].health, 140.0);
-    assert_eq!(game.units[1].health, 310.0);
-    assert_eq!(game.units[2].health, 310.0);
-    assert_eq!(game.enemy_castle.health, 900.0);
+    assert_eq!(game.units[0].health, brute - 170.0);
+    assert_eq!(game.units[1].health, brute);
+    assert_eq!(game.units[2].health, brute);
+    assert_eq!(game.sides[Faction::Enemy].castle.health, 900.0);
     assert_eq!(game.clan.meteor_cooldown, 32.0);
     game.select_spell(Spell::Meteor);
     assert_eq!(game.clan.selected_spell, None);
@@ -816,7 +824,7 @@ fn chief_can_recall_under_attack_enter_castle_and_return_after_30_seconds() {
     game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
     game.hero.pos.x = 500.0;
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(520.0, 300.0), 0));
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(520.0, 300.0)));
     assert!(game.hero_in_combat(WORLD_WIDTH));
     game.set_hero_direction(-1.0);
     game.update_hero_movement(0.1, WORLD_WIDTH, WORLD_HEIGHT);
@@ -848,13 +856,14 @@ fn fury_doubles_hero_damage_and_expires() {
     game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
     let x = game.hero.pos.x + 50.0;
     game.units
-        .push(Unit::new(UnitKind::Brute, Faction::Enemy, Vec2::new(x, 280.0), 0));
+        .push(Unit::new(UnitKind::Brute, Faction::Enemy, Vec2::new(x, 280.0)));
     assert!(game.cast_fury());
     assert!(!game.cast_fury());
+    let brute = UnitKind::Brute.stats().health;
     game.fire_hero(WORLD_WIDTH);
-    assert_eq!(game.units[0].health, 310.0);
+    assert_eq!(game.units[0].health, brute);
     game.update_arrows(1.0, WORLD_WIDTH, game.arrows.len());
-    assert_eq!(game.units[0].health, 310.0 - HERO_DAMAGE * 2.0);
+    assert_eq!(game.units[0].health, brute - HERO_DAMAGE * 2.0);
     game.update_clan(8.0);
     assert_eq!(game.clan.fury_time, 0.0);
     assert!(game.clan.fury_cooldown > 0.0);
@@ -866,11 +875,11 @@ fn pause_freezes_the_entire_simulation() {
     game.start_battle();
     game.enqueue_player_recruit(UnitKind::Runner);
     game.clan.paused = true;
-    let coins = game.player_coins;
-    let timer = game.player_recruit_timer;
+    let coins = game.sides[Faction::Player].coins;
+    let timer = game.sides[Faction::Player].recruit_timer;
     game.update_battle(10.0, WORLD_WIDTH, WORLD_HEIGHT);
-    assert_eq!(game.player_coins, coins);
-    assert_eq!(game.player_recruit_timer, timer);
+    assert_eq!(game.sides[Faction::Player].coins, coins);
+    assert_eq!(game.sides[Faction::Player].recruit_timer, timer);
     assert_eq!(game.clan.elapsed, 0.0);
     assert!(game.units.is_empty());
 }
@@ -879,23 +888,23 @@ fn pause_freezes_the_entire_simulation() {
 fn upgrades_tab_buys_research_and_ignores_removed_talent_slot() {
     let mut game = UnitesWar::new();
     game.start_battle();
-    game.player_coins = 1000.0;
+    game.sides[Faction::Player].coins = 1000.0;
     game.clan.tab = CommandTab::Research;
     game.clan.panel_open = true;
     let (pos, size) = UnitesWar::button_rect(4, 1280.0, 720.0);
     game.handle_war_click(pos + size * 0.5, 1280.0, 720.0);
-    assert_eq!(game.player_coins, 1000.0);
-    assert_eq!(game.clan.research, [0; 2]);
+    assert_eq!(game.sides[Faction::Player].coins, 1000.0);
+    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
     game.update_battle(0.1, WORLD_WIDTH, WORLD_HEIGHT);
     assert!(game.clan.elapsed > 0.0);
 
-    let coins = game.player_coins;
+    let coins = game.sides[Faction::Player].coins;
     let cost = game.research_cost(Research::Weapons);
     game.clan.panel_open = true;
     let (pos, size) = UnitesWar::button_rect(0, 1280.0, 720.0);
     game.handle_war_click(pos + size * 0.5, 1280.0, 720.0);
-    assert_eq!(game.clan.research[Research::Weapons.index()], 1);
-    assert!((game.player_coins - (coins - cost)).abs() < 0.001);
+    assert_eq!(game.sides[Faction::Player].research[Research::Weapons.index()], 1);
+    assert!((game.sides[Faction::Player].coins - (coins - cost)).abs() < 0.001);
 }
 
 #[test]
@@ -904,8 +913,8 @@ fn restart_preserves_preferences_and_clears_battle_progress() {
     game.clan.difficulty = Difficulty::Warlord;
     game.selected_resolution = 4;
     game.clan.experience[0] = 2000.0;
-    game.clan.research = [2; 2];
-    game.clan.enemy_research = [2; 2];
+    game.sides[Faction::Player].research = [2; 2];
+    game.sides[Faction::Enemy].research = [2; 2];
     game.clan.camera = 900.0;
     game.clan.paused = true;
     game.clan.selected_spell = Some(Spell::Meteor);
@@ -913,18 +922,18 @@ fn restart_preserves_preferences_and_clears_battle_progress() {
     assert_eq!(game.clan.difficulty, Difficulty::Warlord);
     assert_eq!(game.selected_resolution, 4);
     assert_eq!(game.clan.experience, [0.0; 2]);
-    assert_eq!(game.clan.research, [0; 2]);
-    assert_eq!(game.clan.enemy_research, [0; 2]);
+    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+    assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
     assert_eq!(game.clan.camera, 0.0);
     assert!(!game.clan.paused);
     assert!(game.clan.selected_spell.is_none());
-    assert_eq!(game.player_coins, STARTING_COINS);
+    assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
 }
 
 #[test]
 fn animation_moves_limbs_without_moving_the_unit_off_the_ground() {
     for kind in UnitKind::ALL {
-        let mut unit = Unit::new(kind, Faction::Player, Vec2::new(600.0, 320.0), 0);
+        let mut unit = Unit::new(kind, Faction::Player, Vec2::new(600.0, 320.0));
         assert_eq!(unit.animation_pose(), Vec2::ZERO);
         unit.moving = true;
         unit.animation_time = 0.1;
@@ -955,7 +964,7 @@ fn an_undefended_fortress_eventually_loses_on_every_difficulty() {
             difficulty,
             game.clan.elapsed
         );
-        assert_eq!(game.player_castle.health, 0.0);
+        assert_eq!(game.sides[Faction::Player].castle.health, 0.0);
     }
 }
 
@@ -978,9 +987,9 @@ fn a_recruited_army_can_complete_a_battle() {
         }
         game.update_battle(0.05, WORLD_WIDTH, WORLD_HEIGHT);
         game.align_forest_units();
-        assert!(game.population(Faction::Player) <= game.population_cap(Faction::Player));
-        assert!(game.population(Faction::Enemy) <= game.population_cap(Faction::Enemy));
-        assert!(game.player_coins.is_finite() && game.player_coins >= 0.0);
+        assert!(game.population(Faction::Player) <= POPULATION_CAP);
+        assert!(game.population(Faction::Enemy) <= POPULATION_CAP);
+        assert!(game.sides[Faction::Player].coins.is_finite() && game.sides[Faction::Player].coins >= 0.0);
         if game.state != BattleState::Playing {
             break;
         }
@@ -1003,12 +1012,12 @@ fn hero_arrow_does_not_continue_into_castle_behind_target() {
     let x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH);
     game.hero.pos = Vec2::new(x - 150.0, 300.0);
     game.units
-        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(x - 80.0, 300.0), 0));
-    let castle_health = game.enemy_castle.health;
+        .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(x - 80.0, 300.0)));
+    let castle_health = game.sides[Faction::Enemy].castle.health;
     assert!(game.fire_hero(WORLD_WIDTH));
     game.update_arrows(2.0, WORLD_WIDTH, game.arrows.len());
     assert!(game.units[0].health < game.units[0].max_health);
-    assert_eq!(game.enemy_castle.health, castle_health);
+    assert_eq!(game.sides[Faction::Enemy].castle.health, castle_health);
     assert!(game.arrows.is_empty());
 }
 
@@ -1057,13 +1066,12 @@ fn reinforcements_queue_behind_fighting_allies_in_both_directions() {
             (UnitKind::Runner, -100.0),
         ] {
             game.units
-                .push(Unit::new(kind, faction, Vec2::new(front + d * offset, 300.0), 0));
+                .push(Unit::new(kind, faction, Vec2::new(front + d * offset, 300.0)));
         }
         game.units.push(Unit::new(
             UnitKind::Guard,
             faction.opposite(),
             Vec2::new(front + d * 40.0, 300.0),
-            0,
         ));
         game.update_units(10.0, WORLD_WIDTH);
         assert_eq!(game.units[1].pos.x, front);
@@ -1091,7 +1099,7 @@ fn archers_can_fire_from_behind_a_fighting_front_line() {
         (UnitKind::Archer, Faction::Player, 400.0),
         (UnitKind::Guard, Faction::Enemy, 540.0),
     ] {
-        game.units.push(Unit::new(kind, faction, Vec2::new(x, 300.0), 0));
+        game.units.push(Unit::new(kind, faction, Vec2::new(x, 300.0)));
     }
     game.units[1].attack_cooldown = 0.0;
     game.update_units(0.1, WORLD_WIDTH);
@@ -1108,7 +1116,7 @@ fn overlapping_reinforcements_separate_when_front_enters_combat() {
         (Faction::Enemy, 540.0),
     ] {
         game.units
-            .push(Unit::new(UnitKind::Guard, faction, Vec2::new(x, 300.0), 0));
+            .push(Unit::new(UnitKind::Guard, faction, Vec2::new(x, 300.0)));
     }
     game.update_units(0.1, WORLD_WIDTH);
     assert!((game.units[0].pos.x - game.units[1].pos.x) >= 62.0 * 0.58 - 0.001);
@@ -1123,16 +1131,12 @@ fn enemy_reinforcements_hold_the_line_on_every_difficulty() {
             let mut game = UnitesWar::new();
             game.clan.difficulty = difficulty;
             game.units
-                .push(Unit::new(front_kind, Faction::Enemy, Vec2::new(1000.0, 300.0), 0));
+                .push(Unit::new(front_kind, Faction::Enemy, Vec2::new(1000.0, 300.0)));
             game.units
-                .push(Unit::new(UnitKind::Runner, Faction::Enemy, Vec2::new(1100.0, 300.0), 0));
+                .push(Unit::new(UnitKind::Runner, Faction::Enemy, Vec2::new(1100.0, 300.0)));
             let distance = front_kind.stats().range + 10.0;
-            game.units.push(Unit::new(
-                UnitKind::Guard,
-                Faction::Player,
-                Vec2::new(1000.0 - distance, 300.0),
-                0,
-            ));
+            game.units
+                .push(Unit::new(UnitKind::Guard, Faction::Player, Vec2::new(1000.0 - distance, 300.0)));
             game.update_units(2.0, WORLD_WIDTH);
             assert_eq!(game.units[0].pos.x, 1000.0);
             let gap = game.units[1].pos.x - game.units[0].pos.x;
@@ -1153,9 +1157,9 @@ fn fast_troops_overtake_slow_allies_without_interrupting_their_run_cycle() {
         let mut game = UnitesWar::new();
         let d = faction.direction();
         game.units
-            .push(Unit::new(UnitKind::Brute, faction, Vec2::new(1100.0, 300.0), 0));
+            .push(Unit::new(UnitKind::Brute, faction, Vec2::new(1100.0, 300.0)));
         game.units
-            .push(Unit::new(UnitKind::Runner, faction, Vec2::new(1100.0 - d * 30.0, 300.0), 0));
+            .push(Unit::new(UnitKind::Runner, faction, Vec2::new(1100.0 - d * 30.0, 300.0)));
         let start = game.units[1].pos.x;
         for step in 1..=60 {
             game.update_units(1.0 / 60.0, WORLD_WIDTH);
@@ -1165,4 +1169,110 @@ fn fast_troops_overtake_slow_allies_without_interrupting_their_run_cycle() {
         assert!((game.units[1].pos.x - start - d * UnitKind::Runner.stats().speed).abs() < 0.01);
         assert!((game.units[1].pos.x - game.units[0].pos.x) * d > 0.0);
     }
+}
+
+/// Runs the chief alone against an enemy tower with no defenders.
+fn chief_solo_siege(use_fury: bool) -> UnitesWar {
+    let mut game = UnitesWar::new();
+    game.start_battle();
+    game.clan.experience[0] = HERO_UNLOCK_XP;
+    game.enemy_think_timer = 1.0e9;
+    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - CASTLE_ATTACK_RANGE - 5.0;
+    let mut fury_used = false;
+    for _ in 0..(120 * 60) {
+        if use_fury && !fury_used && game.enemy_castle_in_hero_range(WORLD_WIDTH) {
+            fury_used = game.cast_fury();
+        }
+        game.update_battle(1.0 / 60.0, WORLD_WIDTH, WORLD_HEIGHT);
+        game.align_forest_units();
+        if game.state != BattleState::Playing || !game.hero.alive() {
+            break;
+        }
+    }
+    assert_eq!(fury_used, use_fury);
+    game
+}
+
+#[test]
+fn chief_alone_cannot_raze_an_undefended_tower() {
+    for use_fury in [false, true] {
+        let game = chief_solo_siege(use_fury);
+        assert_eq!(game.state, BattleState::Playing, "fury: {use_fury}");
+        assert!(!game.hero.alive());
+        assert!(game.sides[Faction::Enemy].castle.health > 0.0);
+        // The chief still matters: a lone siege removes a large share of the tower.
+        assert!(game.sides[Faction::Enemy].castle.health < CASTLE_MAX_HEALTH * 0.5);
+    }
+}
+
+#[test]
+fn fury_boosts_damage_to_troops_but_not_to_towers() {
+    let mut game = UnitesWar::new();
+    game.start_battle();
+    game.clan.experience[0] = HERO_UNLOCK_XP;
+    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - HERO_RANGE + 1.0;
+    assert!(game.cast_fury());
+    let health_before = game.sides[Faction::Enemy].castle.health;
+    assert!(game.fire_hero(WORLD_WIDTH));
+    game.update_arrows(1.0, WORLD_WIDTH, game.arrows.len());
+    assert!(
+        (health_before - game.sides[Faction::Enemy].castle.health - HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER).abs()
+            < 0.001
+    );
+}
+
+#[test]
+fn enemy_recruits_train_for_the_same_time_as_the_player() {
+    let mut game = UnitesWar::new();
+    game.start_battle();
+    game.enemy_think_timer = 1.0e9;
+    game.sides[Faction::Player].coins = MAX_COINS;
+    game.sides[Faction::Enemy].coins = MAX_COINS;
+    for faction in [Faction::Player, Faction::Enemy] {
+        assert!(game.enqueue_recruit(faction, UnitKind::Runner));
+        assert!(game.enqueue_recruit(faction, UnitKind::Guard));
+    }
+    assert!(game.units.is_empty());
+    assert_eq!(game.population(Faction::Enemy), 3);
+    let fielded = |game: &UnitesWar, faction| game.units.iter().filter(|u| u.faction == faction).count();
+    game.update_battle(RECRUIT_INTERVAL * 0.5, WORLD_WIDTH, WORLD_HEIGHT);
+    assert_eq!(fielded(&game, Faction::Enemy), 0);
+    game.update_battle(RECRUIT_INTERVAL * 0.5, WORLD_WIDTH, WORLD_HEIGHT);
+    for faction in [Faction::Player, Faction::Enemy] {
+        assert_eq!(fielded(&game, faction), 1);
+    }
+    game.update_battle(RECRUIT_INTERVAL, WORLD_WIDTH, WORLD_HEIGHT);
+    for faction in [Faction::Player, Faction::Enemy] {
+        assert_eq!(fielded(&game, faction), 2);
+    }
+    assert!(game.sides[Faction::Enemy].recruit_queue.is_empty());
+    assert_eq!(game.population(Faction::Enemy), 3);
+}
+
+#[test]
+fn ogre_offers_the_most_combat_value_per_population_slot() {
+    // Health x damage per second, both measured per population slot.
+    let value = |kind: UnitKind| {
+        let stats = kind.stats();
+        let slots = kind.population() as f32;
+        (stats.health / slots) * (stats.damage / stats.cooldown / slots)
+    };
+    for kind in [UnitKind::Runner, UnitKind::Guard, UnitKind::Archer] {
+        assert!(value(UnitKind::Brute) > value(kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn research_cannot_be_bought_while_paused() {
+    let mut game = UnitesWar::new();
+    game.start_battle();
+    game.sides[Faction::Player].coins = 1000.0;
+    game.clan.paused = true;
+    assert!(!game.buy_research(Research::Weapons));
+    assert_eq!(game.sides[Faction::Player].coins, 1000.0);
+    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+    game.clan.paused = false;
+    assert!(game.buy_research(Research::Weapons));
 }

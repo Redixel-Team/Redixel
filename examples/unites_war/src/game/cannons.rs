@@ -33,7 +33,7 @@ impl UnitesWar {
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) fn start_cannon_test(&mut self) {
         self.start_battle();
-        self.player_coins = 1000.0;
+        self.sides[Faction::Player].coins = 1000.0;
         self.enemy_think_timer = 60.0;
         for faction in [Faction::Player, Faction::Enemy] {
             let x = Self::castle_x(faction, WORLD_WIDTH);
@@ -42,7 +42,6 @@ impl UnitesWar {
                     UnitKind::Guard,
                     faction.opposite(),
                     Vec2::new(x + faction.direction() * distance, 0.0),
-                    0,
                 ));
             }
         }
@@ -69,10 +68,7 @@ impl UnitesWar {
         }
         targets.sort_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()));
         let pivot = Self::cannon_pivot(faction, width);
-        let castle = match faction {
-            Faction::Player => &mut self.player_castle,
-            Faction::Enemy => &mut self.enemy_castle,
-        };
+        let castle = &mut self.sides[faction].castle;
         castle.attack_cooldown = (castle.attack_cooldown - dt).max(0.0);
         if castle.health <= 0.0 {
             return;
@@ -185,7 +181,6 @@ mod tests {
             UnitKind::Guard,
             faction,
             Vec2::new(x, UnitesWar::ground_at(x) - 20.0),
-            0,
         ));
     }
 
@@ -226,16 +221,10 @@ mod tests {
             let pivot = UnitesWar::cannon_pivot(faction, WORLD_WIDTH);
             let ball = &game.cannonballs[0];
             assert!(((ball.pos - pivot).normalise() - (ball.destination - pivot).normalise()).length() < 0.0001);
-            let old_angle = match faction {
-                Faction::Player => game.player_castle.cannon_angle,
-                Faction::Enemy => game.enemy_castle.cannon_angle,
-            };
+            let old_angle = game.sides[faction].castle.cannon_angle;
             game.units[0].pos.x += faction.direction() * 40.0;
             game.update_castle_attack(faction, 0.01, WORLD_WIDTH);
-            let angle = match faction {
-                Faction::Player => game.player_castle.cannon_angle,
-                Faction::Enemy => game.enemy_castle.cannon_angle,
-            };
+            let angle = game.sides[faction].castle.cannon_angle;
             assert!((old_angle - angle).abs() > 0.01);
             assert_eq!(game.cannonballs.len(), 1);
         }
@@ -252,7 +241,7 @@ mod tests {
         let before = game.units[0].health;
         game.update_cannonballs(2.0, 1);
         assert_eq!(game.units[0].health, before);
-        game.player_castle.attack_cooldown = 0.0;
+        game.sides[Faction::Player].castle.attack_cooldown = 0.0;
         game.units[0].pos = destination;
         game.update_castle_attack(Faction::Player, 0.0, WORLD_WIDTH);
         game.units[0].pos.x = 500.0;
@@ -266,7 +255,7 @@ mod tests {
     #[test]
     fn upgraded_enemy_cannon_hits_hero_and_troops_but_not_allies() {
         let mut game = UnitesWar::new();
-        game.enemy_castle.upgrades[TowerUpgrade::BlastArea.index()] = 2;
+        game.sides[Faction::Enemy].castle.upgrades[TowerUpgrade::BlastArea.index()] = 2;
         let x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - 170.0;
         game.hero.summoned = true;
         game.hero.pos = Vec2::new(x, UnitesWar::ground_at(x) - 20.0);
@@ -300,7 +289,7 @@ mod tests {
         game.update_castle_attack(Faction::Player, 1.0, WORLD_WIDTH);
         assert!(game.cannonballs.is_empty());
         game.units[0].pos.x = 220.0;
-        game.player_castle.health = 0.0;
+        game.sides[Faction::Player].castle.health = 0.0;
         game.update_castle_attack(Faction::Player, 1.0, WORLD_WIDTH);
         assert!(game.cannonballs.is_empty());
     }
@@ -310,8 +299,8 @@ mod tests {
         for faction in [Faction::Player, Faction::Enemy] {
             for level in 0..=3 {
                 let mut game = UnitesWar::new();
-                game.player_coins = 5000.0;
-                game.enemy_coins = 5000.0;
+                game.sides[Faction::Player].coins = 5000.0;
+                game.sides[Faction::Enemy].coins = 5000.0;
                 for _ in 0..level {
                     assert!(game.buy_tower_upgrade(faction, TowerUpgrade::Multishot));
                 }
@@ -350,8 +339,8 @@ mod tests {
     fn multishot_spread_does_not_depend_on_extra_enemies_and_speed_changes_reload() {
         for faction in [Faction::Player, Faction::Enemy] {
             let mut game = UnitesWar::new();
-            game.player_coins = 5000.0;
-            game.enemy_coins = 5000.0;
+            game.sides[Faction::Player].coins = 5000.0;
+            game.sides[Faction::Enemy].coins = 5000.0;
             assert!(game.buy_tower_upgrade(faction, TowerUpgrade::Multishot));
             assert!(game.buy_tower_upgrade(faction, TowerUpgrade::AttackSpeed));
             let x = UnitesWar::castle_x(faction, WORLD_WIDTH);
@@ -360,10 +349,7 @@ mod tests {
             assert_eq!(game.cannonballs.len(), 2);
             assert_ne!(game.cannonballs[0].destination, game.cannonballs[1].destination);
             let destinations: Vec<_> = game.cannonballs.iter().map(|ball| ball.destination).collect();
-            let reload = match faction {
-                Faction::Player => game.player_castle.attack_cooldown,
-                Faction::Enemy => game.enemy_castle.attack_cooldown,
-            };
+            let reload = game.sides[faction].castle.attack_cooldown;
             assert!((reload - 1.25 / 1.2).abs() < 0.001);
             for distance in [180.0, 210.0] {
                 add(&mut game, faction.opposite(), x + faction.direction() * distance);

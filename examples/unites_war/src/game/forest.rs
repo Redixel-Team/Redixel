@@ -208,8 +208,8 @@ impl UnitesWar {
             self.draw_procedural_forest(ctx, width, height);
         }
         for (faction, castle) in [
-            (Faction::Player, &self.player_castle),
-            (Faction::Enemy, &self.enemy_castle),
+            (Faction::Player, &self.sides[Faction::Player].castle),
+            (Faction::Enemy, &self.sides[Faction::Enemy].castle),
         ] {
             let x = Self::castle_x(faction, WORLD_WIDTH);
             self.draw_forest_tower(ctx, point(x, Self::ground_at(x)), scale, castle, faction);
@@ -284,11 +284,22 @@ impl UnitesWar {
         for arrow in &self.arrows {
             // The rendered tip is the same position used to resolve impact.
             let tip = point(arrow.pos.x, arrow.pos.y);
+            if let Some(sprites) = &self.arrow_sprites {
+                sprites.draw(ctx, arrow, tip, scale);
+                continue;
+            }
             let direction = arrow.direction;
             let base = tip - direction * 4.0 * scale;
             let side = Vec2::new(-direction.y, direction.x) * 3.0 * scale;
-            Self::draw_line(ctx, tip - direction * 24.0 * scale, base, 2.0 * scale, arrow.color);
-            ctx.draw_triangle(tip, base + side, base - side, rgb(248, 228, 177));
+            let opacity = arrow.opacity();
+            Self::draw_line(
+                ctx,
+                tip - direction * 24.0 * scale,
+                base,
+                2.0 * scale,
+                arrow.color.with_alpha(arrow.color.a * opacity),
+            );
+            ctx.draw_triangle(tip, base + side, base - side, rgb(248, 228, 177).with_alpha(opacity));
         }
         for effect in &self.effects {
             let t = 1.0 - effect.life / effect.max_life;

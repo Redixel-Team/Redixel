@@ -9,11 +9,12 @@ mod gpu;
 mod pipelines;
 mod present;
 mod stream;
+mod target;
 mod textures;
 
 use std::sync::Arc;
 
-use redixel_core::{Camera3d, RedixelError, TextureId};
+use redixel_core::{Camera3d, InternalResolution, RedixelError, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use wgpu_types::{AdapterInfo, Backends, PresentMode};
 use winit::{dpi::PhysicalSize, window::Window};
@@ -84,6 +85,12 @@ impl Renderer {
     /// Resizes the swap chain. Call whenever the window surface changes.
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
         self.gpu.resize(new_size);
+    }
+
+    /// Renders at `resolution`, scaled to the window, until changed again, and
+    /// returns the one in effect: `None` if the device cannot hold it.
+    pub fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) -> Option<InternalResolution> {
+        self.gpu.set_internal_resolution(resolution)
     }
 
     pub fn surface_size(&self) -> (u32, u32) {

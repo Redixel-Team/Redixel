@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use redixel_core::{
+    InternalResolution,
     game::{InputBind, InputQuery},
     input::{InputAction, InputSource, KeyState},
 };
@@ -25,6 +26,8 @@ pub struct InputManager<A: InputAction> {
     key_states:              HashMap<KeyCode, KeyState>,
     mouse_states:            HashMap<MouseButton, KeyState>,
     mouse_position:          Option<Vec2>,
+    window_size:             Vec2,
+    internal_resolution:     Option<InternalResolution>,
     pending_keys:            Vec<(KeyCode, ElementState)>,
     pending_mouse:           Vec<(MouseButton, ElementState)>,
     deferred_key_releases:   Vec<(KeyCode, ElementState)>,
@@ -41,6 +44,8 @@ impl<A: InputAction> InputManager<A> {
             key_states:              HashMap::new(),
             mouse_states:            HashMap::new(),
             mouse_position:          None,
+            window_size:             Vec2::ZERO,
+            internal_resolution:     None,
             pending_keys:            Vec::new(),
             pending_mouse:           Vec::new(),
             deferred_key_releases:   Vec::new(),
@@ -219,6 +224,13 @@ impl<A: InputAction> InputManager<A> {
         });
     }
 
+    /// Sets what the mouse position is measured in: pixels of `resolution`, as
+    /// shown in a `window_size` window, or of the window itself for `None`.
+    pub fn set_resolution(&mut self, window_size: Vec2, resolution: Option<InternalResolution>) {
+        self.window_size = window_size;
+        self.internal_resolution = resolution;
+    }
+
     // Safely retrieves the state of a specific key.
     // Defaults to 'Up' if the key is not currently tracked.
     fn key_state(&self, key: KeyCode) -> KeyState {
@@ -296,7 +308,12 @@ impl<A: InputAction> InputQuery<A> for InputManager<A> {
     }
 
     fn mouse_position(&self) -> Option<Vec2> {
-        self.mouse_position
+        let pixel: Vec2 = self.mouse_position?;
+
+        Some(match self.internal_resolution {
+            Some(resolution) => resolution.window_to_game(pixel, self.window_size),
+            None => pixel,
+        })
     }
 
     fn scroll_delta(&self) -> Vec2 {
@@ -501,6 +518,18 @@ mod tests {
         let pos: Vec2 = mgr.mouse_position().unwrap();
         assert!((pos.x - 320.0).abs() < 1e-3);
         assert!((pos.y - 240.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mouse_position_follows_the_internal_resolution() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&pointer_event(640.0, 500.0));
+
+        mgr.set_resolution(Vec2::new(1280.0, 1000.0), Some(InternalResolution::new(320, 180)));
+        assert_eq!(mgr.mouse_position(), Some(Vec2::new(160.0, 90.0)));
+
+        mgr.set_resolution(Vec2::new(1280.0, 1000.0), None);
+        assert_eq!(mgr.mouse_position(), Some(Vec2::new(640.0, 500.0)));
     }
 
     #[test]

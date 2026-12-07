@@ -12,7 +12,8 @@ use std::{
 #[cfg(not(feature = "audio"))]
 use redixel_core::NoOpAudio;
 use redixel_core::{
-    AudioConfig, AudioManager, Game, Layer, RedixelError, TextureId, game::GameContext, net::NetworkManager,
+    AudioConfig, AudioManager, Game, InternalResolution, Layer, RedixelError, TextureId, game::GameContext,
+    net::NetworkManager,
 };
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
@@ -347,6 +348,7 @@ impl<G: Game> Runtime<G> {
         let mut context: Context<G::Action> =
             Context::with_network(self.config.build_network()).with_audio(self.config.audio);
         context.update_state(initial_size.width, initial_size.height);
+        context.set_internal_resolution(self.config.renderer.internal_resolution);
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
@@ -534,6 +536,10 @@ impl<G: Game> Runtime<G> {
         Self::upload_sounds(state.audio.as_mut(), &mut state.sim.context);
 
         profile::phase("dispatch");
+        let resolution: Option<InternalResolution> = state
+            .renderer
+            .set_internal_resolution(state.sim.context.internal_resolution);
+        state.sim.context.set_internal_resolution(resolution);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
         for cmd in state.sim.context.drain_commands() {

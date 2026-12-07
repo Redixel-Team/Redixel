@@ -9,6 +9,7 @@ pub mod game;
 pub mod input;
 pub mod layer;
 pub mod net;
+pub mod resolution;
 pub mod texture;
 
 pub use audio::{AudioChannel, AudioConfig, AudioManager, MusicOptions, NoOpAudio, SoundId};
@@ -19,4 +20,5 @@ pub use game::{Game, GameContext, InputBind, InputQuery};
 pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton};
 pub use layer::Layer;
 pub use net::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, SequenceBuffer};
+pub use resolution::{InternalResolution, ScaleFilter, ScaleMode, Viewport};
 pub use texture::TextureId;

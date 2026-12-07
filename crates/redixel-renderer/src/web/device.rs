@@ -58,9 +58,7 @@ impl GpuDevice {
     /// Reconfigures the swap chain to match a new window size.
     /// No-ops for zero-area sizes (minimised window).
     ///
-    /// The depth attachment is rebuilt alongside it: WGPU requires every
-    /// attachment in a render pass to share one resolution, so a depth buffer
-    /// left at the old size fails validation on the next draw.
+    /// The caller rebuilds the depth attachment alongside it.
     pub(crate) fn resize(&mut self, new_size: PhysicalSize<u32>) {
         if new_size.width == 0 || new_size.height == 0 {
             return;
@@ -72,8 +70,13 @@ impl GpuDevice {
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
+    }
 
-        self.depth_view = Self::create_depth_view(&self.device, self.config.width, self.config.height);
+    /// Recreates the depth attachment. WGPU requires every attachment in a
+    /// render pass to share one resolution, so one left at another size fails
+    /// validation on the next draw.
+    pub(crate) fn resize_depth(&mut self, width: u32, height: u32) {
+        self.depth_view = Self::create_depth_view(&self.device, width, height);
     }
 
     /// Drops the surface when the application is suspended.

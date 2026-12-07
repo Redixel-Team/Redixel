@@ -25,6 +25,12 @@ const PAN_SPEED: f32 = 400.0;
 /// How fast Q and E turn the 2D camera, in radians per second.
 const TURN_SPEED: f32 = 1.5;
 
+/// What R renders at: whole, hard-edged pixels at any window size.
+const LOW_RESOLUTION: InternalResolution = InternalResolution {
+    mode: ScaleMode::Integer,
+    ..InternalResolution::new(400, 225)
+};
+
 /// Distance from the camera to the centre of the cube, along `+Z`.
 const CAMERA_DISTANCE: f32 = 4.0;
 
@@ -75,6 +81,7 @@ enum Action {
     TurnRight,
     ToggleLayer,
     ToggleText,
+    ToggleResolution,
 }
 
 #[derive(Default)]
@@ -86,6 +93,7 @@ struct Sprite {
     heart_tex: Option<TextureId>,
     font:      Option<FontId>,
     show_text: bool,
+    low_res:   bool,
 }
 
 impl Sprite {
@@ -95,7 +103,7 @@ impl Sprite {
     /// with no camera at all.
     ///
     /// L moves the hearts to the interface layer, which the camera leaves still.
-    /// T shows some text.
+    /// T shows some text, and R renders everything at [`LOW_RESOLUTION`].
     fn move_camera(&mut self, ctx: &mut dyn GameContext<Action>) {
         let dt: f32 = ctx.delta_time() as f32;
         let axis = |negative: Action, positive: Action| -> f32 {
@@ -109,6 +117,10 @@ impl Sprite {
         }
         if ctx.input().just_pressed(Action::ToggleText) {
             self.show_text = !self.show_text;
+        }
+        if ctx.input().just_pressed(Action::ToggleResolution) {
+            self.low_res = !self.low_res;
+            ctx.set_internal_resolution(self.low_res.then_some(LOW_RESOLUTION));
         }
 
         self.camera.position += pan * (PAN_SPEED * dt);
@@ -227,6 +239,7 @@ impl Game for Sprite {
         ctx.input_mut().bind(Action::TurnRight, KeyCode::KeyE.into());
         ctx.input_mut().bind(Action::ToggleLayer, KeyCode::KeyL.into());
         ctx.input_mut().bind(Action::ToggleText, KeyCode::KeyT.into());
+        ctx.input_mut().bind(Action::ToggleResolution, KeyCode::KeyR.into());
         log::info!("sprite::on_start");
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));

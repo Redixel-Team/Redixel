@@ -1,39 +1,45 @@
-//! The long-lived pipeline state: shaders, bind group layouts, the three
-//! pipelines and the sampler every texture is read through.
+//! The long-lived pipeline state: shaders, bind group layouts, the
+//! pipelines and the samplers every texture is read through.
 
 use std::borrow::Cow;
 
 use hal::Device as _;
-use redixel_core::RedixelError;
+use redixel_core::{RedixelError, ScaleFilter};
 use wgpu_hal as hal;
 use wgpu_types as wgt;
 
 use super::api::gpu_err;
 use crate::{
     quad::QuadInstance,
-    shader::{GlobalUniforms, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, depth_2d, depth_3d},
+    shader::{GlobalUniforms, POST_SHADER_SRC, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, depth_2d, depth_3d},
 };
 
 pub(super) struct Pipelines<A: hal::Api> {
     shape_shader:              A::ShaderModule,
     quad_shader:               A::ShaderModule,
+    post_shader:               A::ShaderModule,
     pub(super) globals_layout: A::BindGroupLayout,
     pub(super) texture_layout: A::BindGroupLayout,
     pub(super) layout:         A::PipelineLayout,
+    pub(super) post_layout:    A::PipelineLayout,
     pub(super) triangles_2d:   A::RenderPipeline,
     pub(super) triangles_3d:   A::RenderPipeline,
     pub(super) quads:          A::RenderPipeline,
+    pub(super) copy:           A::RenderPipeline,
     pub(super) sampler:        A::Sampler,
+    linear_sampler:            A::Sampler,
 }
 
 impl<A: hal::Api> Pipelines<A> {
     /// Builds everything against a colour target of `surface_format`.
     ///
-    /// The sampler is `Nearest` so pixel art stays crisp at any scale, and
+    /// The main sampler is `Nearest` so pixel art stays crisp at any scale, and
     /// `ClampToEdge` so a UV of exactly 1.0 does not wrap to the opposite edge.
     pub(super) fn new(device: &A::Device, surface_format: wgt::TextureFormat) -> Result<Self, RedixelError> {
         let shape_shader: A::ShaderModule = create_shader::<A>(device, SHAPE_SHADER_SRC, "REDIXEL_SHAPE_SHADER")?;
         let quad_shader: A::ShaderModule = create_shader::<A>(device, QUAD_SHADER_SRC, "REDIXEL_QUAD_SHADER")?;
+
+        let post_shader: A::ShaderModule = create_shader::<A>(device, POST_SHADER_SRC, "REDIXEL_POST_SHADER")?;
 
         // SAFETY: every descriptor is fully initialised, and each object is
         // built only from objects created on `device` just before it.
@@ -89,6 +95,15 @@ impl<A: hal::Api> Pipelines<A> {
                 })
                 .map_err(gpu_err)?;
 
+            let post_layout: A::PipelineLayout = device
+                .create_pipeline_layout(&hal::PipelineLayoutDescriptor {
+                    label:              Some("REDIXEL_POST_PIPELINE_LAYOUT"),
+                    flags:              hal::PipelineLayoutFlags::empty(),
+                    bind_group_layouts: &[Some(&texture_layout)],
+                    immediate_size:     0,
+                })
+                .map_err(gpu_err)?;
+
             let vertices: [Option<hal::VertexBufferLayout<'_>>; 1] = [Some(hal::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
                 step_mode:    wgt::VertexStepMode::Vertex,
@@ -102,57 +117,87 @@ impl<A: hal::Api> Pipelines<A> {
 
             let triangles_2d: A::RenderPipeline = create_pipeline::<A>(
                 device,
-                (&shape_shader, "vs_main"),
                 &layout,
-                &vertices,
-                wgt::PrimitiveTopology::TriangleList,
-                surface_format,
-                depth_2d(),
+                &PipelineSpec {
+                    shader:         &shape_shader,
+                    vertex_entry:   "vs_main",
+                    fragment_entry: "fs_main",
+                    vertex_buffers: &vertices,
+                    topology:       wgt::PrimitiveTopology::TriangleList,
+                    format:         surface_format,
+                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
+                    depth:          Some(depth_2d()),
+                },
             )?;
             let triangles_3d: A::RenderPipeline = create_pipeline::<A>(
                 device,
-                (&shape_shader, "vs_main"),
                 &layout,
-                &vertices,
-                wgt::PrimitiveTopology::TriangleList,
-                surface_format,
-                depth_3d(),
+                &PipelineSpec {
+                    shader:         &shape_shader,
+                    vertex_entry:   "vs_main",
+                    fragment_entry: "fs_main",
+                    vertex_buffers: &vertices,
+                    topology:       wgt::PrimitiveTopology::TriangleList,
+                    format:         surface_format,
+                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
+                    depth:          Some(depth_3d()),
+                },
             )?;
             let quads: A::RenderPipeline = create_pipeline::<A>(
                 device,
-                (&quad_shader, "vs_quad"),
                 &layout,
-                &instances,
-                wgt::PrimitiveTopology::TriangleStrip,
-                surface_format,
-                depth_2d(),
+                &PipelineSpec {
+                    shader:         &quad_shader,
+                    vertex_entry:   "vs_quad",
+                    fragment_entry: "fs_main",
+                    vertex_buffers: &instances,
+                    topology:       wgt::PrimitiveTopology::TriangleStrip,
+                    format:         surface_format,
+                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
+                    depth:          Some(depth_2d()),
+                },
+            )?;
+            let copy: A::RenderPipeline = create_pipeline::<A>(
+                device,
+                &post_layout,
+                &PipelineSpec {
+                    shader:         &post_shader,
+                    vertex_entry:   "vs_screen",
+                    fragment_entry: "fs_copy",
+                    vertex_buffers: &[],
+                    topology:       wgt::PrimitiveTopology::TriangleList,
+                    format:         surface_format,
+                    blend:          None,
+                    depth:          None,
+                },
             )?;
 
-            let sampler: A::Sampler = device
-                .create_sampler(&hal::SamplerDescriptor {
-                    label:            Some("REDIXEL_SAMPLER"),
-                    address_modes:    [wgt::AddressMode::ClampToEdge; 3],
-                    mag_filter:       wgt::FilterMode::Nearest,
-                    min_filter:       wgt::FilterMode::Nearest,
-                    mipmap_filter:    wgt::MipmapFilterMode::Nearest,
-                    lod_clamp:        0.0..32.0,
-                    compare:          None,
-                    anisotropy_clamp: 1,
-                    border_color:     None,
-                })
-                .map_err(gpu_err)?;
+            let sampler: A::Sampler = create_sampler::<A>(device, wgt::FilterMode::Nearest)?;
+            let linear_sampler: A::Sampler = create_sampler::<A>(device, wgt::FilterMode::Linear)?;
 
             Ok(Self {
                 shape_shader,
                 quad_shader,
+                post_shader,
                 globals_layout,
                 texture_layout,
                 layout,
+                post_layout,
                 triangles_2d,
                 triangles_3d,
                 quads,
+                copy,
                 sampler,
+                linear_sampler,
             })
+        }
+    }
+
+    /// The sampler that reads a texture with `filter`.
+    pub(super) fn sampler(&self, filter: ScaleFilter) -> &A::Sampler {
+        match filter {
+            ScaleFilter::Nearest => &self.sampler,
+            ScaleFilter::Linear => &self.linear_sampler,
         }
     }
 
@@ -163,14 +208,18 @@ impl<A: hal::Api> Pipelines<A> {
     pub(super) unsafe fn destroy(self, device: &A::Device) {
         unsafe {
             device.destroy_sampler(self.sampler);
+            device.destroy_sampler(self.linear_sampler);
+            device.destroy_render_pipeline(self.copy);
             device.destroy_render_pipeline(self.triangles_2d);
             device.destroy_render_pipeline(self.triangles_3d);
             device.destroy_render_pipeline(self.quads);
             device.destroy_pipeline_layout(self.layout);
+            device.destroy_pipeline_layout(self.post_layout);
             device.destroy_bind_group_layout(self.texture_layout);
             device.destroy_bind_group_layout(self.globals_layout);
             device.destroy_shader_module(self.shape_shader);
             device.destroy_shader_module(self.quad_shader);
+            device.destroy_shader_module(self.post_shader);
         }
     }
 }
@@ -201,23 +250,45 @@ fn create_shader<A: hal::Api>(device: &A::Device, source: &str, label: &str) -> 
     .map_err(|e: hal::ShaderError| gpu_err(format!("{label}: {e}")))
 }
 
-/// Builds one pipeline: `vertex` names the shader module and entry point the
-/// vertex stage runs, and the fragment stage is `fs_main` in the same module.
-/// Colour is alpha-blended onto the target.
-///
+fn create_sampler<A: hal::Api>(device: &A::Device, filter: wgt::FilterMode) -> Result<A::Sampler, RedixelError> {
+    // SAFETY: the descriptor is fully initialised.
+    unsafe {
+        device.create_sampler(&hal::SamplerDescriptor {
+            label:            Some("REDIXEL_SAMPLER"),
+            address_modes:    [wgt::AddressMode::ClampToEdge; 3],
+            mag_filter:       filter,
+            min_filter:       filter,
+            mipmap_filter:    wgt::MipmapFilterMode::Nearest,
+            lod_clamp:        0.0..32.0,
+            compare:          None,
+            anisotropy_clamp: 1,
+            border_color:     None,
+        })
+    }
+    .map_err(gpu_err)
+}
+
+/// What sets one pipeline apart from the others. `format` is that of the
+/// colour target.
+struct PipelineSpec<'a, A: hal::Api> {
+    shader:         &'a A::ShaderModule,
+    vertex_entry:   &'a str,
+    fragment_entry: &'a str,
+    vertex_buffers: &'a [Option<hal::VertexBufferLayout<'a>>],
+    topology:       wgt::PrimitiveTopology,
+    format:         wgt::TextureFormat,
+    blend:          Option<wgt::BlendState>,
+    depth:          Option<wgt::DepthStencilState>,
+}
+
 /// # Safety
 ///
 /// The shader and `layout` were created on `device`.
 unsafe fn create_pipeline<A: hal::Api>(
     device: &A::Device,
-    vertex: (&A::ShaderModule, &str),
     layout: &A::PipelineLayout,
-    vertex_buffers: &[Option<hal::VertexBufferLayout<'_>>],
-    topology: wgt::PrimitiveTopology,
-    surface_format: wgt::TextureFormat,
-    depth: wgt::DepthStencilState,
+    spec: &PipelineSpec<'_, A>,
 ) -> Result<A::RenderPipeline, RedixelError> {
-    let (shader, vertex_entry): (&A::ShaderModule, &str) = vertex;
     let constants: naga::back::PipelineConstants = naga::back::PipelineConstants::default();
 
     unsafe {
@@ -225,31 +296,31 @@ unsafe fn create_pipeline<A: hal::Api>(
             label: Some("REDIXEL_PIPELINE"),
             layout,
             vertex_processor: hal::VertexProcessor::Standard {
-                vertex_buffers,
-                vertex_stage: hal::ProgrammableStage {
-                    module: shader,
-                    entry_point: vertex_entry,
+                vertex_buffers: spec.vertex_buffers,
+                vertex_stage:   hal::ProgrammableStage {
+                    module: spec.shader,
+                    entry_point: spec.vertex_entry,
                     constants: &constants,
                     zero_initialize_workgroup_memory: true,
                 },
             },
             primitive: wgt::PrimitiveState {
-                topology,
+                topology: spec.topology,
                 front_face: wgt::FrontFace::Ccw,
                 polygon_mode: wgt::PolygonMode::Fill,
                 ..Default::default()
             },
-            depth_stencil: Some(depth),
+            depth_stencil: spec.depth.clone(),
             multisample: wgt::MultisampleState::default(),
             fragment_stage: Some(hal::ProgrammableStage {
-                module: shader,
-                entry_point: "fs_main",
+                module: spec.shader,
+                entry_point: spec.fragment_entry,
                 constants: &constants,
                 zero_initialize_workgroup_memory: true,
             }),
             color_targets: &[Some(wgt::ColorTargetState {
-                format:     surface_format,
-                blend:      Some(wgt::BlendState::ALPHA_BLENDING),
+                format:     spec.format,
+                blend:      spec.blend,
                 write_mask: wgt::ColorWrites::ALL,
             })],
             multiview_mask: None,
@@ -274,5 +345,6 @@ mod tests {
     fn shaders_validate() {
         validates(SHAPE_SHADER_SRC);
         validates(QUAD_SHADER_SRC);
+        validates(POST_SHADER_SRC);
     }
 }

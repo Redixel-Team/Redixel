@@ -16,6 +16,9 @@ pub(crate) const SHAPE_SHADER_SRC: &str = include_str!("../shaders/shape.wgsl");
 /// a strip.
 pub(crate) const QUAD_SHADER_SRC: &str = include_str!("../shaders/quad.wgsl");
 
+/// The full-screen passes.
+pub(crate) const POST_SHADER_SRC: &str = include_str!("../shaders/post.wgsl");
+
 pub(crate) const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
 /// A single vertex in the shape batch: 3D position + RGBA colour + texture

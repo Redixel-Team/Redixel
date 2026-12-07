@@ -9,7 +9,8 @@ use wgpu::{
 };
 
 use crate::decode::{
-    CHECKERBOARD_CELL, CHECKERBOARD_SIZE, RGBA_BYTES_PER_TEXEL, WHITE_PIXEL_RGBA, checkerboard_rgba, decode_rgba,
+    CHECKERBOARD_CELL, CHECKERBOARD_SIZE, RGBA_BYTES_PER_TEXEL, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba,
+    decode_rgba,
 };
 
 /// Every texture the engine has been asked to load, plus the sampler and bind
@@ -105,22 +106,44 @@ impl TextureRegistry {
     /// The slot is emptied first, so a failed reload of an id that already held
     /// an image falls back to the checkerboard rather than leaving the stale one.
     pub fn upload(&mut self, device: &Device, queue: &Queue, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
+        *self.slot(id) = None;
+
+        let rgba: RgbaImage = decode_rgba(bytes, device.limits().max_texture_dimension_2d)?;
+        let (width, height): (u32, u32) = rgba.dimensions();
+
+        self.upload_rgba(device, queue, id, width, height, &rgba)
+    }
+
+    /// Uploads tightly packed RGBA8 `texels` into the slot named by `id`,
+    /// emptied first likewise.
+    pub fn upload_rgba(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+    ) -> Result<(), RedixelError> {
+        *self.slot(id) = None;
+        check_rgba(width, height, texels, device.limits().max_texture_dimension_2d)?;
+
+        let label: String = format!("REDIXEL_TEXTURE_{}", id.index());
+        let bind_group: BindGroup =
+            Self::create_entry(device, queue, &self.layout, &self.sampler, &label, width, height, texels);
+
+        *self.slot(id) = Some(bind_group);
+        Ok(())
+    }
+
+    /// The slot named by `id`, added empty if it is new.
+    fn slot(&mut self, id: TextureId) -> &mut Option<BindGroup> {
         let index: usize = id.index() as usize;
         if index >= self.entries.len() {
             self.entries.resize_with(index + 1, || None);
         }
 
-        self.entries[index] = None;
-
-        let rgba: RgbaImage = decode_rgba(bytes, device.limits().max_texture_dimension_2d)?;
-        let (width, height): (u32, u32) = rgba.dimensions();
-
-        let label: String = format!("REDIXEL_TEXTURE_{index}");
-        let bind_group: BindGroup =
-            Self::create_entry(device, queue, &self.layout, &self.sampler, &label, width, height, &rgba);
-
-        self.entries[index] = Some(bind_group);
-        Ok(())
+        &mut self.entries[index]
     }
 
     /// The bind group to use for geometry tagged with `texture`.

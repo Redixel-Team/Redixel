@@ -85,6 +85,19 @@ impl Renderer {
         self.textures.upload(&self.device.device, &self.device.queue, id, bytes)
     }
 
+    /// Uploads tightly packed sRGB RGBA8 `texels` into the slot named by `id`,
+    /// replacing what it held.
+    pub fn load_texture_rgba(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+    ) -> Result<(), RedixelError> {
+        self.textures
+            .upload_rgba(&self.device.device, &self.device.queue, id, width, height, texels)
+    }
+
     /// Drops the presentation surface to yield GPU resources back to the OS.
     ///
     /// Essential for mobile platforms (like Android) where the OS invalidates the

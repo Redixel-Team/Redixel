@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     config::{RendererConfig, uniforms_2d, uniforms_3d},
-    decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, checkerboard_rgba, decode_rgba},
+    decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba, decode_rgba},
     geometry::Geometry,
     layers::{LayerQueue, Layers},
     quad::{Batch2d, RunKind},
@@ -247,6 +247,8 @@ pub(super) trait Backend: Send {
     /// failed reload falls back to the checkerboard rather than keeping a
     /// stale image.
     fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError>;
+    /// Uploads RGBA8 `texels` into `id`'s slot, emptied first likewise.
+    fn load_texture_rgba(&mut self, id: TextureId, width: u32, height: u32, texels: &[u8]) -> Result<(), RedixelError>;
     fn suspend(&mut self);
     fn resume(&mut self, window: &Arc<dyn Window>) -> Result<(), RedixelError>;
     fn resize(&mut self, new_size: PhysicalSize<u32>);
@@ -410,6 +412,18 @@ impl<A: ApiExt> Gpu<A> {
         };
         // SAFETY: the present thread was just joined, so the queue is ours.
         unsafe { upload.texture(label, width, height, texels) }
+    }
+
+    /// Empties `id`'s slot, so drawing with it renders the checkerboard.
+    fn unload_texture(&mut self, id: TextureId) {
+        if let Some(old) = self.textures.replace(id, None) {
+            self.join_present();
+            // SAFETY: the queue is idle, so no frame still samples the old texture.
+            unsafe {
+                let _ = self.queue.wait_for_idle();
+                old.destroy(&self.device);
+            }
+        }
     }
 
     /// Waits for the present in flight, if any. Called before every queue or
@@ -649,18 +663,18 @@ impl<A: ApiExt> Gpu<A> {
 
 impl<A: ApiExt> Backend for Gpu<A> {
     fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
-        if let Some(old) = self.textures.replace(id, None) {
-            self.join_present();
-            // SAFETY: the queue is idle, so no frame still samples the old texture.
-            unsafe {
-                let _ = self.queue.wait_for_idle();
-                old.destroy(&self.device);
-            }
-        }
+        self.unload_texture(id);
 
         let rgba: image::RgbaImage = decode_rgba(bytes, self.max_texture)?;
         let (width, height): (u32, u32) = rgba.dimensions();
-        let texture: GpuTexture<A> = self.upload(&format!("REDIXEL_TEXTURE_{}", id.index()), width, height, &rgba)?;
+        self.load_texture_rgba(id, width, height, &rgba)
+    }
+
+    fn load_texture_rgba(&mut self, id: TextureId, width: u32, height: u32, texels: &[u8]) -> Result<(), RedixelError> {
+        self.unload_texture(id);
+        check_rgba(width, height, texels, self.max_texture)?;
+
+        let texture: GpuTexture<A> = self.upload(&format!("REDIXEL_TEXTURE_{}", id.index()), width, height, texels)?;
         self.textures.replace(id, Some(texture));
         Ok(())
     }

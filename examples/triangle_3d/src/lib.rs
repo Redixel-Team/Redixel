@@ -35,6 +35,7 @@ impl Game for Triangle3d {
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_camera_3d(Camera3d::looking_at(Vec3::new(0.0, 0.0, -CAMERA_DISTANCE), Vec3::ZERO));
         log::info!("triangle_3d::on_start");
     }
 
@@ -61,9 +62,7 @@ impl Game for Triangle3d {
 
         let rotated: Vec<Vec3> = vertices
             .iter()
-            .map(|v: &(f32, f32, f32)| {
-                Self::rotate(v.0, v.1, v.2, self.rotation) + Vec3::new(0.0, 0.0, CAMERA_DISTANCE)
-            })
+            .map(|v: &(f32, f32, f32)| Self::rotate(v.0, v.1, v.2, self.rotation))
             .collect();
 
         for (i1, i2, i3, color) in faces.iter() {

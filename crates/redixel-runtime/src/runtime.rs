@@ -52,9 +52,10 @@ pub const DEFAULT_EVENT_PUMP_INTERVAL: Duration =
 
 /// Whether frames are driven from `about_to_wait` under `ControlFlow::Poll`,
 /// several per event-loop iteration, rather than one per `request_redraw`.
-/// Never on the web, where the browser schedules frames.
+/// Never on the web, where the browser schedules frames, nor on Windows, where
+/// dragging or resizing the window blocks `about_to_wait` but not redraws.
 fn polls(config: &RuntimeConfig) -> bool {
-    !cfg!(target_arch = "wasm32") && !config.event_pump_interval.is_zero()
+    !cfg!(any(target_arch = "wasm32", target_os = "windows")) && !config.event_pump_interval.is_zero()
 }
 
 /// [`RuntimeConfig::avoid_gpu_irq_cpus`] unless configured: on wherever it
@@ -110,7 +111,9 @@ impl RuntimeConfig {
     ///
     /// On by default on desktop (500 µs), where an event-loop round trip per
     /// frame costs a dozen system calls; zero, one round trip per frame, on
-    /// mobile and the web. Ignored on the web, where the browser drives frames.
+    /// mobile and the web. Ignored on the web, where the browser drives frames,
+    /// and on Windows, where it would freeze the game while its window is
+    /// dragged or resized.
     pub fn with_event_pump_interval(mut self, interval: Duration) -> Self {
         self.event_pump_interval = interval;
         self
@@ -965,7 +968,7 @@ mod tests {
 
         assert_eq!(
             ctx.layers.batch().quads()[0].color,
-            [255, 255, 255, 255],
+            [u16::MAX; 4],
             "the default tint leaves the image untouched"
         );
     }

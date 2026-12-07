@@ -19,9 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Tooling:** `FPS_BENCH_QUADS` runs `fps-bench` on a single tier.
 - **Renderer:** native targets render directly on `wgpu-hal` instead of `wgpu`, trying Vulkan, Metal, DX12 and GLES in that order (filtered by `renderer.backend`) and falling back to the next when one fails to start. Frames record ahead of the previous present, which runs on a dedicated `redixel-present` thread; Vulkan streams per-frame geometry from write-combined system RAM and reuses swapchain views. The web keeps `wgpu` (WebGPU, WebGL2).
 - **Renderer:** `RendererConfig::present_spin` and `renderer.present_spin`: the frame thread busy-waits for at most 2 ms for the previous present instead of sleeping (on by default on desktop, off on Android and iOS).
+- **Core:** cameras, set with `GameContext::set_camera_2d` and `set_camera_3d`. Games that set none render as before.
+  - `Camera2d`: position, zoom and rotation, with `screen_to_world` to find the world point under the mouse.
+  - `Camera3d`: position, target and a perspective or orthographic `Projection`, with `screen_to_ray` for picking.
+- **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
+- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E.
 
 ### Changed
 
+- **Core:** `GameContext` gains `set_camera_2d` and `set_camera_3d` as required methods. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill a `Batch2d` the runtime swaps into the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (`DrawQueue::batch_2d`), `MeshBatch::new` no longer takes a device, and `Renderer::swap_batch_2d` hands over a filled batch without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.

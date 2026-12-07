@@ -45,6 +45,11 @@ const FRAME_LATENCY: u32 = 4;
 /// each extra one delays input by a whole display refresh.
 const VSYNC_FRAME_LATENCY: u32 = 2;
 
+/// The surface format to pick when offered: BGRA is the byte order compositors
+/// and display engines use natively, so RGBA, which drivers often list first,
+/// can cost a conversion per frame on the way to the screen.
+const PREFERRED_FORMAT: wgt::TextureFormat = wgt::TextureFormat::Bgra8UnormSrgb;
+
 /// A uniform buffer and the bind group exposing it.
 struct Uniform<A: hal::Api> {
     buffer: A::Buffer,
@@ -1218,7 +1223,8 @@ fn surface_config(
     let format: wgt::TextureFormat = srgb_space
         .iter()
         .copied()
-        .find(|f: &wgt::TextureFormat| f.is_srgb())
+        .find(|f: &wgt::TextureFormat| *f == PREFERRED_FORMAT)
+        .or_else(|| srgb_space.iter().copied().find(wgt::TextureFormat::is_srgb))
         .or_else(|| srgb_space.first().copied())
         .ok_or_else(|| gpu_err("surface offers no sRGB colour space"))?;
 

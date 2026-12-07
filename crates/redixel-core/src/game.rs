@@ -5,6 +5,7 @@ use crate::{
     InputAction, InputSource, RedixelError,
     audio::{AudioChannel, MusicOptions, SoundId},
     camera::{Camera2d, Camera3d},
+    layer::Layer,
     net::NetworkManager,
     texture::TextureId,
 };
@@ -219,16 +220,24 @@ pub trait GameContext<A: InputAction> {
     /// changed again.
     fn clear_color(&mut self, color: Color);
 
-    /// Sets where the 2D world is seen from. It persists across frames until
-    /// changed again, and applies to every 2D draw of the frame, whether made
-    /// before or after.
+    /// Sends the 2D draws that follow to `layer`. Every frame starts on
+    /// [`Layer::WORLD`].
     ///
-    /// `None`, the default, makes the world the surface itself: coordinates
+    /// Within a layer whatever is drawn last lands on top; between layers their
+    /// order decides, however the draws were interleaved.
+    fn set_layer(&mut self, layer: Layer);
+
+    /// Sets where `layer` is seen from. It persists across frames until changed
+    /// again, and applies to every draw of the frame on that layer, whether
+    /// made before or after. Other layers keep their own cameras, so moving the
+    /// world's leaves the interface still.
+    ///
+    /// `None`, the default, makes the layer the surface itself: coordinates
     /// are pixels, with the origin at the top-left corner.
     ///
     /// [`mouse_position`](InputQuery::mouse_position) is always in surface
     /// pixels; [`Camera2d::screen_to_world`] converts it.
-    fn set_camera_2d(&mut self, camera: Option<Camera2d>);
+    fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>);
 
     /// Sets where the 3D world is seen from. It persists across frames until
     /// changed again, and applies to every 3D draw of the frame, whether made

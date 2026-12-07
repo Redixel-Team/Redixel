@@ -70,12 +70,14 @@ enum Action {
     PanDown,
     TurnLeft,
     TurnRight,
+    ToggleLayer,
 }
 
 #[derive(Default)]
 struct Sprite {
     rotation:  f32,
     camera:    Camera2d,
+    as_ui:     bool,
     crate_tex: Option<TextureId>,
     heart_tex: Option<TextureId>,
 }
@@ -85,6 +87,8 @@ impl Sprite {
     /// and turns it with Q and E. Its position is kept relative to the centre
     /// of the surface, so untouched it shows the hearts where they would be
     /// with no camera at all.
+    ///
+    /// L moves the hearts to the interface layer, which the camera leaves still.
     fn move_camera(&mut self, ctx: &mut dyn GameContext<Action>) {
         let dt: f32 = ctx.delta_time() as f32;
         let axis = |negative: Action, positive: Action| -> f32 {
@@ -93,15 +97,22 @@ impl Sprite {
         let pan: Vec2 = Vec2::new(axis(Action::PanLeft, Action::PanRight), axis(Action::PanUp, Action::PanDown));
         let turn: f32 = axis(Action::TurnLeft, Action::TurnRight);
 
+        if ctx.input().just_pressed(Action::ToggleLayer) {
+            self.as_ui = !self.as_ui;
+        }
+
         self.camera.position += pan * (PAN_SPEED * dt);
         self.camera.rotation += turn * TURN_SPEED * dt;
         self.camera.zoom = (self.camera.zoom * 1.1_f32.powf(ctx.input().scroll_delta().y)).clamp(0.1, 10.0);
 
         let centre: Vec2 = Vec2::new(ctx.surface_width() as f32, ctx.surface_height() as f32) / 2.0;
-        ctx.set_camera_2d(Some(Camera2d {
-            position: centre + self.camera.position,
-            ..self.camera
-        }));
+        ctx.set_camera_2d(
+            Layer::WORLD,
+            Some(Camera2d {
+                position: centre + self.camera.position,
+                ..self.camera
+            }),
+        );
     }
 
     /// Spins `corner` around the vertical axis and pushes it out in front of
@@ -186,6 +197,7 @@ impl Game for Sprite {
         ctx.input_mut().bind(Action::PanDown, KeyCode::ArrowDown.into());
         ctx.input_mut().bind(Action::TurnLeft, KeyCode::KeyQ.into());
         ctx.input_mut().bind(Action::TurnRight, KeyCode::KeyE.into());
+        ctx.input_mut().bind(Action::ToggleLayer, KeyCode::KeyL.into());
         log::info!("sprite::on_start");
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));
@@ -211,6 +223,7 @@ impl Game for Sprite {
         }
 
         if let Some(texture) = self.heart_tex {
+            ctx.set_layer(if self.as_ui { Layer::UI } else { Layer::WORLD });
             self.draw_hearts(ctx, texture);
         }
     }

@@ -5,7 +5,7 @@ use std::{borrow::Borrow, iter, mem::ManuallyDrop, num::NonZeroU64, sync::Arc, t
 
 use hal::{Adapter as _, CommandEncoder as _, Device as _, Instance as _, Queue as _, Surface as _};
 use raw_window_handle::HasDisplayHandle as _;
-use redixel_core::{RedixelError, TextureId};
+use redixel_core::{Camera3d, Layer, RedixelError, TextureId};
 use redixel_math::Color;
 use redixel_profile as profile;
 use wgpu_hal as hal;
@@ -20,9 +20,10 @@ use super::{
     textures::{GpuTexture, Textures, Upload},
 };
 use crate::{
-    config::{Cameras, RendererConfig, frame_uniforms},
+    config::{RendererConfig, uniforms_2d, uniforms_3d},
     decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, checkerboard_rgba, decode_rgba},
     geometry::Geometry,
+    layers::{LayerQueue, Layers},
     quad::{Batch2d, RunKind},
     shader::{DEPTH_FORMAT, GlobalUniforms},
 };
@@ -95,16 +96,21 @@ impl<A: hal::Api> Uniform<A> {
     }
 }
 
+/// What a frame slot writes for one 2D layer.
+struct LayerSlot<A: ApiExt> {
+    globals: Uniform<A>,
+    stream:  Stream<A>,
+}
+
 /// Everything one in-flight frame writes, reusable once `fence_value` has passed.
 struct Frame<A: ApiExt> {
     encoder:     A::CommandEncoder,
     used:        Vec<A::CommandBuffer>,
     used_views:  Vec<A::TextureView>,
     fence_value: hal::FenceValue,
-    globals_2d:  Uniform<A>,
     globals_3d:  Uniform<A>,
-    stream_2d:   Stream<A>,
     stream_3d:   Stream<A>,
+    layers:      Vec<LayerSlot<A>>,
 }
 
 impl<A: ApiExt> Frame<A> {
@@ -123,11 +129,27 @@ impl<A: ApiExt> Frame<A> {
             used: Vec::new(),
             used_views: Vec::new(),
             fence_value: 0,
-            globals_2d: Uniform::new(device, layout, "REDIXEL_GLOBALS_2D")?,
             globals_3d: Uniform::new(device, layout, "REDIXEL_GLOBALS_3D")?,
-            stream_2d: Stream::default(),
             stream_3d: Stream::default(),
+            layers: Vec::new(),
         })
+    }
+
+    /// Makes room for `count` 2D layers.
+    fn reserve_layers(
+        &mut self,
+        device: &A::Device,
+        layout: &A::BindGroupLayout,
+        count: usize,
+    ) -> Result<(), RedixelError> {
+        while self.layers.len() < count {
+            self.layers.push(LayerSlot {
+                globals: Uniform::new(device, layout, "REDIXEL_GLOBALS_2D")?,
+                stream:  Stream::default(),
+            });
+        }
+
+        Ok(())
     }
 
     /// Returns the slot's command buffers to its encoder and destroys its
@@ -151,10 +173,12 @@ impl<A: ApiExt> Frame<A> {
     unsafe fn destroy(mut self, device: &A::Device) {
         unsafe {
             self.recycle(device);
-            self.globals_2d.destroy(device);
             self.globals_3d.destroy(device);
-            self.stream_2d.destroy(device);
             self.stream_3d.destroy(device);
+            for layer in self.layers {
+                layer.globals.destroy(device);
+                layer.stream.destroy(device);
+            }
         }
     }
 }
@@ -215,8 +239,8 @@ impl<A: hal::Api> Depth<A> {
 /// What [`Gpu::render`] draws: the CPU-side batches, consumed and cleared.
 pub(super) struct FrameInput<'a> {
     pub(super) clear:       Color,
-    pub(super) cameras:     Cameras,
-    pub(super) batch_2d:    &'a mut Batch2d,
+    pub(super) camera_3d:   Camera3d,
+    pub(super) layers:      &'a mut Layers,
     pub(super) geometry_3d: &'a mut Geometry,
 }
 
@@ -233,8 +257,8 @@ pub(super) trait Backend: Send {
     fn surface_size(&self) -> (u32, u32);
     fn adapter_info(&self) -> &wgt::AdapterInfo;
     fn present_mode(&self) -> wgt::PresentMode;
-    /// Records and presents one frame: 3D first, then 2D over it. The batches
-    /// in `input` are cleared, drawn or not.
+    /// Records and presents one frame: the layers below zero, the 3D scene,
+    /// then the other layers. The batches in `input` are cleared, drawn or not.
     fn render(&mut self, input: FrameInput<'_>, time: f32) -> Result<(), RedixelError>;
 }
 
@@ -423,8 +447,8 @@ impl<A: ApiExt> Gpu<A> {
     fn record(
         &mut self,
         clear: Color,
-        cameras: &Cameras,
-        batch_2d: &mut Batch2d,
+        camera_3d: Camera3d,
+        layers: &mut Layers,
         geometry_3d: &Geometry,
         time: f32,
     ) -> Result<(), RedixelError> {
@@ -461,19 +485,26 @@ impl<A: ApiExt> Gpu<A> {
             frame.recycle(device);
 
             profile::phase("uniforms");
-            let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) =
-                frame_uniforms(surface_config.extent.width, surface_config.extent.height, time, cameras);
-            write_mapped::<A>(device, &frame.globals_2d.buffer, bytemuck::bytes_of(&uniforms_2d))?;
-            write_mapped::<A>(device, &frame.globals_3d.buffer, bytemuck::bytes_of(&uniforms_3d))?;
+            layers.finish();
+            frame.reserve_layers(device, &pipelines.globals_layout, layers.drawn().count())?;
+
+            let (width, height): (u32, u32) = (surface_config.extent.width, surface_config.extent.height);
+            let globals_3d: GlobalUniforms = uniforms_3d(width, height, time, camera_3d);
+            write_mapped::<A>(device, &frame.globals_3d.buffer, bytemuck::bytes_of(&globals_3d))?;
+            for (slot, queue) in frame.layers.iter().zip(layers.drawn()) {
+                let globals_2d: GlobalUniforms = uniforms_2d(width, height, time, queue.camera);
+                write_mapped::<A>(device, &slot.globals.buffer, bytemuck::bytes_of(&globals_2d))?;
+            }
 
             profile::phase("buffer_upload");
-            batch_2d.finish();
             frame
                 .stream_3d
                 .upload(device, &geometry_3d.vertices, &geometry_3d.indices, &[])?;
-            frame
-                .stream_2d
-                .upload(device, &batch_2d.vertices, &batch_2d.indices, &batch_2d.quads)?;
+            for (slot, queue) in frame.layers.iter_mut().zip(layers.drawn()) {
+                let batch: &Batch2d = &queue.batch;
+                slot.stream
+                    .upload(device, &batch.vertices, &batch.indices, &batch.quads)?;
+            }
             frame.encoder.begin_encoding(Some("REDIXEL_FRAME")).map_err(gpu_err)?;
 
             profile::phase("acquire");
@@ -581,6 +612,11 @@ impl<A: ApiExt> Gpu<A> {
                 .map_err(gpu_err)?;
 
             profile::phase("draw");
+            for layer in frame.layers.iter().zip(layers.drawn()) {
+                if layer.1.layer < Layer::WORLD {
+                    draw_2d(&mut frame.encoder, pipelines, textures, layer);
+                }
+            }
             draw_3d(
                 &mut frame.encoder,
                 pipelines,
@@ -589,14 +625,11 @@ impl<A: ApiExt> Gpu<A> {
                 &frame.stream_3d,
                 geometry_3d,
             );
-            draw_2d(
-                &mut frame.encoder,
-                pipelines,
-                textures,
-                &frame.globals_2d.group,
-                &frame.stream_2d,
-                batch_2d,
-            );
+            for layer in frame.layers.iter().zip(layers.drawn()) {
+                if layer.1.layer >= Layer::WORLD {
+                    draw_2d(&mut frame.encoder, pipelines, textures, layer);
+                }
+            }
 
             frame.encoder.end_render_pass();
             frame.encoder.transition_textures(iter::once(hal::TextureBarrier {
@@ -718,12 +751,12 @@ impl<A: ApiExt> Backend for Gpu<A> {
     fn render(&mut self, input: FrameInput<'_>, time: f32) -> Result<(), RedixelError> {
         let FrameInput {
             clear,
-            cameras,
-            batch_2d,
+            camera_3d,
+            layers,
             geometry_3d,
         } = input;
-        let drawn: Result<(), RedixelError> = self.record(clear, &cameras, batch_2d, geometry_3d, time);
-        batch_2d.clear();
+        let drawn: Result<(), RedixelError> = self.record(clear, camera_3d, layers, geometry_3d, time);
+        layers.clear();
         geometry_3d.clear();
         drawn
     }
@@ -809,7 +842,10 @@ unsafe fn draw_3d<A: ApiExt>(
     }
 }
 
-/// Records `batch` in submission order, switching between the instanced quad
+/// A layer to draw, with the slot its data was uploaded to.
+type DrawnLayer<'a, A> = (&'a LayerSlot<A>, &'a LayerQueue);
+
+/// Records a layer in submission order, switching between the instanced quad
 /// pipeline and the indexed triangle pipeline at run boundaries. Both share
 /// one layout, so group 0 stays bound across the switch.
 ///
@@ -821,19 +857,14 @@ unsafe fn draw_2d<A: ApiExt>(
     encoder: &mut A::CommandEncoder,
     pipelines: &Pipelines<A>,
     textures: &Textures<A>,
-    globals: &A::BindGroup,
-    stream: &Stream<A>,
-    batch: &Batch2d,
+    (slot, queue): DrawnLayer<'_, A>,
 ) {
-    if batch.runs.is_empty() {
-        return;
-    }
-
+    let stream: &Stream<A> = &slot.stream;
     let mut bound: Option<RunKind> = None;
 
     unsafe {
-        encoder.set_bind_group(&pipelines.layout, 0, globals, &[]);
-        for run in &batch.runs {
+        encoder.set_bind_group(&pipelines.layout, 0, &slot.globals.group, &[]);
+        for run in &queue.batch.runs {
             if bound != Some(run.kind) {
                 match (run.kind, &stream.instance, &stream.vertex, &stream.index) {
                     (RunKind::Quads, Some(instance), _, _) => {

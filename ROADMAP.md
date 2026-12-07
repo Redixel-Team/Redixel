@@ -29,6 +29,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Shaders & Uniforms:** `GlobalUniforms` passes the `view` and `projection` matrices, resolution, and time to the shaders ([#41]).
 - [x] **Depth Buffer:** `Depth32Float` depth testing resolves 3D occlusion per pixel; 2D content stays painter-ordered, drawn over the depth-tested scene ([#68]).
 - [x] **Camera System:** `Camera2d` (position, zoom, rotation) and `Camera3d` (perspective or orthographic) drive the `view` and `projection` matrices of each renderer ([#42]).
+- [x] **Render Layers:** Any number of ordered 2D layers, behind or in front of the 3D scene, each with its own camera ([#122]).
 - [ ] **Render Targets / Framebuffers:** Create intermediate textures to allow offscreen rendering, Pixel-Perfect scaling, and Post-Processing ([#44]).
 - [x] **Texture Support:** PNG decoding via the `image` crate, uploaded to `Rgba8UnormSrgb` textures sampled with `FilterMode::Nearest`. Alpha is blended, and a failed load draws a checkerboard instead of failing ([#43]).
 - [ ] **Mipmaps:** Generate a mip chain per texture. `FilterMode::Nearest` with no mips keeps pixel art crisp at native scale and above, but a sprite minified below its native size aliases and shimmers as it moves.
@@ -150,3 +151,4 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 [#88]: https://github.com/Redixel-Team/Redixel/issues/88
 [#89]: https://github.com/Redixel-Team/Redixel/issues/89
 [#90]: https://github.com/Redixel-Team/Redixel/issues/90
+[#122]: https://github.com/Redixel-Team/Redixel/issues/122

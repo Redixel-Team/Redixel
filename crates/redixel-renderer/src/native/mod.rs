@@ -13,7 +13,7 @@ mod textures;
 
 use std::sync::Arc;
 
-use redixel_core::{RedixelError, TextureId};
+use redixel_core::{Camera3d, RedixelError, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use wgpu_types::{AdapterInfo, Backends, PresentMode};
 use winit::{dpi::PhysicalSize, window::Window};
@@ -23,19 +23,19 @@ use self::{
     gpu::{Backend, FrameInput, Gpu},
 };
 use crate::{
-    config::{Cameras, RendererConfig},
+    config::RendererConfig,
     geometry::{Geometry, TRIANGLE_INDICES, triangle_vertices_3d},
-    quad::Batch2d,
+    layers::Layers,
 };
 
 /// High-level renderer: queue draw calls with the `draw_*` methods, then
-/// [`render`](Self::render) draws the depth-tested 3D geometry, the
-/// painter-ordered 2D batch over it, and presents.
+/// [`render`](Self::render) draws the depth-tested 3D geometry between the 2D
+/// layers below and above it, and presents.
 pub struct Renderer {
     gpu:         Box<dyn Backend>,
     clear:       Color,
-    cameras:     Cameras,
-    batch_2d:    Batch2d,
+    camera_3d:   Camera3d,
+    layers:      Layers,
     geometry_3d: Geometry,
 }
 
@@ -44,8 +44,8 @@ impl Renderer {
         Ok(Self {
             gpu:         open_backend(window, &config)?,
             clear:       Color::rgb(0.1, 0.2, 0.3),
-            cameras:     Cameras::default(),
-            batch_2d:    Batch2d::default(),
+            camera_3d:   Camera3d::default(),
+            layers:      Layers::default(),
             geometry_3d: Geometry::default(),
         })
     }
@@ -92,29 +92,28 @@ impl Renderer {
         self.clear = color;
     }
 
-    /// Sets where frames are seen from, until changed again.
-    pub fn set_cameras(&mut self, cameras: Cameras) {
-        self.cameras = cameras;
+    /// Sets where the 3D scene is seen from, until changed again.
+    pub fn set_camera_3d(&mut self, camera: Camera3d) {
+        self.camera_3d = camera;
     }
 
     pub fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
-        self.batch_2d.push_rect(position, size, color);
+        self.layers.batch().push_rect(position, size, color);
     }
 
     pub fn draw_sprite(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
-        self.batch_2d.push_sprite(position, size, texture, tint);
+        self.layers.batch().push_sprite(position, size, texture, tint);
     }
 
     pub fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {
-        self.batch_2d.push_triangle(p1, p2, p3, color);
+        self.layers.batch().push_triangle(p1, p2, p3, color);
     }
 
-    /// Exchanges the queued 2D batch with `batch`, so a caller that filled one
-    /// hands it over without copying, and gets back an empty one that keeps its
-    /// capacity.
-    pub fn swap_batch_2d(&mut self, batch: &mut Batch2d) {
-        std::mem::swap(&mut self.batch_2d, batch);
-        batch.clear();
+    /// Takes over everything queued in `layers`, cameras included, without
+    /// copying it. It replaces whatever 2D was queued here.
+    pub fn take_layers(&mut self, layers: &mut Layers) {
+        self.layers.clear();
+        layers.hand_over(&mut self.layers);
     }
 
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
@@ -136,8 +135,8 @@ impl Renderer {
         self.gpu.render(
             FrameInput {
                 clear:       self.clear,
-                cameras:     self.cameras,
-                batch_2d:    &mut self.batch_2d,
+                camera_3d:   self.camera_3d,
+                layers:      &mut self.layers,
                 geometry_3d: &mut self.geometry_3d,
             },
             time,

@@ -11,7 +11,7 @@ use std::{
 
 #[cfg(not(feature = "audio"))]
 use redixel_core::NoOpAudio;
-use redixel_core::{AudioConfig, AudioManager, Game, RedixelError, game::GameContext, net::NetworkManager};
+use redixel_core::{AudioConfig, AudioManager, Game, Layer, RedixelError, game::GameContext, net::NetworkManager};
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
 use redixel_platform::{WindowManager, window::WindowConfig};
@@ -348,6 +348,7 @@ impl<G: Game> Runtime<G> {
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
         sim.start()?;
+        sim.context.set_layer(Layer::WORLD);
 
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
@@ -520,8 +521,8 @@ impl<G: Game> Runtime<G> {
         Self::upload_sounds(state.audio.as_mut(), &mut state.sim.context);
 
         profile::phase("dispatch");
-        state.renderer.set_cameras(state.sim.context.cameras);
-        state.renderer.swap_batch_2d(&mut state.sim.context.batch_2d);
+        state.renderer.set_camera_3d(state.sim.context.camera_3d);
+        state.renderer.take_layers(&mut state.sim.context.layers);
         for cmd in state.sim.context.drain_commands() {
             match cmd {
                 DrawCommand::ClearColor(c) => {
@@ -833,10 +834,10 @@ mod tests {
         ctx.draw_triangle(Vec2::ZERO, Vec2::X, Vec2::Y, Color::WHITE);
 
         assert!(ctx.commands.is_empty());
-        assert_eq!(ctx.batch_2d.quad_count(), 2);
+        assert_eq!(ctx.layers.batch().quad_count(), 2);
 
         ctx.reset_frame();
-        assert!(ctx.batch_2d.is_empty(), "a headless tick must not let the 2D batch grow");
+        assert!(ctx.layers.batch().is_empty(), "a headless tick must not let the 2D batch grow");
     }
 
     #[test]
@@ -946,7 +947,7 @@ mod tests {
         ctx.draw_sprite(Vec2::ZERO, Vec2::ONE, id);
 
         assert_eq!(
-            ctx.batch_2d.quads()[0].color,
+            ctx.layers.batch().quads()[0].color,
             [u16::MAX; 4],
             "the default tint leaves the image untouched"
         );

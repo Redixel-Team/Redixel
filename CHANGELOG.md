@@ -22,14 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** cameras, set with `GameContext::set_camera_2d` and `set_camera_3d`. Games that set none render as before.
   - `Camera2d`: position, zoom and rotation, with `screen_to_world` to find the world point under the mouse.
   - `Camera3d`: position, target and a perspective or orthographic `Projection`, with `screen_to_ray` for picking.
+- **Core:** `Layer` and `GameContext::set_layer`: any number of 2D layers, drawn in ascending order, each with its own camera. Layers below zero draw behind the 3D scene; draws land on `Layer::WORLD` unless told otherwise.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
-- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E.
+- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E, and L moves the hearts to the interface layer.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d` and `set_camera_3d` as required methods. Breaking for out-of-tree implementors.
-- **Runtime:** 2D draw calls fill a `Batch2d` the runtime swaps into the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
-- **Renderer:** `SpriteBatch` is replaced by `Batch2d` (`DrawQueue::batch_2d`), `MeshBatch::new` no longer takes a device, and `Renderer::swap_batch_2d` hands over a filled batch without copying. Breaking for direct `redixel-renderer` consumers.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d` and `set_layer` as required methods. Breaking for out-of-tree implementors.
+- **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
+- **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.
 - **Renderer:** the crate's modules are private; everything public is re-exported at the root under the same names (`redixel_renderer::Vertex` rather than `redixel_renderer::pipeline::Vertex`). The CPU-side types (`Vertex`, `GlobalUniforms`, `Batch2d`, `QuadInstance`, `RendererConfig`) no longer depend on `wgpu`, only on `wgpu-types`.
 - **Runtime, Math, Tooling:** `Backends`, `PresentMode`, `AdapterInfo` and `Color` come from `wgpu-types`, the crate `wgpu` re-exports them from, so the types are unchanged. `redixel-runtime` and `fps-bench` no longer depend on `wgpu`, and `redixel-math`'s `wgpu` feature pulls in only `wgpu-types`.
@@ -40,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Renderer:** on the web, a frame the browser skips no longer has its 3D geometry drawn again in the next one.
 - **Runtime:** the FPS in the window title counts every frame of the last second, instead of averaging the last 60 frames, which at thousands of FPS spanned a few milliseconds and swung with any single stall.
 - **Renderer:** the native present thread starts from the frame thread, so it inherits the frame thread's GPU interrupt avoidance instead of running on any CPU.
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.

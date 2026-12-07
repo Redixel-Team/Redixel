@@ -8,6 +8,7 @@
 mod config;
 mod decode;
 mod geometry;
+mod layers;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 mod quad;
@@ -15,7 +16,8 @@ mod shader;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-pub use config::{Cameras, DEFAULT_PRESENT_SPIN, RendererConfig};
+pub use config::{DEFAULT_PRESENT_SPIN, RendererConfig};
+pub use layers::Layers;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::Renderer;
 pub use quad::{Batch2d, QuadInstance};

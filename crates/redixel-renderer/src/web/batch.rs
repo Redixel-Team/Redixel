@@ -155,6 +155,11 @@ impl MeshBatch {
             .push(&triangle_vertices_3d(points, uvs, tint), &TRIANGLE_INDICES, Some(texture));
     }
 
+    /// Empties the queue.
+    pub fn clear(&mut self) {
+        self.buffers.geometry.clear();
+    }
+
     /// Returns the number of unique vertices currently queued — three per
     /// triangle.
     ///
@@ -204,10 +209,10 @@ impl Batch2dBuffers {
 
     /// Uploads `batch` and records its runs in submission order, switching
     /// between the instanced quad pipeline and the indexed triangle pipeline at
-    /// run boundaries, then clears it.
+    /// run boundaries.
     ///
-    /// Must be called **inside** an active `RenderPass` with the 2D globals bound
-    /// at group 0. Both pipelines share one layout, so the group stays bound
+    /// Must be called **inside** an active `RenderPass` with the layer's globals
+    /// bound at group 0, after [`Batch2d::finish`]. Both pipelines share one layout, so the group stays bound
     /// across the switch.
     pub(crate) fn flush(
         &mut self,
@@ -216,14 +221,8 @@ impl Batch2dBuffers {
         pass: &mut RenderPass<'_>,
         pipelines: &ShapePipeline,
         textures: &TextureRegistry,
-        batch: &mut Batch2d,
+        batch: &Batch2d,
     ) {
-        if batch.is_empty() {
-            return;
-        }
-
-        batch.finish();
-
         profile::phase("buffer_upload");
         let instances: Option<&Buffer> = self.instances.write(device, queue, bytemuck::cast_slice(&batch.quads));
         let vertices: Option<&Buffer> = self
@@ -256,7 +255,5 @@ impl Batch2dBuffers {
                 RunKind::Triangles => pass.draw_indexed(run.start..run.end, 0, 0..1),
             }
         }
-
-        batch.clear();
     }
 }

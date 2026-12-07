@@ -35,16 +35,24 @@ impl Default for RendererConfig {
     }
 }
 
-/// Where a frame is seen from. The default leaves 2D in surface pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Cameras {
-    pub camera_2d: Option<Camera2d>,
-    pub camera_3d: Camera3d,
+/// Builds the uniform block of a 2D layer seen through `camera`, on a `w`×`h`
+/// surface at `time`.
+pub(crate) fn uniforms_2d(w: u32, h: u32, time: f32, camera: Option<Camera2d>) -> GlobalUniforms {
+    let surface: Vec2 = Vec2::new(w as f32, h as f32);
+    let view: Mat4 = camera.map_or(Mat4::IDENTITY, |camera: Camera2d| camera.view(surface));
+    let projection: Mat4 = Mat4::orthographic(0.0, surface.x, surface.y, 0.0, -1.0, 1.0);
+
+    uniforms(surface, time, view, projection)
 }
 
-/// Builds the 2D and 3D uniform blocks for a `w`×`h` surface at `time`, as seen
-/// by `cameras`, in that order.
-///
+/// Builds the uniform block of the 3D scene seen through `camera`, on a `w`×`h`
+/// surface at `time`.
+pub(crate) fn uniforms_3d(w: u32, h: u32, time: f32, camera: Camera3d) -> GlobalUniforms {
+    let surface: Vec2 = Vec2::new(w as f32, h as f32);
+
+    uniforms(surface, time, camera.view(), camera.projection_matrix(surface.x / surface.y))
+}
+
 /// The matrices are rebuilt from the surface size every frame, which is what
 /// keeps geometry proportional across a resize without the resize path having
 /// to re-upload anything. `resolution` carries those same dimensions to the
@@ -54,25 +62,14 @@ pub struct Cameras {
 /// `f64`. Its resolution decays to about a millisecond after a couple of hours
 /// of uptime; an effect needing better than that wants the time reduced modulo
 /// a multiple of `TAU` by whoever renders, not a wider type.
-pub(crate) fn frame_uniforms(w: u32, h: u32, time: f32, cameras: &Cameras) -> (GlobalUniforms, GlobalUniforms) {
-    let surface: Vec2 = Vec2::new(w as f32, h as f32);
-    let uniforms = |view: Mat4, projection: Mat4| -> GlobalUniforms {
-        GlobalUniforms {
-            view: view.cols,
-            projection: projection.cols,
-            resolution: surface.to_array(),
-            time,
-            _padding: 0.0,
-        }
-    };
-
-    let view_2d: Mat4 = cameras
-        .camera_2d
-        .map_or(Mat4::IDENTITY, |camera: Camera2d| camera.view(surface));
-    let ortho: Mat4 = Mat4::orthographic(0.0, surface.x, surface.y, 0.0, -1.0, 1.0);
-    let projection_3d: Mat4 = cameras.camera_3d.projection_matrix(surface.x / surface.y);
-
-    (uniforms(view_2d, ortho), uniforms(cameras.camera_3d.view(), projection_3d))
+fn uniforms(surface: Vec2, time: f32, view: Mat4, projection: Mat4) -> GlobalUniforms {
+    GlobalUniforms {
+        view: view.cols,
+        projection: projection.cols,
+        resolution: surface.to_array(),
+        time,
+        _padding: 0.0,
+    }
 }
 
 #[cfg(test)]
@@ -81,17 +78,14 @@ mod tests {
 
     #[test]
     fn without_cameras_2d_is_pixels_and_3d_is_view_space() {
-        let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) =
-            frame_uniforms(800, 600, 0.0, &Cameras::default());
+        let flat: GlobalUniforms = uniforms_2d(800, 600, 0.0, None);
+        let deep: GlobalUniforms = uniforms_3d(800, 600, 0.0, Camera3d::default());
 
-        assert_eq!(uniforms_2d.view, Mat4::IDENTITY.cols);
+        assert_eq!(flat.view, Mat4::IDENTITY.cols);
+        assert_eq!(flat.projection, Mat4::orthographic(0.0, 800.0, 600.0, 0.0, -1.0, 1.0).cols);
+        assert_eq!(deep.view, Mat4::IDENTITY.cols);
         assert_eq!(
-            uniforms_2d.projection,
-            Mat4::orthographic(0.0, 800.0, 600.0, 0.0, -1.0, 1.0).cols
-        );
-        assert_eq!(uniforms_3d.view, Mat4::IDENTITY.cols);
-        assert_eq!(
-            uniforms_3d.projection,
+            deep.projection,
             Mat4::perspective(60.0_f32.to_radians(), 800.0 / 600.0, 0.1, 100.0).cols
         );
     }

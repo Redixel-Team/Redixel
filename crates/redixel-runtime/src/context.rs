@@ -1,5 +1,5 @@
 use redixel_core::{
-    RedixelError, TextureId,
+    Layer, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -8,12 +8,12 @@ use redixel_core::{
 };
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_platform::InputManager;
-use redixel_renderer::{Batch2d, Cameras};
+use redixel_renderer::Layers;
 
 /// A draw command buffered during `on_render` and flushed by the runtime.
 ///
 /// 2D shapes and sprites are not commands: they go straight into the context's
-/// 2D batch, in the form the renderer draws them.
+/// 2D layers, in the form the renderer draws them.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum DrawCommand {
@@ -73,7 +73,7 @@ pub struct SoundRequest {
 ///
 /// Timing fields are updated by the runtime before each `on_update`.
 /// Draw commands are accumulated during `on_render` and drained after; 2D draws
-/// fill a batch the runtime swaps into the renderer instead, with no copy.
+/// fill layers the runtime hands over to the renderer instead, with no copy.
 pub struct Context<A: InputAction> {
     should_exit: bool,
     error: Option<RedixelError>,
@@ -88,10 +88,10 @@ pub struct Context<A: InputAction> {
     next_texture_id: u32,
     next_sound_id: u32,
     volumes: AudioConfig,
-    pub(crate) cameras: Cameras,
+    pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
-    pub(crate) batch_2d: Batch2d,
+    pub(crate) layers: Layers,
     pub(crate) texture_requests: Vec<TextureRequest>,
     pub(crate) audio_commands: Vec<AudioCommand>,
     pub(crate) sound_requests: Vec<SoundRequest>,
@@ -120,10 +120,10 @@ impl<A: InputAction> Context<A> {
             next_texture_id: 0,
             next_sound_id: 0,
             volumes: AudioConfig::default(),
-            cameras: Cameras::default(),
+            camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
-            batch_2d: Batch2d::default(),
+            layers: Layers::default(),
             texture_requests: Vec::new(),
             audio_commands: Vec::new(),
             sound_requests: Vec::new(),
@@ -251,7 +251,7 @@ impl<A: InputAction> Context<A> {
     pub(crate) fn reset_frame(&mut self) {
         self.should_exit = false;
         self.commands.clear();
-        self.batch_2d.clear();
+        self.layers.clear();
         self.texture_requests.clear();
         self.audio_commands.clear();
         self.sound_requests.clear();
@@ -359,20 +359,24 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.commands.push(DrawCommand::ClearColor(color));
     }
 
-    fn set_camera_2d(&mut self, camera: Option<Camera2d>) {
-        self.cameras.camera_2d = camera;
+    fn set_layer(&mut self, layer: Layer) {
+        self.layers.select(layer);
+    }
+
+    fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>) {
+        self.layers.set_camera(layer, camera);
     }
 
     fn set_camera_3d(&mut self, camera: Camera3d) {
-        self.cameras.camera_3d = camera;
+        self.camera_3d = camera;
     }
 
     fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {
-        self.batch_2d.push_triangle(p1, p2, p3, color);
+        self.layers.batch().push_triangle(p1, p2, p3, color);
     }
 
     fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
-        self.batch_2d.push_rect(position, size, color);
+        self.layers.batch().push_rect(position, size, color);
     }
 
     fn draw_sprite(&mut self, position: Vec2, size: Vec2, texture: TextureId) {
@@ -380,7 +384,7 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     }
 
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
-        self.batch_2d.push_sprite(position, size, texture, tint);
+        self.layers.batch().push_sprite(position, size, texture, tint);
     }
 
     fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {

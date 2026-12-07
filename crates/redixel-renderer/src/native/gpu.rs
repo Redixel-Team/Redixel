@@ -395,11 +395,22 @@ impl<A: ApiExt> Gpu<A> {
         }
     }
 
+    /// Destroys every view of a swapchain image: the cached ones and those the
+    /// frame slots still hold. A DX12 view references its image, and resizing
+    /// the swapchain fails while any such reference is left.
+    ///
     /// # Safety
     ///
     /// The queue is idle, so no submission still renders into the views.
     unsafe fn drop_surface_views(&mut self) {
         for (_, view) in self.surface_views.drain(..) {
+            unsafe { self.device.destroy_texture_view(view) };
+        }
+        for view in self
+            .frames
+            .iter_mut()
+            .flat_map(|frame: &mut Frame<A>| frame.used_views.drain(..))
+        {
             unsafe { self.device.destroy_texture_view(view) };
         }
     }

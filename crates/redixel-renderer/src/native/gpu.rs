@@ -1028,7 +1028,8 @@ fn surface_view(config: &hal::SurfaceConfiguration) -> hal::TextureViewDescripto
 }
 
 /// Begins a pass over `view`, `extent` in size. What `view` holds is kept, or
-/// cleared to `clear`; `depth` is always cleared.
+/// cleared to `clear`; `depth` is always cleared, and discarded at the end of
+/// the pass, since nothing reads it afterwards.
 ///
 /// # Safety
 ///
@@ -1066,8 +1067,8 @@ pub(super) unsafe fn begin_pass<A: hal::Api>(
                     view,
                     usage: wgt::TextureUses::DEPTH_STENCIL_WRITE,
                 },
-                depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE,
-                stencil_ops: hal::AttachmentOps::LOAD | hal::AttachmentOps::STORE,
+                depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE_DISCARD,
+                stencil_ops: hal::AttachmentOps::LOAD_DONT_CARE | hal::AttachmentOps::STORE_DISCARD,
                 clear_value: (1.0, 0),
             }),
             multiview_mask: None,

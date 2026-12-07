@@ -28,6 +28,13 @@ impl Layers {
         &mut self.queues[self.current].batch
     }
 
+    /// How many pixels a unit of the selected layer covers.
+    pub fn pixels_per_unit(&self) -> f32 {
+        self.queues[self.current]
+            .camera
+            .map_or(1.0, |camera: Camera2d| camera.pixels_per_unit())
+    }
+
     /// Sends the draws that follow to `layer`, until
     /// [`clear`](Self::clear) selects [`Layer::WORLD`] again.
     pub fn select(&mut self, layer: Layer) {

@@ -7,6 +7,9 @@ const CRATE_PNG: &[u8] = include_bytes!("../assets/crate.png");
 /// A 16×16 heart on a fully transparent background.
 const HEART_PNG: &[u8] = include_bytes!("../assets/heart.png");
 
+/// Liberation Sans, under the SIL Open Font License in `assets/fonts/LICENSE`.
+const FONT_TTF: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
+
 /// A whole multiple of the source's 16 texels, so nearest-neighbour
 /// magnification lands on exact texel boundaries and the art stays square.
 const HEART_SIZE: f32 = 64.0;
@@ -71,6 +74,7 @@ enum Action {
     TurnLeft,
     TurnRight,
     ToggleLayer,
+    ToggleText,
 }
 
 #[derive(Default)]
@@ -80,6 +84,8 @@ struct Sprite {
     as_ui:     bool,
     crate_tex: Option<TextureId>,
     heart_tex: Option<TextureId>,
+    font:      Option<FontId>,
+    show_text: bool,
 }
 
 impl Sprite {
@@ -89,6 +95,7 @@ impl Sprite {
     /// with no camera at all.
     ///
     /// L moves the hearts to the interface layer, which the camera leaves still.
+    /// T shows some text.
     fn move_camera(&mut self, ctx: &mut dyn GameContext<Action>) {
         let dt: f32 = ctx.delta_time() as f32;
         let axis = |negative: Action, positive: Action| -> f32 {
@@ -99,6 +106,9 @@ impl Sprite {
 
         if ctx.input().just_pressed(Action::ToggleLayer) {
             self.as_ui = !self.as_ui;
+        }
+        if ctx.input().just_pressed(Action::ToggleText) {
+            self.show_text = !self.show_text;
         }
 
         self.camera.position += pan * (PAN_SPEED * dt);
@@ -153,6 +163,24 @@ impl Sprite {
         }
     }
 
+    /// Draws the frame rate in the top-right corner of the interface, and a
+    /// caption in the world, which the 2D camera moves and zooms.
+    fn draw_texts(&self, ctx: &mut dyn GameContext<Action>, font: FontId) {
+        let fps: String = format!("{:.0} FPS", ctx.fps());
+        let width: f32 = ctx.measure_text(font, &fps, 32.0).x;
+        let right: f32 = ctx.surface_width() as f32 - HEART_MARGIN;
+
+        ctx.set_layer(Layer::UI);
+        ctx.draw_text(font, &fps, Vec2::new(right - width, HEART_MARGIN), 32.0, Color::WHITE);
+
+        ctx.set_layer(Layer::WORLD);
+        let top: f32 = HEART_MARGIN + HEART_SIZE + 2.0 * PANEL_PADDING;
+        for (size, line) in [(16.0, 0.0), (24.0, 24.0), (48.0, 60.0)] {
+            let position: Vec2 = Vec2::new(HEART_MARGIN, top + line);
+            ctx.draw_text(font, "Coração, ação e emoção", position, size, Color::YELLOW);
+        }
+    }
+
     /// Draws a row of 2D hearts over an opaque panel: the image untouched,
     /// colour-modulated, then faded to 60% and 25% through the tint's alpha.
     ///
@@ -198,10 +226,12 @@ impl Game for Sprite {
         ctx.input_mut().bind(Action::TurnLeft, KeyCode::KeyQ.into());
         ctx.input_mut().bind(Action::TurnRight, KeyCode::KeyE.into());
         ctx.input_mut().bind(Action::ToggleLayer, KeyCode::KeyL.into());
+        ctx.input_mut().bind(Action::ToggleText, KeyCode::KeyT.into());
         log::info!("sprite::on_start");
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));
         self.heart_tex = Some(ctx.load_texture(HEART_PNG));
+        self.font = Some(ctx.load_font(FONT_TTF));
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
@@ -225,6 +255,10 @@ impl Game for Sprite {
         if let Some(texture) = self.heart_tex {
             ctx.set_layer(if self.as_ui { Layer::UI } else { Layer::WORLD });
             self.draw_hearts(ctx, texture);
+        }
+
+        if let Some(font) = self.font.filter(|_: &FontId| self.show_text) {
+            self.draw_texts(ctx, font);
         }
     }
 }

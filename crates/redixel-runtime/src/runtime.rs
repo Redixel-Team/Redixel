@@ -11,7 +11,9 @@ use std::{
 
 #[cfg(not(feature = "audio"))]
 use redixel_core::NoOpAudio;
-use redixel_core::{AudioConfig, AudioManager, Game, Layer, RedixelError, game::GameContext, net::NetworkManager};
+use redixel_core::{
+    AudioConfig, AudioManager, Game, Layer, RedixelError, TextureId, game::GameContext, net::NetworkManager,
+};
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
 use redixel_platform::{WindowManager, window::WindowConfig};
@@ -32,6 +34,7 @@ use crate::{
     context::{AudioCommand, Context, DrawCommand, SoundRequest, TextureRequest},
     settings::EngineSettings,
     simulation::{SimulationCore, StepFlow},
+    text::PAGE_SIZE,
     time::TimeManager,
 };
 
@@ -386,6 +389,15 @@ impl<G: Game> Runtime<G> {
         }
     }
 
+    /// Hands the renderer every atlas page this frame's text added glyphs to.
+    fn upload_glyphs(renderer: &mut Renderer, context: &mut Context<G::Action>) {
+        context.fonts.upload(|id: TextureId, texels: &[u8]| {
+            if let Err(e) = renderer.load_texture_rgba(id, PAGE_SIZE, PAGE_SIZE, texels) {
+                log::warn!("Failed to upload font atlas page {}: {e}", id.index());
+            }
+        });
+    }
+
     /// Hands every queued sound to the audio backend, which decodes it off
     /// this thread.
     ///
@@ -518,6 +530,7 @@ impl<G: Game> Runtime<G> {
 
         profile::phase("resource_upload");
         Self::upload_textures(&mut state.renderer, &mut state.sim.context);
+        Self::upload_glyphs(&mut state.renderer, &mut state.sim.context);
         Self::upload_sounds(state.audio.as_mut(), &mut state.sim.context);
 
         profile::phase("dispatch");

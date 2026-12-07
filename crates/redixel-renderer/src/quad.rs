@@ -113,6 +113,20 @@ impl Batch2d {
         self.push_quad(QuadInstance::new(position, size, tint, [0.0, 0.0], [1.0, 1.0]), Some(texture));
     }
 
+    /// Queues the part of a texture between `uv_min` and `uv_max`, as
+    /// [`push_sprite`](Self::push_sprite) queues the whole of it.
+    pub fn push_sprite_region(
+        &mut self,
+        position: Vec2,
+        size: Vec2,
+        texture: TextureId,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        tint: Color,
+    ) {
+        self.push_quad(QuadInstance::new(position, size, tint, uv_min, uv_max), Some(texture));
+    }
+
     /// Queues a filled triangle; see `SpriteBatch::draw_triangle`.
     pub fn push_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {
         self.push_triangle_vertices(triangle_vertices(p1, p2, p3, color), None);

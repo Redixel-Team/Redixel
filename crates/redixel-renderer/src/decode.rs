@@ -66,6 +66,21 @@ pub(crate) fn decode_rgba(bytes: &[u8], max: u32) -> Result<RgbaImage, RedixelEr
     Ok(rgba)
 }
 
+/// Refuses texels that are not `width`×`height` in RGBA8, or that are larger
+/// than `max` on either side. The GPU would read past the end of short ones.
+pub(crate) fn check_rgba(width: u32, height: u32, texels: &[u8], max: u32) -> Result<(), RedixelError> {
+    let expected: u64 = u64::from(width) * u64::from(height) * u64::from(RGBA_BYTES_PER_TEXEL);
+
+    if width == 0 || height == 0 || width > max || height > max || texels.len() as u64 != expected {
+        return Err(RedixelError::TextureDecode(format!(
+            "{} bytes cannot be a {width}x{height} RGBA8 image of at most {max}x{max}",
+            texels.len()
+        )));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +146,14 @@ mod tests {
     fn decode_rejects_undecodable_input() {
         assert!(decode_rgba(b"", 4096).is_err());
         assert!(decode_rgba(b"not a png at all", 4096).is_err());
+    }
+
+    #[test]
+    fn raw_texels_must_match_their_size() {
+        assert!(check_rgba(2, 3, &[0; 24], 4).is_ok());
+        assert!(check_rgba(2, 3, &[0; 23], 4).is_err());
+        assert!(check_rgba(0, 3, &[], 4).is_err());
+        assert!(check_rgba(5, 1, &[0; 20], 4).is_err());
     }
 
     #[test]

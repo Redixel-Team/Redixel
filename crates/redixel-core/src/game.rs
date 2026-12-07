@@ -5,6 +5,7 @@ use crate::{
     InputAction, InputSource, RedixelError,
     audio::{AudioChannel, MusicOptions, SoundId},
     camera::{Camera2d, Camera3d},
+    font::FontId,
     layer::Layer,
     net::NetworkManager,
     texture::TextureId,
@@ -181,6 +182,16 @@ pub trait GameContext<A: InputAction> {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_texture_file(&mut self, path: &str) -> TextureId;
 
+    /// Parses a TrueType or OpenType font and returns the handle to draw text
+    /// with.
+    ///
+    /// A font that fails to parse is **not** an error: it logs a warning and
+    /// the handle draws nothing.
+    ///
+    /// `bytes` is the font file. Prefer `include_bytes!`, which works
+    /// identically on desktop, web, and mobile.
+    fn load_font(&mut self, bytes: &[u8]) -> FontId;
+
     /// Registers an audio clip for loading and returns the handle to play it
     /// with.
     ///
@@ -277,6 +288,21 @@ pub trait GameContext<A: InputAction> {
     /// `Color::WHITE` is the no-op tint. Useful for flashing a sprite on damage
     /// or fading one out through the tint's alpha.
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color);
+
+    /// Draws `text`, which may span several lines.
+    ///
+    /// - `font`     — a handle from [`load_font`](Self::load_font)
+    /// - `position` — top-left corner of the first line, in 2D world units (y-down)
+    /// - `size`     — height of a line, in 2D world units
+    ///
+    /// Text shares the painter order of its layer with shapes and sprites. It
+    /// is rasterised for the zoom its layer's camera has at the time of the
+    /// call, so set the camera first.
+    fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color);
+
+    /// The width and height [`draw_text`](Self::draw_text) would cover, for
+    /// centering or aligning it.
+    fn measure_text(&self, font: FontId, text: &str, size: f32) -> Vec2;
 
     /// Draws a filled triangle in the 3D world.
     ///

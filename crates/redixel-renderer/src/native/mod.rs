@@ -58,6 +58,18 @@ impl Renderer {
         self.gpu.load_texture(id, bytes)
     }
 
+    /// Uploads tightly packed sRGB RGBA8 `texels` into the slot named by `id`,
+    /// replacing what it held. Waits for the GPU, so it is not for every frame.
+    pub fn load_texture_rgba(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+    ) -> Result<(), RedixelError> {
+        self.gpu.load_texture_rgba(id, width, height, texels)
+    }
+
     /// Drops the presentation surface, as mobile platforms require when the
     /// app goes to the background.
     pub fn suspend(&mut self) {

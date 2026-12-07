@@ -42,7 +42,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 
 - [ ] **Sprite Struct:** Define the data structure for visual objects (Pos, Size, Rotation, UVs). _(partial: `draw_sprite` takes position, size, texture, and tint — rotation and UV regions for sprite sheets/atlases are missing)_
 - [x] **Batch Renderer:** `Batch2d` groups a whole frame's sprites and shapes, drawing rectangles and sprites as GPU instances and issuing one draw call per run of consecutive draws sharing a texture ([#35]).
-- [ ] **Text & Font Renderer:** Integrate `ab_glyph` to generate font atlases and draw dynamic text via the Batch Renderer ([#72]).
+- [x] **Text & Font Renderer:** `ab_glyph` rasterises glyphs on demand into atlas pages, drawn as quads by the Batch Renderer ([#72]).
 - [ ] **Particle System:** Implement a lightweight engine-level structure to process and render thousands of ephemeral quads efficiently. The `shooter` and `shooter_mp` examples each carry their own copy today.
 - [ ] **Primitive Rendering:** Implement logic to draw debug shapes (lines, wireframe rectangles) for physics visualization.
 

@@ -386,8 +386,11 @@ impl<G: Game> Runtime<G> {
         }
     }
 
+    /// Releases every input held, because window events are dropped while
+    /// suspended and iOS reports no focus loss, then yields the devices.
     fn on_app_suspended(&mut self) {
         if let AppState::Running(state) = &mut self.state {
+            state.sim.context.process_input_event(&WindowEvent::Focused(false));
             state.renderer.suspend();
             state.audio.suspend();
         }

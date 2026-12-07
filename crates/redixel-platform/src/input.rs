@@ -6,7 +6,7 @@ use redixel_core::{
 };
 use redixel_math::Vec2;
 use winit::{
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, PointerKind, WindowEvent},
     keyboard::{KeyCode, PhysicalKey},
 };
 
@@ -29,6 +29,7 @@ pub struct InputManager<A: InputAction> {
     pending_mouse:           Vec<(MouseButton, ElementState)>,
     deferred_key_releases:   Vec<(KeyCode, ElementState)>,
     deferred_mouse_releases: Vec<(MouseButton, ElementState)>,
+    refocus_held:            HashSet<KeyCode>,
     scroll_accumulator:      Vec2,
     scroll_delta:            Vec2,
     bindings:                HashMap<A, HashSet<InputSource>>,
@@ -44,6 +45,7 @@ impl<A: InputAction> InputManager<A> {
             pending_mouse:           Vec::new(),
             deferred_key_releases:   Vec::new(),
             deferred_mouse_releases: Vec::new(),
+            refocus_held:            HashSet::new(),
             scroll_accumulator:      Vec2::ZERO,
             scroll_delta:            Vec2::ZERO,
             bindings:                HashMap::new(),
@@ -55,49 +57,20 @@ impl<A: InputAction> InputManager<A> {
     /// This method flushes the event queues gathered by `process_event`. It also
     /// guarantees that any rapid "Press and Release" combination happening within
     /// the exact same frame boundary is deferred to the next frame to prevent
-    /// engine blindness.
+    /// engine blindness, along with whatever that input did after it.
     ///
     /// A release of an input that is not down is dropped: losing focus already
     /// released it, so the one the OS may still deliver later is stale.
     pub fn tick(&mut self) {
         Self::advance_states(&mut self.key_states);
         Self::advance_states(&mut self.mouse_states);
-        self.deferred_mouse_releases.clear();
+        Self::apply(&mut self.key_states, &mut self.pending_keys, &mut self.deferred_key_releases);
+        Self::apply(
+            &mut self.mouse_states,
+            &mut self.pending_mouse,
+            &mut self.deferred_mouse_releases,
+        );
 
-        for (btn, state) in self.pending_mouse.drain(..) {
-            match state {
-                ElementState::Pressed => {
-                    self.mouse_states.insert(btn, KeyState::JustPressed);
-                }
-                ElementState::Released => match self.mouse_states.get(&btn) {
-                    Some(KeyState::JustPressed) => self.deferred_mouse_releases.push((btn, state)),
-                    Some(KeyState::Held) => {
-                        self.mouse_states.insert(btn, KeyState::JustReleased);
-                    }
-                    _ => {}
-                },
-            }
-        }
-
-        self.pending_mouse.append(&mut self.deferred_mouse_releases);
-        self.deferred_key_releases.clear();
-
-        for (code, state) in self.pending_keys.drain(..) {
-            match state {
-                ElementState::Pressed => {
-                    self.key_states.insert(code, KeyState::JustPressed);
-                }
-                ElementState::Released => match self.key_states.get(&code) {
-                    Some(KeyState::JustPressed) => self.deferred_key_releases.push((code, state)),
-                    Some(KeyState::Held) => {
-                        self.key_states.insert(code, KeyState::JustReleased);
-                    }
-                    _ => {}
-                },
-            }
-        }
-
-        self.pending_keys.append(&mut self.deferred_key_releases);
         self.scroll_delta = self.scroll_accumulator;
         self.scroll_accumulator = Vec2::ZERO;
     }
@@ -110,7 +83,11 @@ impl<A: InputAction> InputManager<A> {
     /// Losing focus releases everything held, because most platforms never
     /// report a release that happens while another window has focus. The
     /// presses X11 and Windows synthesise for keys already down when focus
-    /// returns are ignored, so a key counts again only once pressed anew.
+    /// returns are ignored, and so is the one X11 then reports for the first
+    /// auto-repeat, so a key counts again only once pressed anew.
+    ///
+    /// A touch leaving releases it too, because the OS never reports the
+    /// release of one it cancels.
     pub fn process_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::KeyboardInput {
@@ -118,13 +95,18 @@ impl<A: InputAction> InputManager<A> {
                 is_synthetic,
                 ..
             } => {
-                let refocus_press: bool = *is_synthetic && key_event.state == ElementState::Pressed;
+                if let PhysicalKey::Code(code) = key_event.physical_key {
+                    let pressed: bool = key_event.state == ElementState::Pressed;
 
-                if let PhysicalKey::Code(code) = key_event.physical_key
-                    && !key_event.repeat
-                    && !refocus_press
-                {
-                    self.pending_keys.push((code, key_event.state));
+                    if pressed && *is_synthetic {
+                        self.refocus_held.insert(code);
+                    } else if !pressed {
+                        self.refocus_held.remove(&code);
+                    }
+
+                    if !key_event.repeat && !(pressed && self.refocus_held.contains(&code)) {
+                        self.pending_keys.push((code, key_event.state));
+                    }
                 }
 
                 true
@@ -149,7 +131,11 @@ impl<A: InputAction> InputManager<A> {
                 true
             }
 
-            WindowEvent::PointerLeft { .. } => {
+            WindowEvent::PointerLeft { kind, .. } => {
+                if matches!(kind, PointerKind::Touch(_)) {
+                    self.pending_mouse.push((MouseButton::Left, ElementState::Released));
+                }
+
                 self.mouse_position = None;
                 true
             }
@@ -166,6 +152,7 @@ impl<A: InputAction> InputManager<A> {
 
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    self.refocus_held.clear();
                     Self::release_all(&self.key_states, &mut self.pending_keys);
                     Self::release_all(&self.mouse_states, &mut self.pending_mouse);
                 }
@@ -190,6 +177,32 @@ impl<A: InputAction> InputManager<A> {
             .collect();
 
         pending.extend(down.into_iter().map(|input: K| (input, ElementState::Released)));
+    }
+
+    // Applies the pending events in order. A release of an input pressed in the
+    // same batch stays pending, along with whatever that input did after it.
+    fn apply<K: std::hash::Hash + Eq + Copy>(
+        states: &mut HashMap<K, KeyState>,
+        pending: &mut Vec<(K, ElementState)>,
+        deferred: &mut Vec<(K, ElementState)>,
+    ) {
+        for (input, state) in pending.drain(..) {
+            let waiting: bool = deferred.iter().any(|(other, _): &(K, ElementState)| *other == input);
+
+            match (state, states.get(&input)) {
+                _ if waiting => deferred.push((input, state)),
+                (ElementState::Pressed, _) => {
+                    states.insert(input, KeyState::JustPressed);
+                }
+                (ElementState::Released, Some(KeyState::JustPressed)) => deferred.push((input, state)),
+                (ElementState::Released, Some(KeyState::Held)) => {
+                    states.insert(input, KeyState::JustReleased);
+                }
+                (ElementState::Released, _) => {}
+            }
+        }
+
+        pending.append(deferred);
     }
 
     // Sweeps the state map and advances the lifecycle of each input.
@@ -307,7 +320,7 @@ impl<A: InputAction> InputBind<A> for InputManager<A> {
 
 #[cfg(test)]
 mod tests {
-    use winit::event::MouseButton;
+    use winit::event::{FingerId, MouseButton};
 
     use super::*;
 
@@ -606,6 +619,7 @@ mod tests {
 
         mgr.process_event(&WindowEvent::Focused(true));
         mgr.process_event(&synthetic(key_event(KeyCode::Space, ElementState::Pressed, false)));
+        mgr.process_event(&key_event(KeyCode::Space, ElementState::Pressed, false));
         mgr.tick();
         assert!(!mgr.just_pressed(Action::Jump) && !mgr.held(Action::Jump));
 
@@ -616,5 +630,47 @@ mod tests {
         mgr.process_event(&key_event(KeyCode::Space, ElementState::Pressed, false));
         mgr.tick();
         assert!(mgr.just_pressed(Action::Jump));
+    }
+
+    #[test]
+    fn a_press_after_a_deferred_release_stays_down() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.bind(Action::Jump, KeyCode::Space.into());
+
+        for state in [ElementState::Pressed, ElementState::Released, ElementState::Pressed] {
+            mgr.process_event(&key_event(KeyCode::Space, state, false));
+        }
+
+        for _ in 0..3 {
+            mgr.tick();
+            assert!(mgr.held(Action::Jump));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_touch_is_released() {
+        let finger: FingerId = FingerId::from_raw(1);
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&WindowEvent::PointerButton {
+            device_id: None,
+            state:     ElementState::Pressed,
+            position:  winit::dpi::PhysicalPosition::new(0.0, 0.0),
+            button:    winit::event::ButtonSource::Touch {
+                finger_id: finger,
+                force:     None,
+            },
+            primary:   true,
+        });
+        mgr.tick();
+        assert!(mgr.mouse_held(MouseButton::Left));
+
+        mgr.process_event(&WindowEvent::PointerLeft {
+            device_id: None,
+            position:  None,
+            primary:   true,
+            kind:      PointerKind::Touch(finger),
+        });
+        mgr.tick();
+        assert!(mgr.mouse_just_released(MouseButton::Left));
     }
 }

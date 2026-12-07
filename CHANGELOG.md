@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `Renderer::adapter_info` and `Renderer::present_mode`, the mode the surface actually runs with after any fallback.
 - **Tooling:** `tools/profile-compare`, which diffs two profile reports phase by phase and says whether the second run is faster, slower or within noise.
 
+### Removed
+
+- **Platform:** `WindowManager::process_window_event`, which nothing read. Breaking for direct `redixel-platform` consumers.
+
+### Fixed
+
+- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
+
 ## [0.6.0]
 
 ### Added

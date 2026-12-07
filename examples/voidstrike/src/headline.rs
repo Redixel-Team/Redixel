@@ -1,0 +1,198 @@
+use redixel::prelude::{Color, Layer, Vec2};
+
+use crate::{
+    common::{PIXEL, Rgb, VIEW_SIZE, opaque},
+    font::Style,
+    view::{Canvas, snapped},
+};
+
+/// Where headlines are drawn: under the interface, so that unlike it they glow.
+pub const LAYER: Layer = Layer(990);
+
+/// How long a letter takes to drop into place, and how far behind the last one
+/// it is, in seconds.
+const DROP_TIME: f32 = 0.28;
+const DROP_STAGGER: f32 = 0.05;
+const DROP_HEIGHT: f32 = 90.0;
+
+/// How many pixels deep the letters are.
+const DEPTH: usize = 3;
+
+/// How fast the gleam crosses the letters, and how far before it comes back.
+const GLEAM_SPEED: f32 = 700.0;
+const GLEAM_PERIOD: f32 = 2600.0;
+const GLEAM_WIDTH: f32 = 24.0;
+
+/// A few words in big, shiny letters across the middle of the screen.
+pub struct Headline<'a> {
+    text:  &'a str,
+    y:     f32,
+    style: Style,
+    color: Rgb,
+    alpha: f32,
+}
+
+impl<'a> Headline<'a> {
+    pub fn new(text: &'a str, y: f32, style: Style, color: Rgb) -> Self {
+        Self {
+            text,
+            y,
+            style,
+            color,
+            alpha: 1.0,
+        }
+    }
+
+    /// The same, but see-through.
+    pub fn faded(self, alpha: f32) -> Self {
+        Self { alpha, ..self }
+    }
+
+    /// Draws it, leaving the interface selected. `age` is how long it has been
+    /// there, in seconds, as its letters drop into place one by one; `time` is
+    /// any running clock, for what keeps moving afterwards.
+    pub fn draw(&self, canvas: &mut Canvas, age: f32, time: f32) {
+        let letters: Vec<(char, Vec2)> = self.letters(age, time);
+        let dot: f32 = self.style.dot();
+        let dark: Color = opaque(self.color).lerp(Color::BLACK, 0.88).with_alpha(self.alpha);
+        let outline: Color = Color::rgba(0.0, 0.0, 0.0, self.alpha);
+
+        canvas.layer(LAYER);
+        for &(c, corner) in &letters {
+            for cell in self.style.dots(c) {
+                let pos: Vec2 = corner + cell - Vec2::splat(PIXEL);
+                let size: Vec2 = Vec2::splat(dot + 2.0 * PIXEL) + Vec2::Y * (DEPTH as f32 * PIXEL);
+                canvas.rect(pos, size, outline);
+            }
+        }
+        for &(c, corner) in &letters {
+            for cell in self.style.dots(c) {
+                let pos: Vec2 = corner + cell + Vec2::Y * dot;
+                canvas.rect(pos, Vec2::new(dot, DEPTH as f32 * PIXEL), dark);
+            }
+        }
+        for &(c, corner) in &letters {
+            for cell in self.style.dots(c) {
+                self.draw_dot(canvas, corner + cell, cell.y, time);
+            }
+        }
+        canvas.layer(Layer::UI);
+    }
+
+    /// Each letter and where its top-left corner is by now.
+    fn letters(&self, age: f32, time: f32) -> Vec<(char, Vec2)> {
+        let start: f32 = (VIEW_SIZE.x - self.style.width(self.text)) / 2.0;
+
+        self.text
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c): (usize, char)| {
+                let fallen: f32 = ((age - i as f32 * DROP_STAGGER) / DROP_TIME).min(1.0);
+                let bob: f32 = (time * 3.5 - i as f32 * 0.8).sin() * PIXEL;
+                let height: f32 = (1.0 - overshoot(fallen)) * DROP_HEIGHT;
+                let x: f32 = start + i as f32 * self.style.advance();
+                (fallen > 0.0).then(|| (c, snapped(Vec2::new(x, self.y - height + bob))))
+            })
+            .collect()
+    }
+
+    /// Draws a dot of a letter one row of pixels at a time, `top` units below
+    /// the top of the letter.
+    fn draw_dot(&self, canvas: &mut Canvas, pos: Vec2, top: f32, time: f32) {
+        let rows: usize = (self.style.dot() / PIXEL) as usize;
+
+        for row in 0..rows {
+            let below: f32 = row as f32 * PIXEL;
+            let corner: Vec2 = pos + Vec2::Y * below;
+            let sweep: f32 = (time * GLEAM_SPEED) % GLEAM_PERIOD;
+            let gleams: bool = (corner.x + corner.y * 0.6 - sweep).abs() < GLEAM_WIDTH;
+            let color: Color = if gleams {
+                Color::WHITE
+            } else {
+                chrome(opaque(self.color), (top + below) / self.style.height())
+            };
+            canvas.rect(corner, Vec2::new(self.style.dot(), PIXEL), color.with_alpha(self.alpha));
+        }
+    }
+}
+
+/// The shade of polished metal of the given color, from the top of a letter at
+/// 0 to its bottom at 1: sky, a bright horizon, then the ground.
+fn chrome(color: Color, down: f32) -> Color {
+    if down < 0.45 {
+        Color::WHITE.lerp(color, down / 0.45)
+    } else if down < 0.55 {
+        Color::WHITE
+    } else {
+        color.lerp(Color::BLACK, 0.5).lerp(color, (down - 0.55) / 0.45)
+    }
+}
+
+/// Goes from 0 to 1 as `t` does, but past 1 and back just before the end.
+fn overshoot(t: f32) -> f32 {
+    let left: f32 = t - 1.0;
+    1.0 + 2.7 * left * left * left + 1.7 * left * left
+}
+
+/// Draws a pair of lines shooting out sideways from under a headline.
+pub fn draw_rule(canvas: &mut Canvas, y: f32, color: Rgb, alpha: f32, age: f32) {
+    let reach: f32 = (age * 1500.0).min(360.0);
+    let mid: f32 = VIEW_SIZE.x / 2.0;
+    let color: Color = opaque(color).with_alpha(alpha);
+    canvas.rect(Vec2::new(mid - reach, y), Vec2::new(2.0 * reach, PIXEL), color);
+    for side in [-1.0, 1.0] {
+        canvas.square(Vec2::new(mid + side * reach, y + PIXEL / 2.0), 3.0 * PIXEL, color);
+    }
+}
+
+/// Draws a band of hazard stripes across the screen, sliding along.
+pub fn draw_hazard(canvas: &mut Canvas, y: f32, slide: f32, alpha: f32) {
+    const HEIGHT: f32 = 24.0;
+    const STRIDE: f32 = 54.0;
+
+    let (left, right): (f32, f32) = (-VIEW_SIZE.x, 2.0 * VIEW_SIZE.x);
+    canvas.rect(
+        Vec2::new(left, y),
+        Vec2::new(right - left, HEIGHT),
+        Color::rgba(0.0, 0.0, 0.0, alpha * 0.8),
+    );
+    let mut x: f32 = left + slide.rem_euclid(STRIDE);
+    while x < right {
+        let (top, bottom): (Vec2, Vec2) = (Vec2::new(x + HEIGHT, y + PIXEL), Vec2::new(x, y + HEIGHT - PIXEL));
+        canvas.line(top, bottom, 15.0, Color::rgba(1.0, 0.12, 0.08, alpha));
+        x += STRIDE;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_drop_in_one_by_one_and_land_in_place() {
+        let clear: Headline = Headline::new("CLEAR!", 200.0, Style::Large, (255, 255, 255));
+        assert!(clear.letters(0.0, 0.0).is_empty());
+
+        let halfway: usize = clear.letters(0.12, 0.0).len();
+        assert!((1..6).contains(&halfway));
+
+        let landed: Vec<(char, Vec2)> = clear.letters(5.0, 0.0);
+        assert_eq!(landed.len(), 6);
+        assert!(
+            landed
+                .iter()
+                .all(|(_, pos): &(char, Vec2)| (pos.y - 200.0).abs() <= 2.0 * PIXEL)
+        );
+    }
+
+    #[test]
+    fn the_biggest_headlines_fit_the_screen() {
+        for (text, style) in [
+            ("VOIDSTRIKE", Style::Huge),
+            ("GAME OVER", Style::Large),
+            ("WAVE 9999", Style::Large),
+        ] {
+            assert!(style.width(text) < VIEW_SIZE.x - 40.0, "{text}");
+        }
+    }
+}

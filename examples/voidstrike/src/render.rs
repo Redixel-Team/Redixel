@@ -1,0 +1,556 @@
+use std::f32::consts::{PI, TAU};
+
+use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
+
+use crate::{
+    arena::{self, CELL},
+    art::{Art, Sprite, THEMES},
+    common::{
+        ARENA_SIZE, ASTEROID_WARNING, BLAST_RADIUS, BOSS_EVERY, PIXEL, PLAYER_SIZE, SPAWN_WARNING, VIEW_SIZE,
+        from_angle, opaque,
+    },
+    enemy::{Enemy, EnemyKind, EnemyStats, Mode},
+    ship::Ship,
+    view::{Canvas, snapped},
+    weapon::{Bullet, HOSTILE_COLOR, WeaponStats, WeaponType},
+    world::{Asteroid, Pickup, Player, World},
+};
+
+/// The backdrop, from the farthest layer to the nearest, and how fast each
+/// scrolls compared to the map.
+const NEBULA: (Layer, f32) = (Layer(-5), 0.08);
+const SCENERY: (Layer, f32) = (Layer(-4), 0.14);
+const FAR_STARS: (Layer, f32) = (Layer(-3), 0.25);
+const NEAR_STARS: (Layer, f32) = (Layer(-2), 0.4);
+const DEBRIS: (Layer, f32) = (Layer(-1), 0.65);
+
+/// How long the dashes of the fence around the map are, gap included, and how
+/// fast they run along it.
+const FENCE_DASH: f32 = 48.0;
+const FENCE_SPEED: f32 = 36.0;
+
+/// How long the flash of a shot lasts, in seconds.
+const FLASH_TIME: f32 = 0.05;
+
+/// Enemy shots faster than this are drawn as streaks rather than balls.
+const TRACER_SPEED: f32 = 800.0;
+
+/// The ship's own pulse laser fires two bolts side by side. Smaller shots, such as
+/// its drones', are single.
+const TWIN_SIZE: f32 = 9.0;
+
+/// A scatter cannon's pellets are no bigger than this, and its slugs are.
+const SLUG_SIZE: f32 = 12.0;
+
+/// How often crawling enemies take a step, in seconds.
+const STEP_TIME: f32 = 0.2;
+
+/// Which sector a wave is fought in.
+pub fn theme_of(wave: u32) -> usize {
+    (wave.saturating_sub(1) / BOSS_EVERY) as usize % THEMES.len()
+}
+
+/// Draws the map and everything on it, as seen through a `view` that shows
+/// `visible` of it. Lights share one run of additive draws under the ships and
+/// another over them.
+pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
+    let ship: Ship = world.loadout.ship;
+    let theme: usize = theme_of(world.wave);
+    draw_backdrop(canvas, art, theme, view, visible);
+
+    canvas.camera(Layer::WORLD, view);
+    canvas.layer(Layer::WORLD);
+    draw_rocks(world, canvas, art, theme, view, visible);
+    draw_fence(world, canvas, theme);
+    for pickup in &world.pickups {
+        draw_pickup(world, canvas, art, pickup);
+    }
+
+    canvas.blend(Blend::Additive);
+    draw_warnings(world, canvas, art);
+    world.fx.draw_lights(canvas, art, ship);
+    for decoy in &world.decoys {
+        let tint: Color = opaque(world.ship_color()).with_alpha(0.7);
+        canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
+    }
+    draw_auras(world, canvas, art);
+    canvas.blend(Blend::Alpha);
+
+    for enemy in &world.enemies {
+        draw_enemy(world, canvas, art, enemy);
+    }
+    for pos in world.drones() {
+        canvas.image(&art.drone, pos, 1.0, Color::WHITE);
+    }
+    draw_player(world, canvas, art);
+    for asteroid in &world.asteroids {
+        canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
+    }
+
+    for bullet in world.bullets.iter().filter(|b: &&Bullet| is_missile(b)) {
+        let sprite: &Sprite = if bullet.size < WeaponType::Missiles.stats().size {
+            art.mini_missile(heading(bullet))
+        } else {
+            art.missile(heading(bullet))
+        };
+        canvas.image(sprite, bullet.pos, 1.0, Color::WHITE);
+    }
+
+    canvas.blend(Blend::Additive);
+    draw_muzzle(world, canvas, art);
+    draw_charge(world, canvas, art);
+    for bullet in &world.bullets {
+        draw_bullet(canvas, art, bullet, world.time);
+    }
+    canvas.blend(Blend::Alpha);
+    world.fx.draw_popups(canvas);
+}
+
+/// Draws space: a nebula, whatever hangs in front of it, and the stars.
+fn draw_backdrop(canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, visible: Vec2) {
+    let far_view = |canvas: &mut Canvas, (layer, pace): (Layer, f32)| -> Camera2d {
+        let camera: Camera2d = Camera2d {
+            position: snapped(VIEW_SIZE / 2.0 + (view.position - arena::center()) * pace),
+            ..view
+        };
+        canvas.camera(layer, camera);
+        canvas.layer(layer);
+        camera
+    };
+
+    let camera: Camera2d = far_view(canvas, NEBULA);
+    draw_tiled(canvas, art.nebula(theme), camera, visible, Color::WHITE);
+
+    far_view(canvas, SCENERY);
+    let (scenery, pos): (&Sprite, Vec2) = art.scenery(theme);
+    canvas.image(scenery, pos, 1.0, Color::WHITE);
+
+    let camera: Camera2d = far_view(canvas, FAR_STARS);
+    draw_tiled(canvas, &art.stars_far, camera, visible, Color::WHITE);
+    let camera: Camera2d = far_view(canvas, NEAR_STARS);
+    draw_tiled(canvas, &art.stars_near, camera, visible, Color::WHITE);
+    let camera: Camera2d = far_view(canvas, DEBRIS);
+    draw_tiled(
+        canvas,
+        &art.debris,
+        camera,
+        visible,
+        THEMES[theme].edge.lerp(Color::WHITE, 0.15).with_alpha(0.5),
+    );
+}
+
+/// Covers everything `camera` sees with copies of `sprite`.
+fn draw_tiled(canvas: &mut Canvas, sprite: &Sprite, camera: Camera2d, visible: Vec2, tint: Color) {
+    let half: Vec2 = visible / 2.0 + Vec2::splat(CELL);
+    let (min, max): (Vec2, Vec2) = (camera.position - half, camera.position + half);
+
+    let mut y: f32 = (min.y / sprite.size.y).floor() * sprite.size.y;
+    while y < max.y {
+        let mut x: f32 = (min.x / sprite.size.x).floor() * sprite.size.x;
+        while x < max.x {
+            canvas.image_at(sprite, Vec2::new(x, y), sprite.size, tint);
+            x += sprite.size.x;
+        }
+        y += sprite.size.y;
+    }
+}
+
+/// Draws the rocks in view, each look of them in a single run.
+fn draw_rocks(world: &World, canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, visible: Vec2) {
+    let half: Vec2 = visible / 2.0 + Vec2::splat(2.0 * CELL);
+
+    for large in [true, false] {
+        let looks: &[Sprite] = art.rocks(theme, large);
+        for (look, sprite) in looks.iter().enumerate() {
+            for rock in &world.arena.rocks {
+                let gap: Vec2 = (rock.center - view.position).abs();
+                let in_view: bool = gap.x < half.x && gap.y < half.y;
+                if in_view && rock.large == large && rock.variant % looks.len() == look {
+                    let drift: Vec2 = if THEMES[theme].loose {
+                        scatter(rock.variant)
+                    } else {
+                        Vec2::ZERO
+                    };
+                    canvas.image(sprite, rock.center + drift, 1.0, Color::WHITE);
+                }
+            }
+        }
+    }
+}
+
+/// A couple of pixels in some direction, always the same for a given `seed`.
+fn scatter(seed: usize) -> Vec2 {
+    let offset = |factor: usize| -> f32 { ((seed * factor) % 5) as f32 - 2.0 };
+    Vec2::new(offset(37), offset(53)) * PIXEL
+}
+
+/// Draws the energy fence around the map: a faint line with brighter dashes
+/// running along it.
+fn draw_fence(world: &World, canvas: &mut Canvas, theme: usize) {
+    let edge: Color = THEMES[theme].edge;
+    let start: f32 = (world.time * FENCE_SPEED) % FENCE_DASH - FENCE_DASH;
+
+    for (along, across, length, inset) in [
+        (Vec2::X, Vec2::Y, ARENA_SIZE.x, ARENA_SIZE.y),
+        (Vec2::Y, Vec2::X, ARENA_SIZE.y, ARENA_SIZE.x),
+    ] {
+        for side in [0.0, inset - PIXEL] {
+            let corner: Vec2 = across * side;
+            canvas.rect(corner, along * length + across * PIXEL, edge.with_alpha(0.35));
+
+            let mut dash: f32 = start;
+            while dash < length {
+                let (from, to): (f32, f32) = (dash.max(0.0), (dash + FENCE_DASH / 2.0).min(length));
+                if to > from {
+                    canvas.rect(corner + along * from, along * (to - from) + across * PIXEL, edge);
+                }
+                dash += FENCE_DASH;
+            }
+        }
+    }
+}
+
+/// Draws what is about to happen: enemies coming through portals, asteroids
+/// falling, and gazers and rammers taking aim.
+fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
+    for portal in &world.portals {
+        let progress: f32 = 1.0 - portal.timer / SPAWN_WARNING;
+        let color: Color = opaque(portal.kind.stats().color);
+        let scale: f32 = if portal.kind.is_boss() { 2.0 } else { 1.0 } * (0.3 + 0.7 * progress);
+        canvas.image(&art.glow, portal.pos, scale * 1.4, color.with_alpha(0.5 * progress));
+        canvas.image(art.portal(progress), portal.pos, scale, color);
+    }
+
+    for asteroid in &world.asteroids {
+        let left: f32 = (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
+        let reach: f32 = BLAST_RADIUS * 0.8;
+        canvas.ring(asteroid.pos, reach, Color::rgba(1.0, 0.3, 0.1, 0.6));
+        canvas.ring(asteroid.pos, reach * left, Color::rgba(1.0, 0.6, 0.2, 0.9));
+        draw_asteroid_trail(canvas, art, asteroid, world.time);
+    }
+
+    for enemy in &world.enemies {
+        if let Mode::Windup(left) = enemy.mode {
+            let reach: f32 = if enemy.kind == EnemyKind::Gazer { 900.0 } else { 320.0 };
+            let end: Vec2 = if enemy.kind.is_boss() {
+                enemy.pos + enemy.aim * reach
+            } else {
+                world.arena.raycast(enemy.pos, enemy.aim, reach)
+            };
+            let blink: f32 = if (left * 14.0).fract() < 0.5 { 0.25 } else { 0.6 };
+            canvas.line(enemy.pos, end, PIXEL, opaque(HOSTILE_COLOR).with_alpha(blink));
+        }
+    }
+}
+
+/// Draws the fire trailing an asteroid: white-hot at the rock, then yellow, orange
+/// and a dying red, licking from side to side as it thins out.
+fn draw_asteroid_trail(canvas: &mut Canvas, art: &Art, asteroid: &Asteroid, time: f32) {
+    const FLAMES: [Color; 4] = [
+        Color::rgb(1.0, 0.85, 0.5),
+        Color::rgb(1.0, 0.5, 0.08),
+        Color::rgb(0.85, 0.16, 0.02),
+        Color::rgb(0.3, 0.03, 0.02),
+    ];
+    const LENGTH: usize = 26;
+
+    let rock: Vec2 = asteroid.in_flight();
+    let side: Vec2 = Vec2::new(-Asteroid::TRAIL.y, Asteroid::TRAIL.x);
+    canvas.image(&art.glow, rock, 1.1, FLAMES[1].with_alpha(0.5));
+
+    for i in 0..LENGTH {
+        let spent: f32 = i as f32 / LENGTH as f32;
+        let color: Color = FLAMES[(spent * FLAMES.len() as f32) as usize];
+        let lick: f32 = (time * 22.0 - i as f32 * 0.9).sin() * spent * 10.0;
+        let flicker: f32 = 0.8 + 0.2 * (time * 40.0 + i as f32 * 2.3).sin();
+        let center: Vec2 = rock + Asteroid::TRAIL * (6.0 + i as f32 * 6.0) + side * lick;
+        canvas.square(
+            center,
+            42.0 * (1.0 - spent) * flicker,
+            color.with_alpha(0.55 * (1.0 - spent * 0.6)),
+        );
+
+        if i % 4 == 2 {
+            let stray: f32 = (i as f32 * 7.7).sin() * 18.0 * (1.2 - spent);
+            canvas.square(center + side * stray, 2.0 * PIXEL * (1.0 - spent * 0.5), color);
+        }
+    }
+}
+
+/// Draws the glow around elites and bosses.
+fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
+    for enemy in world.enemies.iter().filter(|e: &&Enemy| e.elite || e.kind.is_boss()) {
+        let pulse: f32 = 0.22 + 0.08 * (world.time * 5.0 + enemy.id as f32).sin();
+        let scale: f32 = if enemy.kind.is_boss() { 2.0 } else { 1.0 };
+        canvas.image(&art.glow, enemy.pos, scale, opaque(enemy.kind.stats().color).with_alpha(pulse));
+    }
+}
+
+fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
+    let expiring: bool = pickup.life < 3.0 && (pickup.life * 8.0).fract() < 0.4;
+    if expiring {
+        return;
+    }
+
+    let phase: f32 = world.time * 4.0 + pickup.pos.x;
+    let bob: Vec2 = Vec2::Y * (phase.sin() * 2.0 * PIXEL);
+    let color: Color = opaque(pickup.kind.color());
+
+    canvas.blend(Blend::Additive);
+    canvas.image(&art.glow, pickup.pos + bob, 1.0, color.with_alpha(0.25 + 0.1 * phase.sin()));
+    for i in 0..2 {
+        let spot: Vec2 = from_angle(phase * 0.6 + PI * i as f32) * 39.0;
+        canvas.square(pickup.pos + bob + spot, PIXEL, color);
+    }
+    canvas.blend(Blend::Alpha);
+    canvas.image(art.pickup(pickup.kind), pickup.pos + bob, 1.0, Color::WHITE);
+}
+
+fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
+    let stats: EnemyStats = enemy.kind.stats();
+    let fuse_blink: bool = enemy.fuse.is_some_and(|fuse: f32| (fuse * 12.0).fract() < 0.5);
+    let shiver: Vec2 = match enemy.mode {
+        Mode::Windup(left) => Vec2::X * ((left * 60.0).sin() * PIXEL),
+        _ => Vec2::ZERO,
+    };
+
+    let sprite: &Sprite = if enemy.flash > 0.0 || fuse_blink {
+        art.enemy_hit(enemy.kind)
+    } else {
+        let stepping: bool = ((world.time / STEP_TIME) as u32 + enemy.id).is_multiple_of(2);
+        art.enemy(enemy.kind, stepping)
+    };
+    let tint: Color = if enemy.stun > 0.0 || enemy.chill > 0.0 {
+        Color::rgb(0.4, 0.75, 1.0)
+    } else if enemy.burn > 0.0 {
+        Color::rgb(1.0, 0.6, 0.35)
+    } else {
+        Color::WHITE
+    };
+    canvas.image(sprite, enemy.pos + shiver, 1.0, tint);
+
+    if enemy.health < enemy.max_health && !enemy.kind.is_boss() {
+        let pos: Vec2 = enemy.pos - Vec2::new(stats.size / 2.0, stats.size / 2.0 + 15.0);
+        let size: Vec2 = Vec2::new(stats.size, 2.0 * PIXEL);
+        canvas.bar(pos, size, enemy.health / enemy.max_health, opaque(stats.color));
+    }
+}
+
+fn draw_player(world: &World, canvas: &mut Canvas, art: &Art) {
+    let player: &Player = &world.player;
+    if world.player_dead() {
+        return;
+    }
+
+    let blinking: bool = player.invulnerable > 0.0 && !world.demo && (world.time * 20.0).sin() > 0.0;
+    let alpha: f32 = if blinking { 0.35 } else { 1.0 };
+    let ship: Ship = world.loadout.ship;
+    let color: Color = opaque(world.ship_color());
+    canvas.image(art.ship(ship, player.facing), player.pos, 1.0, Color::WHITE.with_alpha(alpha));
+
+    if ship == Ship::Bulwark && player.boosting {
+        let pulse: f32 = 0.75 + 0.2 * (world.time * 18.0).sin();
+        canvas.image(&art.shield, player.pos, 1.0, color.with_alpha(pulse));
+    }
+    if player.aegis {
+        canvas.ring(player.pos, 39.0, color.with_alpha(0.7));
+    }
+    if player.energy < 1.0 {
+        let pos: Vec2 = snapped(player.pos + Vec2::new(-PLAYER_SIZE, PLAYER_SIZE + 12.0));
+        canvas.bar(pos, Vec2::new(2.0 * PLAYER_SIZE, PIXEL), player.energy, color);
+    }
+}
+
+/// Draws the glow of a charged shot in store: steady while it builds up,
+/// pulsing with sparks around it once full.
+fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art) {
+    let player: &Player = &world.player;
+    if player.charge <= 0.0 || world.player_dead() {
+        return;
+    }
+
+    let full: bool = player.charge >= 1.0;
+    let pulse: f32 = if full {
+        0.5 + 0.5 * (world.time * 9.0).sin()
+    } else {
+        0.0
+    };
+    let color: Color = opaque(player.weapon().color());
+    let nose: Vec2 = world.muzzle();
+
+    let halo: f32 = 0.08 + 0.1 * player.charge + 0.14 * pulse;
+    canvas.image(
+        &art.glow,
+        player.pos,
+        0.6 + player.charge * 0.6 + pulse * 0.2,
+        color.with_alpha(halo),
+    );
+    canvas.image(&art.glow, nose, 0.2 + player.charge * 0.3 + pulse * 0.1, color.with_alpha(0.6));
+    canvas.square(nose, 3.0 + player.charge * 6.0 + pulse * 6.0, Color::rgba(1.0, 1.0, 1.0, 0.8));
+
+    if full {
+        for i in 0..3 {
+            let angle: f32 = world.time * 6.0 + TAU * i as f32 / 3.0;
+            canvas.square(player.pos + from_angle(angle) * 36.0, 2.0 * PIXEL, color);
+        }
+    }
+}
+
+/// Draws the flash of a shot just fired.
+fn draw_muzzle(world: &World, canvas: &mut Canvas, art: &Art) {
+    let player: &Player = &world.player;
+    let stats: WeaponStats = player.weapon().stats();
+    let cooldown: f32 = stats.cooldown / world.loadout.fire_rate_multiplier();
+    if player.shoot_cooldown < cooldown - FLASH_TIME || world.player_dead() {
+        return;
+    }
+
+    let color: Color = opaque(player.weapon().color());
+    let muzzle: Vec2 = world.muzzle();
+    let dir: Vec2 = from_angle(player.facing);
+    let side: Vec2 = Vec2::new(-dir.y, dir.x);
+    canvas.image(&art.glow, muzzle, 0.5, color);
+    canvas.line(muzzle - side * 12.0, muzzle + side * 12.0, PIXEL, color);
+    canvas.line(muzzle, muzzle + dir * 21.0, 2.0 * PIXEL, color);
+}
+
+fn heading(bullet: &Bullet) -> f32 {
+    bullet.vel.y.atan2(bullet.vel.x)
+}
+
+fn is_missile(bullet: &Bullet) -> bool {
+    bullet.friendly && bullet.weapon == WeaponType::Missiles
+}
+
+/// Draws the light a bullet gives off, which for most is all there is to it.
+fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
+    let color: Color = opaque(bullet.color());
+    let speed: f32 = bullet.vel.length();
+    let dir: Vec2 = bullet.vel.normalise();
+    let pulse: f32 = (time * 14.0 + bullet.pos.x * 0.05).sin();
+
+    if !bullet.friendly {
+        if speed > TRACER_SPEED {
+            canvas.bolt(bullet.pos, dir, 66.0, 2.0 * PIXEL, color);
+        } else {
+            draw_orb(canvas, art, bullet.pos, 0.9 + 0.15 * pulse, color);
+        }
+        return;
+    }
+
+    match bullet.weapon {
+        _ if bullet.well => {
+            canvas.image(&art.glow, bullet.pos, 2.0, color.with_alpha(0.3));
+            canvas.image(art.portal(time * 2.0), bullet.pos, 1.0, color);
+        }
+        WeaponType::Flare if bullet.charged => draw_fireball(canvas, art, bullet, time),
+        WeaponType::Flare => {
+            let spent: f32 = 1.0 - bullet.life / bullet.max_life;
+            canvas.image(
+                art.fire(spent, bullet.chills),
+                bullet.pos,
+                bullet.size / 18.0 * (1.0 + 0.1 * pulse),
+                Color::WHITE,
+            );
+        }
+        WeaponType::Missiles => {
+            let flame: f32 = 15.0 + 6.0 * pulse;
+            let nozzle: Vec2 = bullet.pos - dir * 15.0;
+            canvas.bolt(nozzle - dir * flame, -dir, flame, 2.0 * PIXEL, Color::rgb(1.0, 0.4, 0.08));
+            canvas.image(&art.glow, nozzle, 0.4, color.with_alpha(0.5));
+        }
+        WeaponType::Railgun => {
+            let length: f32 = if bullet.charged { 210.0 } else { 105.0 };
+            let thickness: f32 = if bullet.charged { bullet.size } else { 3.0 * PIXEL };
+            canvas.bolt(bullet.pos, dir, length, thickness, color);
+            canvas.image(&art.glow, bullet.pos, 0.2 + thickness / 60.0, color.with_alpha(0.4));
+        }
+        _ if bullet.charged => draw_comet(canvas, art, bullet, time),
+        WeaponType::Plasma => {
+            canvas.image(&art.glow, bullet.pos, 0.6, color.with_alpha(0.4));
+            draw_orb(canvas, art, bullet.pos, 1.1 + 0.15 * pulse, color);
+            for i in 0..2 {
+                let spot: Vec2 = from_angle(time * 14.0 + PI * i as f32) * 15.0;
+                canvas.square(bullet.pos + spot, PIXEL, Color::WHITE);
+            }
+        }
+        WeaponType::Scatter if bullet.size > SLUG_SIZE => {
+            canvas.image(&art.glow, bullet.pos, 0.6, color.with_alpha(0.4));
+            canvas.image(art.slug(heading(bullet)), bullet.pos, 1.0, Color::WHITE);
+            canvas.line(bullet.pos, bullet.pos - dir * 54.0, 2.0 * PIXEL, color.with_alpha(0.5));
+        }
+        WeaponType::Pulse if bullet.size >= TWIN_SIZE => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x) * 7.5;
+            canvas.bolt(bullet.pos + side, dir, 42.0, 2.0 * PIXEL, color);
+            canvas.bolt(bullet.pos - side, dir, 42.0, 2.0 * PIXEL, color);
+        }
+        _ => canvas.bolt(bullet.pos, dir, 27.0, 2.0 * PIXEL, color),
+    }
+}
+
+/// Draws a ball of energy.
+fn draw_orb(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color) {
+    canvas.image(&art.orb, pos, scale, color);
+    canvas.image(&art.orb, pos, scale * 0.5, Color::rgba(1.0, 1.0, 1.0, 0.9));
+}
+
+/// Draws the pulse laser's charged shot: a spearhead of energy pushing shockwaves
+/// ahead of it, with two strands twisting around its wake.
+fn draw_comet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
+    const STRANDS: usize = 14;
+
+    let size: f32 = bullet.size;
+    let color: Color = opaque(bullet.color());
+    let dir: Vec2 = bullet.vel.normalise();
+    let side: Vec2 = Vec2::new(-dir.y, dir.x);
+    let tip: Vec2 = bullet.pos + dir * (size * 0.5);
+
+    canvas.image(&art.glow, bullet.pos, size / 38.0, color.with_alpha(0.3));
+    for i in 0..STRANDS {
+        let spent: f32 = i as f32 / STRANDS as f32;
+        let twist: f32 = (time * 26.0 - i as f32 * 0.8).sin() * size * (0.25 + 0.45 * spent);
+        let along: Vec2 = bullet.pos - dir * (spent * size * 3.4);
+        let dot: f32 = size * 0.3 * (1.0 - spent);
+        canvas.square(along + side * twist, dot, Color::WHITE.with_alpha(1.0 - spent));
+        canvas.square(along - side * twist, dot, color.with_alpha(1.0 - spent));
+    }
+
+    canvas.bolt(tip, dir, size * 2.4, size * 0.6, color.with_alpha(0.8));
+    for wave in 0..3 {
+        let drift: f32 = (time * 5.0 + wave as f32 / 3.0).fract();
+        let apex: Vec2 = tip + dir * (size * (0.7 - drift * 1.6));
+        let reach: f32 = size * (0.4 + drift * 0.6);
+        let fading: Color = color.with_alpha(1.0 - drift);
+        canvas.line(apex, apex - dir * reach + side * reach, 2.0 * PIXEL, fading);
+        canvas.line(apex, apex - dir * reach - side * reach, 2.0 * PIXEL, fading);
+    }
+}
+
+/// Draws the solar flare's charged shot: a head of white fire dragging the
+/// rest of its flames behind.
+fn draw_fireball(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
+    const FLAMES: usize = 9;
+
+    let dir: Vec2 = bullet.vel.normalise();
+    let side: Vec2 = Vec2::new(-dir.y, dir.x);
+    let scale: f32 = bullet.size / 18.0;
+    canvas.image(&art.glow, bullet.pos, scale * 0.8, opaque(bullet.color()).with_alpha(0.3));
+
+    for i in (0..FLAMES).rev() {
+        let spent: f32 = i as f32 / FLAMES as f32;
+        let sway: f32 = (time * 20.0 - i as f32 * 1.2).sin() * 9.0 * spent;
+        let pos: Vec2 = bullet.pos - dir * (spent * bullet.size * 3.0) + side * sway;
+        canvas.image(
+            art.fire(spent, bullet.chills),
+            pos,
+            scale * (1.0 - spent * 0.55),
+            Color::WHITE.with_alpha(0.75),
+        );
+    }
+
+    for i in 0..4 {
+        let angle: f32 = time * 11.0 + PI / 2.0 * i as f32;
+        let ember: Vec2 = from_angle(angle) * (bullet.size * 0.8);
+        canvas.square(bullet.pos + ember, 2.0 * PIXEL, Color::rgb(1.0, 0.7, 0.2));
+    }
+}

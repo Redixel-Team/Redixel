@@ -1,0 +1,643 @@
+use redixel::prelude::{AudioChannel, Bloom, Camera2d, Color, Game, GameContext, KeyCode, Layer, MouseButton, Vec2};
+
+use crate::{
+    art::Art,
+    audio::{Audio, Sfx, Track},
+    common::BOSS_EVERY,
+    enemy::WaveEvent,
+    hud::{self, Crosshair},
+    menu::{self, Menu, OptionsView, Pick, ui_cursor},
+    render,
+    ship::Ship,
+    tree::{self, TreeSpot},
+    view::{Bounds, Canvas, FollowCamera, resolution_for, surface_size, ui_camera, visible_size},
+    weapon::WeaponType,
+    world::{Cue, Player, PlayerInput, World},
+};
+
+/// The wave fought behind the title screen, late enough for a varied crowd.
+const DEMO_WAVE: u32 = 9;
+
+/// The longest step the simulation takes, so a stall cannot turn into a leap.
+const MAX_STEP: f32 = 1.0 / 30.0;
+
+/// How long menus ignore input, so that a click meant as a shot does nothing.
+const MENU_LOCK: f32 = 0.25;
+const TREE_LOCK: f32 = 0.4;
+const END_LOCK: f32 = 0.8;
+
+/// The glow of the whole map. The interface stays crisp.
+const BLOOM: Bloom = Bloom {
+    threshold: 0.5,
+    intensity: 1.0,
+    below:     Layer::UI,
+};
+
+/// How dark every other row of pixels gets, as on an old monitor.
+const SCANLINES: f32 = 0.18;
+
+/// How long the wheel has to rest before it swaps weapons again, in seconds.
+const WHEEL_REST: f32 = 0.15;
+
+/// How long the crosshair shows that something was hit, or destroyed, in seconds.
+const HIT_MARK: f32 = 0.12;
+const KILL_MARK: f32 = 0.3;
+
+/// How much a volume changes at a time.
+const VOLUME_STEP: f32 = 0.1;
+
+/// The player's input action set, bound to keyboard and mouse in `on_start`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Action {
+    Up,
+    Down,
+    Left,
+    Right,
+    Shoot,
+    Charge,
+    Ability,
+    Swap,
+    Confirm,
+    Upgrades,
+    Pause,
+    Back,
+}
+
+/// The screen being shown. Those that open over another keep it to go back to.
+///
+/// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
+///   leaving it starts the next wave.
+/// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
+enum Phase {
+    Title(Menu),
+    Hangar(Menu),
+    Playing,
+    Upgrades {
+        age:           f32,
+        between_waves: bool,
+    },
+    Paused {
+        menu:   Menu,
+        resume: Box<Phase>,
+    },
+    Options {
+        menu: Menu,
+        back: Box<Phase>,
+    },
+    Ended {
+        menu:   Menu,
+        won:    bool,
+        record: bool,
+        age:    f32,
+    },
+}
+
+impl Phase {
+    fn title() -> Self {
+        Phase::Title(Menu::new(MENU_LOCK))
+    }
+
+    fn paused(resume: Phase) -> Self {
+        Phase::Paused {
+            menu:   Menu::new(0.0),
+            resume: Box::new(resume),
+        }
+    }
+
+    fn options(back: Phase) -> Self {
+        Phase::Options {
+            menu: Menu::new(0.0),
+            back: Box::new(back),
+        }
+    }
+
+    /// The screen at the bottom of it all.
+    fn root(&self) -> &Phase {
+        match self {
+            Phase::Paused { resume: under, .. } | Phase::Options { back: under, .. } => under.root(),
+            phase => phase,
+        }
+    }
+}
+
+/// The game around a [`World`]: screens, input, and sound.
+pub struct Voidstrike {
+    world:      World,
+    phase:      Phase,
+    camera:     FollowCamera,
+    best:       u32,
+    shake:      bool,
+    scanlines:  bool,
+    art:        Option<Art>,
+    audio:      Option<Audio>,
+    wheel_rest: f32,
+    hit_mark:   f32,
+    kill_mark:  f32,
+}
+
+impl Voidstrike {
+    /// Opens on the title screen, with a demo battle behind it.
+    pub fn new() -> Self {
+        Self {
+            world:      Self::demo(),
+            phase:      Phase::title(),
+            camera:     FollowCamera::new(),
+            best:       0,
+            shake:      true,
+            scanlines:  true,
+            art:        None,
+            audio:      None,
+            wheel_rest: 0.0,
+            hit_mark:   0.0,
+            kill_mark:  0.0,
+        }
+    }
+
+    fn demo() -> World {
+        let mut world: World = World::new(0, Ship::Vanguard, DEMO_WAVE);
+        world.demo = true;
+        world
+    }
+
+    /// Draws in whole pixels, whatever size the window is by now.
+    fn fit_window(ctx: &mut dyn GameContext<Action>) {
+        ctx.set_internal_resolution(None);
+        let window: Vec2 = surface_size(ctx);
+        ctx.set_internal_resolution(Some(resolution_for(window)));
+    }
+
+    fn read_input(&self, ctx: &dyn GameContext<Action>) -> PlayerInput {
+        let axis = |negative: Action, positive: Action| -> f32 {
+            f32::from(ctx.input().held(positive)) - f32::from(ctx.input().held(negative))
+        };
+        let surface: Vec2 = surface_size(ctx);
+        let view: Camera2d = self.camera.view(surface);
+
+        PlayerInput {
+            direction: Vec2::new(axis(Action::Left, Action::Right), axis(Action::Up, Action::Down)),
+            aim:       ctx
+                .input()
+                .mouse_position()
+                .map(|pos: Vec2| view.screen_to_world(pos, surface)),
+            shoot:     ctx.input().held(Action::Shoot),
+            charge:    ctx.input().held(Action::Charge),
+            ability:   ctx.input().held(Action::Ability),
+            swap:      ctx.input().just_pressed(Action::Swap) || self.wheel_turned(ctx),
+        }
+    }
+
+    /// Whether the wheel just started turning. A single flick can go on for
+    /// several frames.
+    fn wheel_turned(&self, ctx: &dyn GameContext<Action>) -> bool {
+        ctx.input().scroll_delta().y != 0.0 && self.wheel_rest <= 0.0
+    }
+
+    fn sound(&self, ctx: &mut dyn GameContext<Action>, effect: Sfx, volume: f32) {
+        if let Some(audio) = &self.audio {
+            audio.play(ctx, effect, volume, 1.0);
+        }
+    }
+
+    fn play_cues(&mut self, ctx: &mut dyn GameContext<Action>) {
+        let cues: Vec<Cue> = std::mem::take(&mut self.world.cues);
+        let variety: f32 = (self.world.time * 17.0).fract();
+        if cues.contains(&Cue::Hit) {
+            self.hit_mark = HIT_MARK;
+        }
+        if cues.contains(&Cue::Kill) || cues.contains(&Cue::BossDeath) {
+            self.kill_mark = KILL_MARK;
+        }
+        if let Some(audio) = &self.audio {
+            for cue in cues {
+                audio.play_cue(ctx, cue, variety);
+            }
+        }
+    }
+
+    /// The music that goes with the current screen.
+    fn track(&self) -> Option<Track> {
+        match self.phase.root() {
+            Phase::Title(_) | Phase::Hangar(_) => Some(Track::Title),
+            Phase::Ended { .. } => None,
+            _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
+            _ if (self.world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2) => Some(Track::BattleA),
+            _ => Some(Track::BattleB),
+        }
+    }
+
+    /// Runs the current screen for one frame and returns the one to show next.
+    fn advance(&mut self, phase: Phase, ctx: &mut dyn GameContext<Action>, dt: f32) -> Phase {
+        let back: bool = ctx.input().just_pressed(Action::Back);
+
+        match phase {
+            Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
+            Phase::Hangar(menu) => self.run_hangar(menu, ctx, dt, back),
+            Phase::Playing => self.run_battle(ctx, dt, back),
+            Phase::Upgrades { age, between_waves } => self.run_upgrades(age, between_waves, ctx, dt, back),
+            Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
+            Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
+            Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
+        }
+    }
+
+    /// Runs a list of items, with the sounds of moving around and picking.
+    fn run_list(
+        &self,
+        menu: &mut Menu,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        count: usize,
+        top: f32,
+    ) -> Option<Pick> {
+        let before: usize = menu.selected;
+        let pick: Option<Pick> = menu.list(ctx, dt, count, top);
+        if pick.is_some() {
+            self.sound(ctx, Sfx::Select, 0.5);
+        } else if menu.selected != before {
+            self.sound(ctx, Sfx::Move, 0.4);
+        }
+        pick
+    }
+
+    fn run_demo(&mut self, dt: f32) {
+        let autopilot: PlayerInput = self.world.autopilot();
+        self.world.step(dt, &autopilot);
+        self.world.cues.clear();
+        if self.world.wave_cleared() {
+            self.world.start_wave(DEMO_WAVE);
+        }
+    }
+
+    fn run_title(&mut self, mut menu: Menu, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+        self.run_demo(dt);
+        let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::TITLE_ITEMS.len(), menu::TITLE_TOP);
+
+        match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
+            Some(0) => Phase::Hangar(Menu::new(MENU_LOCK)),
+            Some(1) => Phase::options(Phase::Title(menu)),
+            picked => {
+                if back || picked.is_some() {
+                    ctx.exit();
+                }
+                Phase::Title(menu)
+            }
+        }
+    }
+
+    fn run_hangar(&mut self, mut menu: Menu, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+        self.run_demo(dt);
+        let before: usize = menu.selected;
+        let pick: Option<Pick> = menu.ships(ctx, dt);
+        if menu.selected != before {
+            self.sound(ctx, Sfx::Move, 0.4);
+        }
+
+        if let Some(pick) = pick {
+            self.sound(ctx, Sfx::Ready, 0.6);
+            return self.start_run(ctx, Ship::ALL[pick.item]);
+        }
+        if back { Phase::title() } else { Phase::Hangar(menu) }
+    }
+
+    fn run_battle(&mut self, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+        let input: PlayerInput = self.read_input(ctx);
+        let clearing: bool = self.world.clear_time() > 0.0;
+        self.world.step(dt, &input);
+        self.play_cues(ctx);
+        if self.world.clear_time() > 0.0 && !clearing {
+            self.sound(ctx, Sfx::Clear, 0.7);
+        }
+
+        if self.world.player_dead() {
+            self.sound(ctx, Sfx::GameOver, 0.8);
+            return self.end_run(false);
+        }
+        if self.world.victorious() {
+            self.sound(ctx, Sfx::Victory, 0.9);
+            return self.end_run(true);
+        }
+
+        let between_waves: bool = self.world.wave_cleared();
+        if between_waves {
+            self.world.finish_wave();
+        }
+        if between_waves || ctx.input().just_pressed(Action::Upgrades) {
+            return Phase::Upgrades {
+                age: 0.0,
+                between_waves,
+            };
+        }
+
+        if back || ctx.input().just_pressed(Action::Pause) {
+            Phase::paused(Phase::Playing)
+        } else {
+            Phase::Playing
+        }
+    }
+
+    fn run_upgrades(
+        &mut self,
+        age: f32,
+        between_waves: bool,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let age: f32 = age + dt;
+        let stay: Phase = Phase::Upgrades { age, between_waves };
+        if age < TREE_LOCK {
+            return stay;
+        }
+        if back && between_waves {
+            return Phase::paused(stay);
+        }
+
+        let click: bool = ctx.input().just_pressed(Action::Shoot);
+        let spot: Option<TreeSpot> = ui_cursor(ctx)
+            .filter(|_: &Vec2| click)
+            .and_then(|pos: Vec2| tree::tree_spot(self.world.loadout.ship, pos));
+        if let Some(TreeSpot::Upgrade(upgrade)) = spot {
+            let taken: bool = self.world.take_upgrade(upgrade);
+            self.sound(ctx, if taken { Sfx::Upgrade } else { Sfx::Move }, 0.6);
+            return stay;
+        }
+
+        let keys: bool = ctx.input().just_pressed(Action::Confirm) || ctx.input().just_pressed(Action::Upgrades);
+        if !keys && !back && spot != Some(TreeSpot::Button) {
+            return stay;
+        }
+        if between_waves {
+            self.next_wave(ctx);
+        }
+        Phase::Playing
+    }
+
+    fn run_pause(
+        &mut self,
+        mut menu: Menu,
+        resume: Box<Phase>,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::PAUSE_ITEMS.len(), menu::PAUSE_TOP);
+        if back || ctx.input().just_pressed(Action::Pause) {
+            return *resume;
+        }
+
+        match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
+            Some(0) => *resume,
+            Some(1) => Phase::options(Phase::Paused { menu, resume }),
+            Some(_) => self.leave_run(),
+            None => Phase::Paused { menu, resume },
+        }
+    }
+
+    fn run_options(
+        &mut self,
+        mut menu: Menu,
+        under: Box<Phase>,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        if matches!(under.root(), Phase::Title(_)) {
+            self.run_demo(dt);
+        }
+        let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::OPTIONS_COUNT, menu::OPTIONS_TOP);
+        if back {
+            return *under;
+        }
+
+        if let Some(pick) = pick {
+            match pick.item {
+                0 => Self::turn_volume(ctx, AudioChannel::Music, pick.step),
+                1 => Self::turn_volume(ctx, AudioChannel::Sfx, pick.step),
+                2 => self.shake = !self.shake,
+                3 => self.scanlines = !self.scanlines,
+                _ if pick.pressed => return *under,
+                _ => {}
+            }
+        }
+        Phase::Options { menu, back: under }
+    }
+
+    fn turn_volume(ctx: &mut dyn GameContext<Action>, channel: AudioChannel, step: i32) {
+        let volume: f32 = ctx.channel_volume(channel) + step as f32 * VOLUME_STEP;
+        ctx.set_channel_volume(channel, (volume / VOLUME_STEP).round() * VOLUME_STEP);
+    }
+
+    fn run_end(
+        &mut self,
+        mut menu: Menu,
+        (won, record, age): (bool, bool, f32),
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::END_ITEMS.len(), menu::END_TOP);
+
+        match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
+            Some(0) if won => {
+                self.world.finish_wave();
+                Phase::Upgrades {
+                    age:           0.0,
+                    between_waves: true,
+                }
+            }
+            Some(0) => Phase::Hangar(Menu::new(MENU_LOCK)),
+            Some(_) => self.leave_run(),
+            None if back => self.leave_run(),
+            None => Phase::Ended {
+                menu,
+                won,
+                record,
+                age: age + dt,
+            },
+        }
+    }
+
+    fn leave_run(&mut self) -> Phase {
+        self.world = Self::demo();
+        Phase::title()
+    }
+
+    fn end_run(&mut self, won: bool) -> Phase {
+        let record: bool = self.world.score > self.best;
+        self.best = self.best.max(self.world.score);
+        Phase::Ended {
+            menu: Menu::new(END_LOCK),
+            won,
+            record,
+            age: 0.0,
+        }
+    }
+
+    /// Replaces the world with a fresh run, seeded by when the player started it.
+    fn start_run(&mut self, ctx: &dyn GameContext<Action>, ship: Ship) -> Phase {
+        self.world = World::new(ctx.elapsed_time().to_bits(), ship, 1);
+        Phase::Playing
+    }
+
+    fn next_wave(&mut self, ctx: &mut dyn GameContext<Action>) {
+        self.world.start_wave(self.world.wave + 1);
+        if self.world.event == WaveEvent::Boss {
+            self.sound(ctx, Sfx::Warning, 0.4);
+        }
+    }
+
+    fn draw_phase(&self, phase: &Phase, canvas: &mut Canvas, art: &Art, frame: &Frame) {
+        let (world, bounds, time): (&World, Bounds, f32) = (&self.world, frame.bounds, frame.time);
+
+        match phase {
+            Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, time),
+            Phase::Hangar(menu) => menu::draw_hangar(canvas, art, bounds, menu, time),
+            Phase::Playing => {
+                hud::draw_jump(canvas, world);
+                hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
+                hud::draw_hud(canvas, art, world, bounds);
+            }
+            Phase::Upgrades { age, .. } => {
+                tree::draw_tree(canvas, art, bounds, &world.loadout, frame.cursor, (*age, time));
+            }
+            Phase::Paused { menu, resume } => {
+                if matches!(**resume, Phase::Playing) {
+                    self.draw_phase(resume, canvas, art, frame);
+                }
+                menu::draw_paused(canvas, bounds, menu, time);
+            }
+            Phase::Options { menu, .. } => menu::draw_options(canvas, bounds, menu, &frame.options, time),
+            Phase::Ended { menu, won, record, age } => {
+                let result: menu::Result = menu::Result {
+                    won:    *won,
+                    best:   self.best,
+                    record: *record,
+                    age:    *age,
+                };
+                menu::draw_end(canvas, bounds, menu, world, &result, time);
+            }
+        }
+    }
+}
+
+/// What drawing a screen takes besides the screen itself.
+struct Frame {
+    surface: Vec2,
+    bounds:  Bounds,
+    cursor:  Option<Vec2>,
+    time:    f32,
+    options: OptionsView,
+}
+
+impl Default for Voidstrike {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Game for Voidstrike {
+    type Action = Action;
+
+    fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        for (action, key) in [
+            (Action::Up, KeyCode::KeyW),
+            (Action::Up, KeyCode::ArrowUp),
+            (Action::Down, KeyCode::KeyS),
+            (Action::Down, KeyCode::ArrowDown),
+            (Action::Left, KeyCode::KeyA),
+            (Action::Left, KeyCode::ArrowLeft),
+            (Action::Right, KeyCode::KeyD),
+            (Action::Right, KeyCode::ArrowRight),
+            (Action::Ability, KeyCode::Space),
+            (Action::Swap, KeyCode::KeyQ),
+            (Action::Confirm, KeyCode::Enter),
+            (Action::Upgrades, KeyCode::Tab),
+            (Action::Pause, KeyCode::KeyP),
+            (Action::Back, KeyCode::Escape),
+        ] {
+            ctx.input_mut().bind(action, key.into());
+        }
+        ctx.input_mut().bind(Action::Shoot, MouseButton::Left.into());
+        ctx.input_mut().bind(Action::Charge, MouseButton::Right.into());
+
+        self.art = Some(Art::load(ctx));
+        self.audio = Some(Audio::load(ctx));
+        Self::fit_window(ctx);
+        ctx.set_bloom(Some(BLOOM));
+    }
+
+    fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        Self::fit_window(ctx);
+
+        let dt: f32 = (ctx.delta_time() as f32).min(MAX_STEP);
+        let scrolling: bool = ctx.input().scroll_delta().y != 0.0;
+        let phase: Phase = std::mem::replace(&mut self.phase, Phase::Playing);
+        self.hit_mark = (self.hit_mark - dt).max(0.0);
+        self.kill_mark = (self.kill_mark - dt).max(0.0);
+        self.phase = self.advance(phase, ctx, dt);
+        self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
+
+        let track: Option<Track> = self.track();
+        if let Some(audio) = &mut self.audio {
+            audio.play_track(ctx, track);
+        }
+
+        let cursor: Option<Vec2> = ctx.input().mouse_position();
+        self.camera.follow(dt, self.world.player.pos, cursor, surface_size(ctx));
+    }
+
+    fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        let Some(art) = &self.art else { return };
+
+        let world: &World = &self.world;
+        let surface: Vec2 = surface_size(ctx);
+        let time: f32 = ctx.elapsed_time() as f32;
+        let frame: Frame = Frame {
+            surface,
+            bounds: Bounds::new(surface),
+            cursor: ui_cursor(ctx),
+            time,
+            options: OptionsView {
+                music:     ctx.channel_volume(AudioChannel::Music),
+                effects:   ctx.channel_volume(AudioChannel::Sfx),
+                shake:     self.shake,
+                scanlines: self.scanlines,
+            },
+        };
+        let shake: Vec2 = if self.shake {
+            world.fx.shake_offset(time)
+        } else {
+            Vec2::ZERO
+        };
+        let view: Camera2d = self.camera.shaken_view(surface, shake);
+
+        ctx.clear_color(Color::BLACK);
+        let aim: Option<Vec2> = self.read_input(ctx).aim;
+        let on_target: bool = aim.is_some_and(|pos: Vec2| world.enemy_at(pos));
+        let mut canvas: Canvas = Canvas::new(ctx);
+        render::draw_world(world, &mut canvas, art, view, visible_size(surface));
+
+        hud::set_up_layers(&mut canvas, ui_camera(surface));
+        hud::draw_hurt(&mut canvas, world, frame.bounds);
+        self.draw_phase(&self.phase, &mut canvas, art, &frame);
+
+        if let Some(cursor) = frame.cursor.filter(|_: &Vec2| matches!(self.phase, Phase::Playing)) {
+            let player: &Player = &world.player;
+            let weapon: WeaponType = player.weapon();
+            hud::draw_lock(&mut canvas, cursor, player.charge, weapon.color(), time);
+            Crosshair {
+                weapon,
+                kick: (player.shoot_cooldown / weapon.stats().cooldown).clamp(0.0, 1.0),
+                on_target,
+                hit: self.hit_mark / HIT_MARK,
+                kill: self.kill_mark / KILL_MARK,
+            }
+            .draw(&mut canvas, cursor);
+        }
+        if self.scanlines {
+            hud::draw_scanlines(&mut canvas, frame.bounds, SCANLINES);
+        }
+    }
+}

@@ -564,11 +564,7 @@ impl<G: Game> Runtime<G> {
             }
 
             ref e => {
-                if state.sim.context.process_input_event(e) {
-                    return;
-                }
-
-                state.window.process_window_event(e);
+                state.sim.context.process_input_event(e);
             }
         }
     }

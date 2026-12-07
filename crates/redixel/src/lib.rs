@@ -2,7 +2,7 @@
 
 use std::{sync::RwLockReadGuard, time::Duration};
 
-use redixel_core::{AudioConfig, Game, RedixelError};
+use redixel_core::{AudioConfig, Game, InternalResolution, RedixelError, ScaleFilter, ScaleMode};
 use redixel_platform::window::WindowConfig;
 use redixel_renderer::{DEFAULT_PRESENT_SPIN, RendererConfig};
 use redixel_runtime::{
@@ -20,9 +20,10 @@ pub use entry_point::__private;
 
 pub mod prelude {
     pub use redixel_core::{
-        AudioChannel, Camera2d, Camera3d, ClientId, FontId, Game, GameContext, InputAction, InputSource, KeyCode,
-        KeyState, Layer, MouseButton, MusicOptions, NetworkChannel, NetworkEvent, NetworkManager, Projection, Ray,
-        RedixelError, SERVER_ID, SequenceBuffer, SoundId, TextureId,
+        AudioChannel, Camera2d, Camera3d, ClientId, FontId, Game, GameContext, InputAction, InputSource,
+        InternalResolution, KeyCode, KeyState, Layer, MouseButton, MusicOptions, NetworkChannel, NetworkEvent,
+        NetworkManager, Projection, Ray, RedixelError, SERVER_ID, ScaleFilter, ScaleMode, SequenceBuffer, SoundId,
+        TextureId,
     };
     pub use redixel_math::{Color, Mat4, Vec2, Vec3};
     #[cfg(feature = "net")]
@@ -47,9 +48,10 @@ pub fn build_config() -> RuntimeConfig {
             title:      settings.get_path("app.name", String::from("Redixel")),
         },
         RendererConfig {
-            backends:     settings.get_path("renderer.backend", RawBackend(0)).into(),
-            present_mode: settings.get_path("renderer.present_mode", RawPresentMode(0)).into(),
-            present_spin: settings.get_path("renderer.present_spin", DEFAULT_PRESENT_SPIN),
+            backends:            settings.get_path("renderer.backend", RawBackend(0)).into(),
+            present_mode:        settings.get_path("renderer.present_mode", RawPresentMode(0)).into(),
+            present_spin:        settings.get_path("renderer.present_spin", DEFAULT_PRESENT_SPIN),
+            internal_resolution: internal_resolution(&settings),
         },
         settings.get_path("window.target_fps", 60.0),
         settings.get_path("engine.tickrate", DEFAULT_TICKRATE),
@@ -63,6 +65,32 @@ pub fn build_config() -> RuntimeConfig {
         settings.get_path("window.event_pump_interval_us", DEFAULT_EVENT_PUMP_INTERVAL.as_micros() as u64),
     ))
     .with_gpu_irq_avoidance(settings.get_path("renderer.avoid_gpu_irq_cpus", DEFAULT_AVOID_GPU_IRQ_CPUS))
+}
+
+/// The resolution `renderer.internal_width` and `internal_height` ask for, or
+/// `None` when either is missing or zero.
+fn internal_resolution(settings: &EngineSettings) -> Option<InternalResolution> {
+    let (width, height): (u32, u32) = (
+        settings.get_path("renderer.internal_width", 0),
+        settings.get_path("renderer.internal_height", 0),
+    );
+    let mode: String = settings.get_path("renderer.internal_scaling", String::new());
+    let filter: String = settings.get_path("renderer.internal_filter", String::new());
+
+    (width > 0 && height > 0).then(|| InternalResolution {
+        width,
+        height,
+        mode: if mode == "integer" {
+            ScaleMode::Integer
+        } else {
+            ScaleMode::Fit
+        },
+        filter: if filter == "linear" {
+            ScaleFilter::Linear
+        } else {
+            ScaleFilter::Nearest
+        },
+    })
 }
 
 /// Runs `game` as a single-player desktop app, loading [`RuntimeConfig`] from

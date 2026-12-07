@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use redixel_core::{Camera3d, Layer, RedixelError, TextureId};
+use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{
@@ -18,6 +18,7 @@ use super::{
     batch::{Batch2dBuffers, MeshBatch},
     device::GpuDevice,
     pipeline::{ShapePipeline, UniformBlock},
+    post::{PostPipelines, Target, begin_post_pass},
     texture::TextureRegistry,
 };
 use crate::{
@@ -45,12 +46,15 @@ struct LayerSlot {
 /// 1. The `draw_*` methods (or `draw_queue_mut()`) fill `layers` and `batch_3d`
 /// 2. `render()` flushes the depth-tested 3D batch between the 2D layers below and above it, and presents
 pub struct Renderer {
-    device:    GpuDevice,
-    pipeline:  ShapePipeline,
-    textures:  TextureRegistry,
-    queue:     DrawQueue,
-    layers:    Vec<LayerSlot>,
-    camera_3d: Camera3d,
+    device:     GpuDevice,
+    pipeline:   ShapePipeline,
+    textures:   TextureRegistry,
+    queue:      DrawQueue,
+    post:       PostPipelines,
+    resolution: Option<InternalResolution>,
+    scene:      Option<Target>,
+    layers:     Vec<LayerSlot>,
+    camera_3d:  Camera3d,
 }
 
 impl Renderer {
@@ -61,10 +65,14 @@ impl Renderer {
 
         let textures: TextureRegistry = TextureRegistry::new(&device.device, &device.queue);
         let pipeline: ShapePipeline = ShapePipeline::new(&device.device, device.config.format, textures.layout());
+        let post: PostPipelines = PostPipelines::new(&device.device, device.config.format, textures.layout());
 
         Ok(Self {
             device,
             pipeline,
+            post,
+            resolution: None,
+            scene: None,
             textures,
             queue: DrawQueue {
                 clear:    Color::rgb(0.1, 0.2, 0.3),
@@ -118,6 +126,52 @@ impl Renderer {
     /// Resizes the swap chain. Call whenever the window surface changes.
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
         self.device.resize(new_size);
+        self.resize_depth();
+    }
+
+    /// Renders at `resolution`, scaled to the window, until changed again, and
+    /// returns the one in effect: `None` if the device cannot hold it.
+    pub fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) -> Option<InternalResolution> {
+        if self.resolution != resolution {
+            self.resolution = resolution;
+            self.rebuild_scene();
+        }
+
+        resolution.filter(|_: &InternalResolution| self.scene.is_some())
+    }
+
+    /// Replaces the texture frames are drawn into after a change of resolution.
+    fn rebuild_scene(&mut self) {
+        let resolution: Option<InternalResolution> = self.resolution;
+        let max: u32 = self.device.device.limits().max_texture_dimension_2d;
+        let fits = |r: &InternalResolution| -> bool { r.width <= max && r.height <= max };
+        if resolution.is_some_and(|r: InternalResolution| !fits(&r)) {
+            log::error!("Cannot render at {resolution:?}: the GPU's limit is {max}");
+        }
+
+        self.scene = resolution.filter(fits).map(|r: InternalResolution| {
+            Target::new(
+                &self.device.device,
+                (r.width, r.height),
+                self.device.config.format,
+                self.textures.layout(),
+                self.post.sampler(r.filter),
+            )
+        });
+        self.resize_depth();
+    }
+
+    /// The size everything is drawn at: the scene's, when there is one.
+    fn render_size(&self) -> (u32, u32) {
+        match (&self.scene, self.resolution) {
+            (Some(_), Some(resolution)) => (resolution.width, resolution.height),
+            _ => self.surface_size(),
+        }
+    }
+
+    fn resize_depth(&mut self) {
+        let (width, height): (u32, u32) = self.render_size();
+        self.device.resize_depth(width, height);
     }
 
     /// Returns the current surface size in pixels.
@@ -194,7 +248,7 @@ impl Renderer {
     /// frame's time: an upload from anywhere else would be overwritten before
     /// it could reach a draw call.
     fn update_uniforms(&mut self, time: f32) {
-        let (w, h): (u32, u32) = self.surface_size();
+        let (w, h): (u32, u32) = self.render_size();
         let globals_3d: GlobalUniforms = uniforms_3d(w, h, time, self.camera_3d);
         self.pipeline.globals_3d.update(&self.device.queue, &globals_3d);
 
@@ -221,7 +275,8 @@ impl Renderer {
     /// 1. Uploads the frame's global uniforms
     /// 2. Begins the render pass (clear colour + depth)
     /// 3. Flushes the layers below zero, the 3D batch, then the other layers
-    /// 4. Submits commands and presents
+    /// 4. Scales the result to the window, when rendering at an internal resolution
+    /// 5. Submits commands and presents
     ///
     /// The uniform upload is driven from here rather than left to the caller so
     /// no frame can be presented against a stale surface size. The queues are
@@ -261,7 +316,7 @@ impl Renderer {
             let mut pass: RenderPass<'_> = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("REDIXEL_RENDER_PASS"),
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view:           &view,
+                    view:           self.scene.as_ref().map_or(&view, |scene: &Target| &scene.view),
                     depth_slice:    None,
                     resolve_target: None,
                     ops:            Operations {
@@ -315,6 +370,17 @@ impl Renderer {
                     );
                 }
             }
+        }
+
+        if let (Some(scene), Some(resolution)) = (&self.scene, self.resolution) {
+            let (width, height): (u32, u32) = self.surface_size();
+            let Viewport { position, size }: Viewport = resolution.viewport(Vec2::new(width as f32, height as f32));
+
+            let mut pass: RenderPass<'_> = begin_post_pass(&mut encoder, &view, LoadOp::Clear(wgpu::Color::BLACK));
+            pass.set_pipeline(&self.post.copy);
+            pass.set_viewport(position.x, position.y, size.x, size.y, 0.0, 1.0);
+            pass.set_bind_group(0, &scene.bind_group, &[]);
+            pass.draw(0..3, 0..1);
         }
 
         profile::phase("submit");

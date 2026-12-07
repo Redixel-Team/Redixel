@@ -82,7 +82,7 @@ Settings controlling the application window dimensions and behavior.
 
 Technical settings for the graphics backend.
 
-**Note:** The values in this section are **integer mappings** that correspond directly to the underlying graphics library's enums (e.g., `wgpu_types::Backends` and `wgpu_types::PresentMode`).
+**Note:** `backend` and `present_mode` are **integer mappings** that correspond directly to the underlying graphics library's enums (e.g., `wgpu_types::Backends` and `wgpu_types::PresentMode`).
 
 #### `avoid_gpu_irq_cpus`
 
@@ -102,6 +102,13 @@ Determines which Graphics API (driver) the engine uses to render. Natively the e
 | **5** | **WebGPU**     | Forces the WebGPU backend (Browser/Wasm).                                  |
 | **6** | **Primary**    | Selects the primary backend for the platform.                              |
 | **7** | **Secondary**  | Selects the secondary/fallback backend.                                    |
+
+#### `internal_width`, `internal_height`
+
+Integers, `0` by default. When both are set, the game renders at this resolution and the result is scaled to the window without distortion, with black bars where the proportions differ. A game that calls `GameContext::set_internal_resolution` overrides them, and does so on every platform.
+
+- `internal_scaling`: `"fit"` (default) for as large as fits, or `"integer"` for the largest whole multiple, which keeps pixel art even.
+- `internal_filter`: `"nearest"` (default) for hard-edged pixels, or `"linear"` for smooth ones.
 
 #### `present_mode`
 
@@ -127,7 +134,11 @@ Boolean, `true` by default on desktop and `false` on Android and iOS. Native ren
     "present_mode": 0,
     "backend": 0,
     "avoid_gpu_irq_cpus": true,
-    "present_spin": true
+    "present_spin": true,
+    "internal_width": 0,
+    "internal_height": 0,
+    "internal_scaling": "fit",
+    "internal_filter": "nearest"
 }
 ```
 

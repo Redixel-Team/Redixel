@@ -1,5 +1,5 @@
 use redixel_core::{
-    FontId, Layer, RedixelError, TextureId,
+    FontId, InternalResolution, Layer, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -90,6 +90,7 @@ pub struct Context<A: InputAction> {
     next_texture_id: u32,
     next_sound_id: u32,
     volumes: AudioConfig,
+    pub(crate) internal_resolution: Option<InternalResolution>,
     pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
@@ -123,6 +124,7 @@ impl<A: InputAction> Context<A> {
             next_texture_id: 0,
             next_sound_id: 0,
             volumes: AudioConfig::default(),
+            internal_resolution: None,
             camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
@@ -214,6 +216,13 @@ impl<A: InputAction> Context<A> {
     pub(crate) fn update_state(&mut self, width: u32, height: u32) {
         self.surface_width = width;
         self.surface_height = height;
+        self.update_mouse_units();
+    }
+
+    /// Keeps the mouse position in the same pixels the game draws in.
+    fn update_mouse_units(&mut self) {
+        let window: Vec2 = Vec2::new(self.surface_width as f32, self.surface_height as f32);
+        self.input.set_resolution(window, self.internal_resolution);
     }
 
     /// Advances input state machine. Called at the start of every frame,
@@ -312,12 +321,19 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.network.as_mut()
     }
 
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) {
+        self.internal_resolution = resolution.filter(|r: &InternalResolution| r.width > 0 && r.height > 0);
+        self.update_mouse_units();
+    }
+
     fn surface_width(&self) -> u32 {
-        self.surface_width
+        self.internal_resolution
+            .map_or(self.surface_width, |r: InternalResolution| r.width)
     }
 
     fn surface_height(&self) -> u32 {
-        self.surface_height
+        self.internal_resolution
+            .map_or(self.surface_height, |r: InternalResolution| r.height)
     }
 
     fn input(&self) -> &dyn InputQuery<A> {

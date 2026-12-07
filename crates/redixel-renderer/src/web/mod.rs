@@ -7,6 +7,7 @@
 mod batch;
 mod device;
 mod pipeline;
+mod post;
 mod renderer;
 mod texture;
 

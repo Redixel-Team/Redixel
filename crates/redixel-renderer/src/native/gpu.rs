@@ -5,8 +5,8 @@ use std::{borrow::Borrow, iter, mem::ManuallyDrop, num::NonZeroU64, sync::Arc, t
 
 use hal::{Adapter as _, CommandEncoder as _, Device as _, Instance as _, Queue as _, Surface as _};
 use raw_window_handle::HasDisplayHandle as _;
-use redixel_core::{Camera3d, Layer, RedixelError, TextureId};
-use redixel_math::Color;
+use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
+use redixel_math::{Color, Vec2};
 use redixel_profile as profile;
 use wgpu_hal as hal;
 use wgpu_types as wgt;
@@ -17,6 +17,7 @@ use super::{
     pipelines::Pipelines,
     present::{PresentJob, Presenter},
     stream::{Stream, StreamBuffer},
+    target::Target,
     textures::{GpuTexture, Textures, Upload},
 };
 use crate::{
@@ -252,6 +253,10 @@ pub(super) trait Backend: Send {
     fn suspend(&mut self);
     fn resume(&mut self, window: &Arc<dyn Window>) -> Result<(), RedixelError>;
     fn resize(&mut self, new_size: PhysicalSize<u32>);
+    /// Renders at `resolution` from here on, and returns the one in effect. One
+    /// the device cannot hold is refused, leaving the game rendering straight to
+    /// the window.
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) -> Option<InternalResolution>;
     fn surface_size(&self) -> (u32, u32);
     fn adapter_info(&self) -> &wgt::AdapterInfo;
     fn present_mode(&self) -> wgt::PresentMode;
@@ -274,6 +279,8 @@ pub(super) struct Gpu<A: ApiExt> {
     pipelines:      ManuallyDrop<Pipelines<A>>,
     depth:          ManuallyDrop<Depth<A>>,
     depth_fresh:    bool,
+    resolution:     Option<InternalResolution>,
+    scene:          Option<Target<A>>,
     fence:          ManuallyDrop<A::Fence>,
     last_submitted: hal::FenceValue,
     surface_config: hal::SurfaceConfiguration,
@@ -380,6 +387,8 @@ impl<A: ApiExt> Gpu<A> {
             pipelines: ManuallyDrop::new(pipelines),
             depth: ManuallyDrop::new(depth),
             depth_fresh: true,
+            resolution: None,
+            scene: None,
             fence: ManuallyDrop::new(fence),
             last_submitted,
             surface_config,
@@ -434,6 +443,71 @@ impl<A: ApiExt> Gpu<A> {
         }
     }
 
+    /// The size everything is drawn at: the scene's, when there is one.
+    fn render_extent(&self) -> wgt::Extent3d {
+        self.scene
+            .as_ref()
+            .map_or(self.surface_config.extent, |scene: &Target<A>| scene.extent)
+    }
+
+    /// Recreates the depth buffer at [`render_extent`](Self::render_extent).
+    ///
+    /// # Safety
+    ///
+    /// The queue is idle.
+    unsafe fn rebuild_depth(&mut self) {
+        match Depth::new(&self.device, self.render_extent()) {
+            Ok(depth) => {
+                unsafe { ManuallyDrop::take(&mut self.depth).destroy(&self.device) };
+                self.depth = ManuallyDrop::new(depth);
+                self.depth_fresh = true;
+            }
+            Err(e) => log::error!("Depth buffer recreation failed: {e}"),
+        }
+    }
+
+    /// Replaces the texture frames are drawn into after a change of resolution.
+    fn rebuild_scene(&mut self) {
+        let scene: Option<Target<A>> = self.resolution.and_then(|resolution: InternalResolution| {
+            self.create_scene(resolution)
+                .inspect_err(|e: &RedixelError| log::error!("Cannot render at {resolution:?}: {e}"))
+                .ok()
+        });
+
+        self.join_present();
+        // SAFETY: the queue is idle, so neither the old scene nor its depth
+        // buffer is in use.
+        unsafe {
+            let _ = self.queue.wait_for_idle();
+            if let Some(old) = std::mem::replace(&mut self.scene, scene) {
+                old.destroy(&self.device);
+            }
+            self.rebuild_depth();
+        }
+    }
+
+    /// Creates the texture a game at `resolution` draws into.
+    fn create_scene(&self, resolution: InternalResolution) -> Result<Target<A>, RedixelError> {
+        let InternalResolution {
+            width, height, filter, ..
+        }: InternalResolution = resolution;
+        if width > self.max_texture || height > self.max_texture {
+            return Err(gpu_err(format!("the GPU's limit is {}", self.max_texture)));
+        }
+
+        Target::new(
+            &self.device,
+            wgt::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            self.surface_config.format,
+            &self.pipelines.texture_layout,
+            self.pipelines.sampler(filter),
+        )
+    }
+
     /// # Safety
     ///
     /// The queue is idle, so no submission still renders into the views.
@@ -451,9 +525,12 @@ impl<A: ApiExt> Gpu<A> {
         geometry_3d: &Geometry,
         time: f32,
     ) -> Result<(), RedixelError> {
+        let extent: wgt::Extent3d = self.render_extent();
         let Self {
             frames,
             current,
+            resolution,
+            scene,
             textures,
             pipelines,
             depth,
@@ -487,7 +564,7 @@ impl<A: ApiExt> Gpu<A> {
             layers.finish();
             frame.reserve_layers(device, &pipelines.globals_layout, layers.drawn().count())?;
 
-            let (width, height): (u32, u32) = (surface_config.extent.width, surface_config.extent.height);
+            let (width, height): (u32, u32) = (extent.width, extent.height);
             let globals_3d: GlobalUniforms = uniforms_3d(width, height, time, camera_3d);
             write_mapped::<A>(device, &frame.globals_3d.buffer, bytemuck::bytes_of(&globals_3d))?;
             for (slot, queue) in frame.layers.iter().zip(layers.drawn()) {
@@ -579,36 +656,16 @@ impl<A: ApiExt> Gpu<A> {
                 *depth_fresh = false;
             }
 
-            frame
-                .encoder
-                .begin_render_pass(&hal::RenderPassDescriptor {
-                    label:                    Some("REDIXEL_PASS"),
-                    extent:                   surface_config.extent,
-                    sample_count:             1,
-                    color_attachments:        &[Some(hal::ColorAttachment {
-                        target:         hal::Attachment {
-                            view,
-                            usage: wgt::TextureUses::COLOR_TARGET,
-                        },
-                        depth_slice:    None,
-                        resolve_target: None,
-                        ops:            hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE,
-                        clear_value:    clear.into(),
-                    })],
-                    depth_stencil_attachment: Some(hal::DepthStencilAttachment {
-                        target:      hal::Attachment {
-                            view:  &depth.view,
-                            usage: wgt::TextureUses::DEPTH_STENCIL_WRITE,
-                        },
-                        depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE,
-                        stencil_ops: hal::AttachmentOps::LOAD | hal::AttachmentOps::STORE,
-                        clear_value: (1.0, 0),
-                    }),
-                    multiview_mask:           None,
-                    timestamp_writes:         None,
-                    occlusion_query_set:      None,
-                })
-                .map_err(gpu_err)?;
+            if let Some(scene) = scene {
+                scene.transition(&mut frame.encoder, wgt::TextureUses::COLOR_TARGET);
+            }
+            begin_pass::<A>(
+                &mut frame.encoder,
+                extent,
+                scene.as_ref().map_or(view, |scene: &Target<A>| &scene.view),
+                Some(clear),
+                Some(&depth.view),
+            )?;
 
             profile::phase("draw");
             for layer in frame.layers.iter().zip(layers.drawn()) {
@@ -631,6 +688,30 @@ impl<A: ApiExt> Gpu<A> {
             }
 
             frame.encoder.end_render_pass();
+
+            if let (Some(scene), Some(resolution)) = (scene, resolution) {
+                let window: Vec2 = Vec2::new(surface_config.extent.width as f32, surface_config.extent.height as f32);
+                let Viewport { position, size }: Viewport = resolution.viewport(window);
+
+                scene.transition(&mut frame.encoder, wgt::TextureUses::RESOURCE);
+                begin_pass::<A>(&mut frame.encoder, surface_config.extent, view, Some(Color::BLACK), None)?;
+                frame.encoder.set_render_pipeline(&pipelines.copy);
+                frame.encoder.set_viewport(
+                    &hal::Rect {
+                        x: position.x,
+                        y: position.y,
+                        w: size.x,
+                        h: size.y,
+                    },
+                    0.0..1.0,
+                );
+                frame
+                    .encoder
+                    .set_bind_group(&pipelines.post_layout, 0, &scene.group, &[]);
+                frame.encoder.draw(0, 3, 0, 1);
+                frame.encoder.end_render_pass();
+            }
+
             frame.encoder.transition_textures(iter::once(hal::TextureBarrier {
                 texture: target,
                 range:   wgt::ImageSubresourceRange::default(),
@@ -724,15 +805,17 @@ impl<A: ApiExt> Backend for Gpu<A> {
                 log::error!("Surface reconfiguration failed: {e}");
             }
 
-            match Depth::new(&self.device, self.surface_config.extent) {
-                Ok(depth) => {
-                    ManuallyDrop::take(&mut self.depth).destroy(&self.device);
-                    self.depth = ManuallyDrop::new(depth);
-                    self.depth_fresh = true;
-                }
-                Err(e) => log::error!("Depth buffer recreation failed: {e}"),
-            }
+            self.rebuild_depth();
         }
+    }
+
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) -> Option<InternalResolution> {
+        if self.resolution != resolution {
+            self.resolution = resolution;
+            self.rebuild_scene();
+        }
+
+        resolution.filter(|_: &InternalResolution| self.scene.is_some())
     }
 
     fn surface_size(&self) -> (u32, u32) {
@@ -775,6 +858,9 @@ impl<A: ApiExt> Drop for Gpu<A> {
             }
             ManuallyDrop::take(&mut self.textures).destroy(&self.device);
             ManuallyDrop::take(&mut self.depth).destroy(&self.device);
+            if let Some(scene) = self.scene.take() {
+                scene.destroy(&self.device);
+            }
             ManuallyDrop::take(&mut self.pipelines).destroy(&self.device);
             self.device.destroy_fence(ManuallyDrop::take(&mut self.fence));
             self.drop_surface_views();
@@ -802,6 +888,57 @@ fn surface_view(config: &hal::SurfaceConfiguration) -> hal::TextureViewDescripto
         usage:     wgt::TextureUses::COLOR_TARGET,
         range:     wgt::ImageSubresourceRange::default(),
     }
+}
+
+/// Begins a pass over `view`, `extent` in size. What `view` holds is kept, or
+/// cleared to `clear`; `depth` is always cleared.
+///
+/// # Safety
+///
+/// Both views are in their attachment state.
+unsafe fn begin_pass<A: hal::Api>(
+    encoder: &mut A::CommandEncoder,
+    extent: wgt::Extent3d,
+    view: &A::TextureView,
+    clear: Option<Color>,
+    depth: Option<&A::TextureView>,
+) -> Result<(), RedixelError> {
+    let load: hal::AttachmentOps = if clear.is_some() {
+        hal::AttachmentOps::LOAD_CLEAR
+    } else {
+        hal::AttachmentOps::LOAD
+    };
+
+    unsafe {
+        encoder.begin_render_pass(&hal::RenderPassDescriptor {
+            label: Some("REDIXEL_PASS"),
+            extent,
+            sample_count: 1,
+            color_attachments: &[Some(hal::ColorAttachment {
+                target:         hal::Attachment {
+                    view,
+                    usage: wgt::TextureUses::COLOR_TARGET,
+                },
+                depth_slice:    None,
+                resolve_target: None,
+                ops:            load | hal::AttachmentOps::STORE,
+                clear_value:    clear.unwrap_or(Color::BLACK).into(),
+            })],
+            depth_stencil_attachment: depth.map(|view: &A::TextureView| hal::DepthStencilAttachment {
+                target:      hal::Attachment {
+                    view,
+                    usage: wgt::TextureUses::DEPTH_STENCIL_WRITE,
+                },
+                depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE,
+                stencil_ops: hal::AttachmentOps::LOAD | hal::AttachmentOps::STORE,
+                clear_value: (1.0, 0),
+            }),
+            multiview_mask: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        })
+    }
+    .map_err(gpu_err)
 }
 
 /// Records one indexed draw per texture run of `geometry`.

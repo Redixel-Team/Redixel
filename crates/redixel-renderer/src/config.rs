@@ -1,7 +1,7 @@
 //! Renderer settings and the per-frame camera state derived from them,
 //! independent of any GPU API.
 
-use redixel_core::{Camera2d, Camera3d};
+use redixel_core::{Camera2d, Camera3d, InternalResolution};
 use redixel_math::{Mat4, Vec2};
 use wgpu_types::{Backends, PresentMode};
 
@@ -15,11 +15,14 @@ use crate::shader::GlobalUniforms;
 ///   Spinning saves the wake-up latency at the cost of a busy core while
 ///   waiting, so it is on by default on desktop and off on mobile. Only the
 ///   `hal` renderer presents on its own thread, so only it reads this.
+/// - `internal_resolution`: the resolution the game starts rendering at, or
+///   `None` for the window's own.
 #[derive(Debug, Clone)]
 pub struct RendererConfig {
-    pub backends:     Backends,
-    pub present_mode: PresentMode,
-    pub present_spin: bool,
+    pub backends:            Backends,
+    pub present_mode:        PresentMode,
+    pub present_spin:        bool,
+    pub internal_resolution: Option<InternalResolution>,
 }
 
 /// [`RendererConfig::present_spin`] unless configured.
@@ -28,9 +31,10 @@ pub const DEFAULT_PRESENT_SPIN: bool = !cfg!(any(target_os = "android", target_o
 impl Default for RendererConfig {
     fn default() -> Self {
         Self {
-            backends:     Backends::all(),
-            present_mode: PresentMode::AutoVsync,
-            present_spin: DEFAULT_PRESENT_SPIN,
+            backends:            Backends::all(),
+            present_mode:        PresentMode::AutoVsync,
+            present_spin:        DEFAULT_PRESENT_SPIN,
+            internal_resolution: None,
         }
     }
 }

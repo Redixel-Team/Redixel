@@ -150,37 +150,15 @@ impl<A: hal::Api> Upload<'_, A> {
                 }
             };
 
-            let group: A::BindGroup = match self.device.create_bind_group(&hal::BindGroupDescriptor {
-                label:                   Some(label),
-                layout:                  self.layout,
-                buffers:                 &[],
-                samplers:                &[self.sampler],
-                textures:                &[hal::TextureBinding {
-                    view:  &view,
-                    usage: wgt::TextureUses::RESOURCE,
-                }],
-                acceleration_structures: &[],
-                external_textures:       &[],
-                entries:                 &[
-                    hal::BindGroupEntry {
-                        binding:        0,
-                        resource_index: 0,
-                        count:          1,
-                    },
-                    hal::BindGroupEntry {
-                        binding:        1,
-                        resource_index: 0,
-                        count:          1,
-                    },
-                ],
-            }) {
-                Ok(group) => group,
-                Err(e) => {
-                    self.device.destroy_texture_view(view);
-                    self.device.destroy_texture(texture);
-                    return Err(gpu_err(e));
-                }
-            };
+            let group: A::BindGroup =
+                match create_texture_group::<A>(self.device, label, self.layout, &view, self.sampler) {
+                    Ok(group) => group,
+                    Err(e) => {
+                        self.device.destroy_texture_view(view);
+                        self.device.destroy_texture(texture);
+                        return Err(e);
+                    }
+                };
 
             Ok(GpuTexture { texture, view, group })
         }
@@ -263,6 +241,47 @@ impl<A: hal::Api> Upload<'_, A> {
             submitted
         }
     }
+}
+
+/// Builds the bind group exposing `view`, read through `sampler`.
+///
+/// # Safety
+///
+/// `layout` is the texture layout, and everything was created on `device`.
+pub(super) unsafe fn create_texture_group<A: hal::Api>(
+    device: &A::Device,
+    label: &str,
+    layout: &A::BindGroupLayout,
+    view: &A::TextureView,
+    sampler: &A::Sampler,
+) -> Result<A::BindGroup, RedixelError> {
+    unsafe {
+        device.create_bind_group(&hal::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            buffers: &[],
+            samplers: &[sampler],
+            textures: &[hal::TextureBinding {
+                view,
+                usage: wgt::TextureUses::RESOURCE,
+            }],
+            acceleration_structures: &[],
+            external_textures: &[],
+            entries: &[
+                hal::BindGroupEntry {
+                    binding:        0,
+                    resource_index: 0,
+                    count:          1,
+                },
+                hal::BindGroupEntry {
+                    binding:        1,
+                    resource_index: 0,
+                    count:          1,
+                },
+            ],
+        })
+    }
+    .map_err(gpu_err)
 }
 
 /// Every texture the game has loaded, indexed by [`TextureId::index`], plus

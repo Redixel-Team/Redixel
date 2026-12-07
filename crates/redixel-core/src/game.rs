@@ -8,6 +8,7 @@ use crate::{
     font::FontId,
     layer::Layer,
     net::NetworkManager,
+    resolution::InternalResolution,
     texture::TextureId,
 };
 
@@ -140,6 +141,17 @@ pub trait GameContext<A: InputAction> {
     /// [`NoOpNetwork`](crate::net::NoOpNetwork) when networking is disabled — so
     /// game code never needs to branch on whether the net is configured.
     fn network(&mut self) -> &mut dyn NetworkManager;
+
+    /// Renders the game at a fixed resolution, scaled to the window afterwards
+    /// without distorting it. It persists until changed again.
+    ///
+    /// Everything measured in surface pixels follows: `surface_width` and
+    /// `surface_height` return the resolution given here, and the mouse
+    /// position is in its pixels, however the window is resized.
+    ///
+    /// `None`, the default, renders straight to the window. So does a resolution
+    /// the GPU cannot hold, from the next frame on.
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>);
 
     /// Width of the rendering surface in pixels.
     fn surface_width(&self) -> u32;
@@ -414,7 +426,9 @@ pub trait InputQuery<A: InputAction> {
     /// Returns `true` if a raw `MouseButton` was just released this frame.
     fn mouse_just_released(&self, button: MouseButton) -> bool;
 
-    /// Returns the current cursor position in surface pixels.
+    /// Returns the current cursor position in surface pixels. Outside the
+    /// surface's bounds when over the bars around an
+    /// [`InternalResolution`].
     /// Returns `None` if the cursor is outside the window.
     fn mouse_position(&self) -> Option<Vec2>;
 

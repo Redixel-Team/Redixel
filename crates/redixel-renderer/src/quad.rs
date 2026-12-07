@@ -1,4 +1,4 @@
-//! The instanced 2D queue: rectangles and sprites as 36-byte quad instances,
+//! The instanced 2D queue: rectangles and sprites as 40-byte quad instances,
 //! triangles as indexed vertices, interleaved in submission order.
 //!
 //! Pure CPU data, so the runtime can fill it directly while the game renders
@@ -15,10 +15,11 @@ use crate::{
     shader::Vertex,
 };
 
-/// One rectangle or sprite for the instanced quad pipeline: 36 bytes, against
+/// One rectangle or sprite for the instanced quad pipeline: 40 bytes, against
 /// the 168 (four vertices and six indices) the indexed path spends on a quad.
 ///
-/// `quad.wgsl` reads the fields in this order, with `color` as `Unorm8x4`.
+/// `quad.wgsl` reads the fields in this order, with `color` as `Unorm16x4`:
+/// colours are linear, where 8 bits cannot tell dark shades apart.
 /// Solid rectangles collapse `uv_min` and `uv_max` onto the white pixel's
 /// texel, as the indexed path does.
 #[repr(C)]
@@ -26,7 +27,7 @@ use crate::{
 pub struct QuadInstance {
     pub position: [f32; 2],
     pub size:     [f32; 2],
-    pub color:    [u8; 4],
+    pub color:    [u16; 4],
     pub uv_min:   [f32; 2],
     pub uv_max:   [f32; 2],
 }
@@ -44,7 +45,7 @@ impl QuadInstance {
             shader_location: 1,
         },
         VertexAttribute {
-            format:          VertexFormat::Unorm8x4,
+            format:          VertexFormat::Unorm16x4,
             offset:          offset_of!(QuadInstance, color) as u64,
             shader_location: 2,
         },
@@ -64,7 +65,9 @@ impl QuadInstance {
         Self {
             position: [position.x, position.y],
             size: [size.x, size.y],
-            color: color.to_array().map(|channel: f32| (channel * 255.0 + 0.5) as u8),
+            color: color
+                .to_array()
+                .map(|channel: f32| (channel * f32::from(u16::MAX) + 0.5) as u16),
             uv_min,
             uv_max,
         }
@@ -272,15 +275,30 @@ mod tests {
     }
 
     #[test]
-    fn color_rounds_to_unorm8() {
+    fn color_rounds_to_unorm16() {
         let mut batch: Batch2d = Batch2d::default();
         batch.push_rect(Vec2::ZERO, Vec2::ONE, Color::RED.with_alpha(0.5));
 
-        assert_eq!(batch.quads[0].color, [255, 0, 0, 128]);
+        assert_eq!(batch.quads[0].color, [65535, 0, 0, 32768]);
     }
 
     #[test]
-    fn quad_instance_is_36_bytes() {
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 36);
+    fn every_srgb_shade_stays_distinct() {
+        let mut batch: Batch2d = Batch2d::default();
+        for shade in 0..=255 {
+            batch.push_rect(Vec2::ZERO, Vec2::ONE, Color::from_rgba8(shade, shade, shade, 255));
+        }
+
+        assert!(
+            batch
+                .quads
+                .windows(2)
+                .all(|pair: &[QuadInstance]| pair[0].color[0] < pair[1].color[0])
+        );
+    }
+
+    #[test]
+    fn quad_instance_is_40_bytes() {
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 40);
     }
 }

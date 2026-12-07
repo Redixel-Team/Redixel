@@ -947,7 +947,7 @@ mod tests {
 
         assert_eq!(
             ctx.batch_2d.quads()[0].color,
-            [255, 255, 255, 255],
+            [u16::MAX; 4],
             "the default tint leaves the image untouched"
         );
     }

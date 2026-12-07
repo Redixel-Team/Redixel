@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
+- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
+- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ## [0.6.0]
 

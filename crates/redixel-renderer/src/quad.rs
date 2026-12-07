@@ -1,4 +1,4 @@
-//! The instanced 2D queue: rectangles and sprites as 40-byte quad instances,
+//! The instanced 2D queue: rectangles and sprites as 32-byte quad instances,
 //! triangles as indexed vertices, interleaved in submission order.
 //!
 //! Pure CPU data, so the runtime can fill it directly while the game renders
@@ -15,11 +15,12 @@ use crate::{
     shader::Vertex,
 };
 
-/// One rectangle or sprite for the instanced quad pipeline: 40 bytes, against
+/// One rectangle or sprite for the instanced quad pipeline: 32 bytes, against
 /// the 168 (four vertices and six indices) the indexed path spends on a quad.
 ///
-/// `quad.wgsl` reads the fields in this order, with `color` as `Unorm16x4`:
-/// colours are linear, where 8 bits cannot tell dark shades apart.
+/// `quad.wgsl` reads the fields in this order, with `color` and the UVs as
+/// 16-bit unorms the vertex fetch widens. Colours are linear, where 8 bits
+/// cannot tell dark shades apart, and UVs outside `[0, 1]` clamp to it.
 /// Solid rectangles collapse `uv_min` and `uv_max` onto the white pixel's
 /// texel, as the indexed path does.
 #[repr(C)]
@@ -28,8 +29,8 @@ pub struct QuadInstance {
     pub position: [f32; 2],
     pub size:     [f32; 2],
     pub color:    [u16; 4],
-    pub uv_min:   [f32; 2],
-    pub uv_max:   [f32; 2],
+    pub uv_min:   [u16; 2],
+    pub uv_max:   [u16; 2],
 }
 
 impl QuadInstance {
@@ -50,12 +51,12 @@ impl QuadInstance {
             shader_location: 2,
         },
         VertexAttribute {
-            format:          VertexFormat::Float32x2,
+            format:          VertexFormat::Unorm16x2,
             offset:          offset_of!(QuadInstance, uv_min) as u64,
             shader_location: 3,
         },
         VertexAttribute {
-            format:          VertexFormat::Float32x2,
+            format:          VertexFormat::Unorm16x2,
             offset:          offset_of!(QuadInstance, uv_max) as u64,
             shader_location: 4,
         },
@@ -64,14 +65,17 @@ impl QuadInstance {
     pub fn new(position: Vec2, size: Vec2, color: Color, uv_min: [f32; 2], uv_max: [f32; 2]) -> Self {
         Self {
             position: [position.x, position.y],
-            size: [size.x, size.y],
-            color: color
-                .to_array()
-                .map(|channel: f32| (channel * f32::from(u16::MAX) + 0.5) as u16),
-            uv_min,
-            uv_max,
+            size:     [size.x, size.y],
+            color:    color.to_array().map(unorm16),
+            uv_min:   uv_min.map(unorm16),
+            uv_max:   uv_max.map(unorm16),
         }
     }
+}
+
+/// `value` as the GPU's 16-bit unorm, rounded and clamped to `[0, 1]`.
+fn unorm16(value: f32) -> u16 {
+    (value * f32::from(u16::MAX) + 0.5) as u16
 }
 
 /// Whether a 2D run draws instanced quads or indexed triangles.
@@ -300,7 +304,7 @@ mod tests {
         let quad: QuadInstance = batch.quads[0];
         assert_eq!(quad.position, [10.0, 20.0]);
         assert_eq!(quad.size, [3.0, 4.0]);
-        assert_eq!((quad.uv_min, quad.uv_max), ([0.0, 0.0], [0.0, 0.0]));
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [0, 0]));
     }
 
     #[test]
@@ -309,7 +313,7 @@ mod tests {
         batch.push_sprite(Vec2::ZERO, Vec2::ONE, TextureId::new(1), Color::WHITE);
 
         let quad: QuadInstance = batch.quads[0];
-        assert_eq!((quad.uv_min, quad.uv_max), ([0.0, 0.0], [1.0, 1.0]));
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [u16::MAX; 2]));
     }
 
     #[test]
@@ -336,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn quad_instance_is_40_bytes() {
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 40);
+    fn quad_instance_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 32);
     }
 }

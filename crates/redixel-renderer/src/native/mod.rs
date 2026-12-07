@@ -5,6 +5,7 @@
 //! is generic over the API; what is not generic lives behind [`api::ApiExt`].
 
 mod api;
+mod bloom;
 mod gpu;
 mod pipelines;
 mod present;
@@ -14,7 +15,7 @@ mod textures;
 
 use std::sync::Arc;
 
-use redixel_core::{Blend, Camera3d, InternalResolution, RedixelError, TextureId};
+use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, RedixelError, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use wgpu_types::{AdapterInfo, Backends, PresentMode};
 use winit::{dpi::PhysicalSize, window::Window};
@@ -93,6 +94,11 @@ impl Renderer {
         self.gpu.set_internal_resolution(resolution)
     }
 
+    /// Makes the brightest parts of the image glow, until changed again.
+    pub fn set_bloom(&mut self, bloom: Option<Bloom>) {
+        self.gpu.set_bloom(bloom);
+    }
+
     pub fn surface_size(&self) -> (u32, u32) {
         self.gpu.surface_size()
     }
@@ -135,8 +141,10 @@ impl Renderer {
         layers.hand_over(&mut self.layers);
     }
 
-    /// Sets how the 3D triangles queued next blend, until changed again.
+    /// Sets how what is queued next blends: 2D until the next
+    /// [`render`](Self::render), 3D until changed again.
     pub fn set_blend(&mut self, blend: Blend) {
+        self.layers.set_blend(blend);
         self.geometry_3d.blend = blend;
     }
 

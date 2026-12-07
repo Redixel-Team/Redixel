@@ -351,6 +351,7 @@ impl<G: Game> Runtime<G> {
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
         sim.start()?;
         sim.context.set_layer(Layer::WORLD);
+        sim.context.set_blend(Blend::Alpha);
 
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
@@ -534,6 +535,7 @@ impl<G: Game> Runtime<G> {
             .renderer
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
+        state.renderer.set_bloom(state.sim.context.bloom);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
         state.renderer.set_blend(Blend::Alpha);

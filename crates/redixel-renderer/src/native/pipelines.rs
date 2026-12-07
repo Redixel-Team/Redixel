@@ -10,6 +10,7 @@ use wgpu_types as wgt;
 
 use super::api::gpu_err;
 use crate::{
+    bloom::BloomParams,
     quad::QuadInstance,
     shader::{
         ByBlend, GlobalUniforms, POST_SHADER_SRC, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, blend_state, depth_2d,
@@ -108,9 +109,11 @@ pub(super) struct Pipelines<A: hal::Api> {
     post_shader:               A::ShaderModule,
     pub(super) globals_layout: A::BindGroupLayout,
     pub(super) texture_layout: A::BindGroupLayout,
+    pub(super) params_layout:  A::BindGroupLayout,
     pub(super) layout:         A::PipelineLayout,
     pub(super) post_layout:    A::PipelineLayout,
     pub(super) shapes:         Shapes<A>,
+    shapes_format:             wgt::TextureFormat,
     pub(super) copy:           A::RenderPipeline,
     pub(super) sampler:        A::Sampler,
     linear_sampler:            A::Sampler,
@@ -171,6 +174,23 @@ impl<A: hal::Api> Pipelines<A> {
                 })
                 .map_err(gpu_err)?;
 
+            let params_layout: A::BindGroupLayout = device
+                .create_bind_group_layout(&hal::BindGroupLayoutDescriptor {
+                    label:   Some("REDIXEL_BLOOM_PARAMS_LAYOUT"),
+                    flags:   hal::BindGroupLayoutFlags::empty(),
+                    entries: &[wgt::BindGroupLayoutEntry {
+                        binding:    0,
+                        visibility: wgt::ShaderStages::FRAGMENT,
+                        ty:         wgt::BindingType::Buffer {
+                            ty:                 wgt::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size:   wgt::BufferSize::new(size_of::<BloomParams>() as u64),
+                        },
+                        count:      None,
+                    }],
+                })
+                .map_err(gpu_err)?;
+
             let layout: A::PipelineLayout = device
                 .create_pipeline_layout(&hal::PipelineLayoutDescriptor {
                     label:              Some("REDIXEL_PIPELINE_LAYOUT"),
@@ -214,14 +234,38 @@ impl<A: hal::Api> Pipelines<A> {
                 post_shader,
                 globals_layout,
                 texture_layout,
+                params_layout,
                 layout,
                 post_layout,
                 shapes,
+                shapes_format: surface_format,
                 copy,
                 sampler,
                 linear_sampler,
             })
         }
+    }
+
+    /// Makes the shape pipelines draw into targets of `format`.
+    ///
+    /// # Safety
+    ///
+    /// No pending submission uses them.
+    pub(super) unsafe fn set_shapes_format(
+        &mut self,
+        device: &A::Device,
+        format: wgt::TextureFormat,
+    ) -> Result<(), RedixelError> {
+        if self.shapes_format != format {
+            unsafe {
+                let shapes: Shapes<A> =
+                    Shapes::new(device, &self.shape_shader, &self.quad_shader, &self.layout, format)?;
+                std::mem::replace(&mut self.shapes, shapes).destroy(device);
+            }
+            self.shapes_format = format;
+        }
+
+        Ok(())
     }
 
     /// The sampler that reads a texture with `filter`.
@@ -246,6 +290,7 @@ impl<A: hal::Api> Pipelines<A> {
             device.destroy_pipeline_layout(self.post_layout);
             device.destroy_bind_group_layout(self.texture_layout);
             device.destroy_bind_group_layout(self.globals_layout);
+            device.destroy_bind_group_layout(self.params_layout);
             device.destroy_shader_module(self.shape_shader);
             device.destroy_shader_module(self.quad_shader);
             device.destroy_shader_module(self.post_shader);
@@ -254,7 +299,11 @@ impl<A: hal::Api> Pipelines<A> {
 }
 
 /// Parses and validates `source` with naga and builds a shader module from it.
-fn create_shader<A: hal::Api>(device: &A::Device, source: &str, label: &str) -> Result<A::ShaderModule, RedixelError> {
+pub(super) fn create_shader<A: hal::Api>(
+    device: &A::Device,
+    source: &str,
+    label: &str,
+) -> Result<A::ShaderModule, RedixelError> {
     let module: naga::Module = naga::front::wgsl::parse_str(source)
         .map_err(|e: naga::front::wgsl::ParseError| gpu_err(e.emit_to_string(source)))?;
     let info: naga::valid::ModuleInfo =
@@ -299,21 +348,21 @@ fn create_sampler<A: hal::Api>(device: &A::Device, filter: wgt::FilterMode) -> R
 
 /// What sets one pipeline apart from the others. `format` is that of the
 /// colour target.
-struct PipelineSpec<'a, A: hal::Api> {
-    shader:         &'a A::ShaderModule,
-    vertex_entry:   &'a str,
-    fragment_entry: &'a str,
-    vertex_buffers: &'a [Option<hal::VertexBufferLayout<'a>>],
-    topology:       wgt::PrimitiveTopology,
-    format:         wgt::TextureFormat,
-    blend:          Option<wgt::BlendState>,
-    depth:          Option<wgt::DepthStencilState>,
+pub(super) struct PipelineSpec<'a, A: hal::Api> {
+    pub(super) shader:         &'a A::ShaderModule,
+    pub(super) vertex_entry:   &'a str,
+    pub(super) fragment_entry: &'a str,
+    pub(super) vertex_buffers: &'a [Option<hal::VertexBufferLayout<'a>>],
+    pub(super) topology:       wgt::PrimitiveTopology,
+    pub(super) format:         wgt::TextureFormat,
+    pub(super) blend:          Option<wgt::BlendState>,
+    pub(super) depth:          Option<wgt::DepthStencilState>,
 }
 
 /// # Safety
 ///
 /// The shader and `layout` were created on `device`.
-unsafe fn create_pipeline<A: hal::Api>(
+pub(super) unsafe fn create_pipeline<A: hal::Api>(
     device: &A::Device,
     layout: &A::PipelineLayout,
     spec: &PipelineSpec<'_, A>,
@@ -362,6 +411,7 @@ unsafe fn create_pipeline<A: hal::Api>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shader::BLOOM_SHADER_SRC;
 
     fn validates(source: &str) {
         let module: naga::Module = naga::front::wgsl::parse_str(source).expect("WGSL parses");
@@ -375,5 +425,6 @@ mod tests {
         validates(SHAPE_SHADER_SRC);
         validates(QUAD_SHADER_SRC);
         validates(POST_SHADER_SRC);
+        validates(BLOOM_SHADER_SRC);
     }
 }

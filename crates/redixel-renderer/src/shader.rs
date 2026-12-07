@@ -21,6 +21,14 @@ pub(crate) const QUAD_SHADER_SRC: &str = include_str!("../shaders/quad.wgsl");
 /// The full-screen passes.
 pub(crate) const POST_SHADER_SRC: &str = include_str!("../shaders/post.wgsl");
 
+/// The bloom passes.
+pub(crate) const BLOOM_SHADER_SRC: &str =
+    concat!(include_str!("../shaders/post.wgsl"), include_str!("../shaders/bloom.wgsl"));
+
+/// What bloom keeps the scene in, where the GPU can: colours brighter than
+/// white survive in it.
+pub(crate) const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
 pub(crate) const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
 /// A single vertex in the shape batch: 3D position + RGBA colour + texture
@@ -126,6 +134,16 @@ const KEEP_ALPHA: BlendComponent = BlendComponent {
     src_factor: BlendFactor::Zero,
     dst_factor: BlendFactor::One,
     operation:  BlendOperation::Add,
+};
+
+/// Adds a pass's colour to the target.
+pub(crate) const GLOW_BLEND: BlendState = BlendState {
+    color: BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation:  BlendOperation::Add,
+    },
+    alpha: KEEP_ALPHA,
 };
 
 /// One of something for each [`Blend`].

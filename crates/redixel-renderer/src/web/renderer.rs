@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use redixel_core::{RedixelError, TextureId};
+use redixel_core::{Camera3d, Layer, RedixelError, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{
@@ -17,34 +17,40 @@ use winit::{
 use super::{
     batch::{Batch2dBuffers, MeshBatch},
     device::GpuDevice,
-    pipeline::ShapePipeline,
+    pipeline::{ShapePipeline, UniformBlock},
     texture::TextureRegistry,
 };
 use crate::{
-    config::{Cameras, RendererConfig, frame_uniforms},
-    quad::Batch2d,
+    config::{RendererConfig, uniforms_2d, uniforms_3d},
+    layers::Layers,
     shader::GlobalUniforms,
 };
 
 /// Commands collected during `on_render`, submitted to the GPU in one pass.
 pub struct DrawQueue {
     pub clear:    Color,
-    pub batch_2d: Batch2d,
+    pub layers:   Layers,
     pub batch_3d: MeshBatch,
+}
+
+/// What the GPU holds for one 2D layer.
+struct LayerSlot {
+    globals: UniformBlock,
+    buffers: Batch2dBuffers,
 }
 
 /// High-level renderer. Owns the GPU device, the 2D and 3D pipelines, and their batches.
 ///
 /// Interaction model:
-/// 1. The `draw_*` methods (or `draw_queue_mut()`) fill `batch_2d` and `batch_3d`
-/// 2. `render()` flushes the depth-tested 3D batch, then the painter-ordered 2D batch over it, and presents
+/// 1. The `draw_*` methods (or `draw_queue_mut()`) fill `layers` and `batch_3d`
+/// 2. `render()` flushes the depth-tested 3D batch between the 2D layers below and above it, and presents
 pub struct Renderer {
-    device:     GpuDevice,
-    pipeline:   ShapePipeline,
-    textures:   TextureRegistry,
-    queue:      DrawQueue,
-    buffers_2d: Batch2dBuffers,
-    cameras:    Cameras,
+    device:    GpuDevice,
+    pipeline:  ShapePipeline,
+    textures:  TextureRegistry,
+    queue:     DrawQueue,
+    layers:    Vec<LayerSlot>,
+    camera_3d: Camera3d,
 }
 
 impl Renderer {
@@ -62,11 +68,11 @@ impl Renderer {
             textures,
             queue: DrawQueue {
                 clear:    Color::rgb(0.1, 0.2, 0.3),
-                batch_2d: Batch2d::default(),
+                layers:   Layers::default(),
                 batch_3d: MeshBatch::new(),
             },
-            buffers_2d: Batch2dBuffers::new(),
-            cameras: Cameras::default(),
+            layers: Vec::new(),
+            camera_3d: Camera3d::default(),
         })
     }
 
@@ -129,32 +135,31 @@ impl Renderer {
         self.queue.clear = color;
     }
 
-    /// Sets where frames are seen from, until changed again.
-    pub fn set_cameras(&mut self, cameras: Cameras) {
-        self.cameras = cameras;
+    /// Sets where the 3D scene is seen from, until changed again.
+    pub fn set_camera_3d(&mut self, camera: Camera3d) {
+        self.camera_3d = camera;
     }
 
     /// Queues a filled rectangle.
     pub fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
-        self.queue.batch_2d.push_rect(position, size, color);
+        self.queue.layers.batch().push_rect(position, size, color);
     }
 
     /// Queues a textured rectangle.
     pub fn draw_sprite(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
-        self.queue.batch_2d.push_sprite(position, size, texture, tint);
+        self.queue.layers.batch().push_sprite(position, size, texture, tint);
     }
 
     /// Queues a filled triangle.
     pub fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {
-        self.queue.batch_2d.push_triangle(p1, p2, p3, color);
+        self.queue.layers.batch().push_triangle(p1, p2, p3, color);
     }
 
-    /// Exchanges the queued 2D batch with `batch`, so a caller that filled one
-    /// hands it over without copying, and gets back an empty one that keeps its
-    /// capacity.
-    pub fn swap_batch_2d(&mut self, batch: &mut Batch2d) {
-        std::mem::swap(&mut self.queue.batch_2d, batch);
-        batch.clear();
+    /// Takes over everything queued in `layers`, cameras included, without
+    /// copying it. It replaces whatever 2D was queued here.
+    pub fn take_layers(&mut self, layers: &mut Layers) {
+        self.queue.layers.clear();
+        layers.hand_over(&mut self.queue.layers);
     }
 
     /// Queues a filled triangle in the 3D world.
@@ -169,41 +174,57 @@ impl Renderer {
             .draw_triangle_3d_textured(points, uvs, texture, tint);
     }
 
-    /// Uploads this frame's [`GlobalUniforms`] (see [`frame_uniforms`]) to
-    /// both uniform blocks.
+    /// Uploads this frame's [`GlobalUniforms`] for the 3D scene and for each 2D
+    /// layer drawn, adding slots for layers the renderer has none for yet.
     ///
     /// Private because [`render`](Self::render) always calls it with that
     /// frame's time: an upload from anywhere else would be overwritten before
     /// it could reach a draw call.
-    fn update_uniforms(&self, time: f32) {
+    fn update_uniforms(&mut self, time: f32) {
         let (w, h): (u32, u32) = self.surface_size();
-        let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) = frame_uniforms(w, h, time, &self.cameras);
-        self.pipeline.globals_2d.update(&self.device.queue, &uniforms_2d);
-        self.pipeline.globals_3d.update(&self.device.queue, &uniforms_3d);
+        let globals_3d: GlobalUniforms = uniforms_3d(w, h, time, self.camera_3d);
+        self.pipeline.globals_3d.update(&self.device.queue, &globals_3d);
+
+        for (index, queue) in self.queue.layers.drawn().enumerate() {
+            if index == self.layers.len() {
+                self.layers.push(LayerSlot {
+                    globals: UniformBlock::new(
+                        &self.device.device,
+                        &self.pipeline.bind_group_layout,
+                        "REDIXEL_GLOBALS_BUFFER_2D",
+                        "REDIXEL_GLOBALS_BIND_GROUP_2D",
+                    ),
+                    buffers: Batch2dBuffers::new(),
+                });
+            }
+
+            let globals_2d: GlobalUniforms = uniforms_2d(w, h, time, queue.camera);
+            self.layers[index].globals.update(&self.device.queue, &globals_2d);
+        }
     }
 
     /// Flushes all queued draw calls and presents the frame.
     ///
-    /// 1. Uploads the frame's global uniforms to both blocks
+    /// 1. Uploads the frame's global uniforms
     /// 2. Begins the render pass (clear colour + depth)
-    /// 3. Flushes the 3D batch, then the 2D batch, each with its own pipeline
-    ///    and uniform block
+    /// 3. Flushes the layers below zero, the 3D batch, then the other layers
     /// 4. Submits commands and presents
-    ///
-    /// 3D goes first so 2D lands on top of the finished scene and blends
-    /// against it rather than against the clear colour.
     ///
     /// The uniform upload is driven from here rather than left to the caller so
     /// no frame can be presented against a stale surface size.
     pub fn render(&mut self, time: f32) -> Result<(), RedixelError> {
-        let Some(surface) = &self.device.surface else {
+        if self.device.surface.is_none() {
             return Ok(());
-        };
+        }
 
         profile::phase("uniforms");
+        self.queue.layers.finish();
         self.update_uniforms(time);
 
         profile::phase("acquire");
+        let Some(surface) = &self.device.surface else {
+            return Ok(());
+        };
         let output: SurfaceTexture = Self::get_surface_texture(surface)?;
 
         profile::phase("encode");
@@ -240,23 +261,42 @@ impl Renderer {
                 ..Default::default()
             });
 
+            for (slot, queue) in self.layers.iter_mut().zip(self.queue.layers.drawn()) {
+                if queue.layer < Layer::WORLD {
+                    pass.set_bind_group(0, &slot.globals.bind_group, &[]);
+                    slot.buffers.flush(
+                        &self.device.device,
+                        &self.device.queue,
+                        &mut pass,
+                        &self.pipeline,
+                        &self.textures,
+                        &queue.batch,
+                    );
+                }
+            }
+
             pass.set_pipeline(&self.pipeline.pipeline_3d);
             pass.set_bind_group(0, &self.pipeline.globals_3d.bind_group, &[]);
             self.queue
                 .batch_3d
                 .flush(&self.device.device, &self.device.queue, &mut pass, &self.textures);
 
-            pass.set_pipeline(&self.pipeline.pipeline_2d);
-            pass.set_bind_group(0, &self.pipeline.globals_2d.bind_group, &[]);
-            self.buffers_2d.flush(
-                &self.device.device,
-                &self.device.queue,
-                &mut pass,
-                &self.pipeline,
-                &self.textures,
-                &mut self.queue.batch_2d,
-            );
+            for (slot, queue) in self.layers.iter_mut().zip(self.queue.layers.drawn()) {
+                if queue.layer >= Layer::WORLD {
+                    pass.set_bind_group(0, &slot.globals.bind_group, &[]);
+                    slot.buffers.flush(
+                        &self.device.device,
+                        &self.device.queue,
+                        &mut pass,
+                        &self.pipeline,
+                        &self.textures,
+                        &queue.batch,
+                    );
+                }
+            }
         }
+
+        self.queue.layers.clear();
 
         profile::phase("submit");
         self.device.queue.submit(std::iter::once(encoder.finish()));

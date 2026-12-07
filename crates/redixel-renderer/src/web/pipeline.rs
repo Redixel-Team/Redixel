@@ -46,7 +46,7 @@ pub struct UniformBlock {
 }
 
 impl UniformBlock {
-    fn new(device: &Device, layout: &BindGroupLayout, buffer_label: &str, group_label: &str) -> Self {
+    pub(crate) fn new(device: &Device, layout: &BindGroupLayout, buffer_label: &str, group_label: &str) -> Self {
         let buffer: Buffer = device.create_buffer(&BufferDescriptor {
             label:              Some(buffer_label),
             size:               std::mem::size_of::<GlobalUniforms>() as u64,
@@ -72,8 +72,8 @@ impl UniformBlock {
     }
 }
 
-/// Owns the two render pipelines that draw shapes, and the global uniforms each
-/// one reads.
+/// Owns the render pipelines that draw shapes, and the 3D scene's global
+/// uniforms. Each 2D layer has a block of its own.
 ///
 /// Both run the same shader over the same vertex layout, differing only in how
 /// they treat the depth attachment. Group 1 (texture + sampler) belongs to the
@@ -87,7 +87,6 @@ pub struct ShapePipeline {
     pub pipeline_3d:       RenderPipeline,
     pub pipeline_quads:    RenderPipeline,
     pub bind_group_layout: BindGroupLayout,
-    pub globals_2d:        UniformBlock,
     pub globals_3d:        UniformBlock,
 }
 
@@ -126,13 +125,6 @@ impl ShapePipeline {
                 count:      None,
             }],
         });
-
-        let globals_2d: UniformBlock = UniformBlock::new(
-            device,
-            &bind_group_layout,
-            "REDIXEL_GLOBALS_BUFFER_2D",
-            "REDIXEL_GLOBALS_BIND_GROUP_2D",
-        );
 
         let globals_3d: UniformBlock = UniformBlock::new(
             device,
@@ -198,7 +190,6 @@ impl ShapePipeline {
             pipeline_3d,
             pipeline_quads,
             bind_group_layout,
-            globals_2d,
             globals_3d,
         }
     }

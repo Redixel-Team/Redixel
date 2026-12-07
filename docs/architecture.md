@@ -22,7 +22,8 @@ The "Brain" of the engine. It implements the `winit::ApplicationHandler` trait.
 Abstracts the GPU hardware. Natively it is built directly on `wgpu-hal`, trying Vulkan, Metal, DX12 and GLES in that order (filtered by `renderer.backend`); on the web it runs on `wgpu`, over WebGPU or WebGL2.
 
 - **Shared CPU side:** `Batch2d` keeps rectangles and sprites as 36-byte GPU instances and triangles as indexed vertices, in submission order; 3D triangles accumulate in an indexed geometry queue. Each run of consecutive draws sharing a texture is one draw call. `GlobalUniforms` carries the `view`/`projection` matrices, resolution, and time to the shaders. None of this depends on a GPU API.
-- **Pipelines:** a depth-tested 3D pipeline (`Depth32Float`), and painter-ordered 2D triangle and instanced-quad pipelines drawn over it.
+- **Layers:** `Layers` keeps one `Batch2d` and camera per 2D layer. A frame draws the layers below zero, the 3D scene, then the other layers.
+- **Pipelines:** a depth-tested 3D pipeline (`Depth32Float`), and painter-ordered 2D triangle and instanced-quad pipelines.
 - **Native frame loop:** two frames in flight on one monotonic fence; per-frame streaming buffers (write-combined system RAM on Vulkan); uploads and encoding start before the previous present is joined; presents run on a dedicated `redixel-present` thread; swapchain views are cached per image on Vulkan.
 - **Textures:** PNGs decode to `Rgba8UnormSrgb` and upload synchronously; untextured geometry samples a white pixel, and a failed load draws a checkerboard.
 
@@ -49,7 +50,7 @@ Implements the `AudioManager` trait defined in `redixel-core`.
 
 The structural foundation of the engine framework.
 
-- **Responsibility:** Defines the main lifecycles (`Game` trait), the shared execution context (`GameContext`), the cameras (`Camera2d`, `Camera3d`), the input action bindings, the `NetworkManager` and `AudioManager` traits, texture and sound handles (`TextureId`, `SoundId`), and the centralized error system (`RedixelError`). It also hosts the opt-in frame profiler (`profile`, behind the `profiling` feature), which the runtime and renderer mark phases through without depending on each other; see [Frame Profiling](./profiling.md).
+- **Responsibility:** Defines the main lifecycles (`Game` trait), the shared execution context (`GameContext`), the cameras and layers (`Camera2d`, `Camera3d`, `Layer`), the input action bindings, the `NetworkManager` and `AudioManager` traits, texture and sound handles (`TextureId`, `SoundId`), and the centralized error system (`RedixelError`). It also hosts the opt-in frame profiler (`profile`, behind the `profiling` feature), which the runtime and renderer mark phases through without depending on each other; see [Frame Profiling](./profiling.md).
 - **Dependencies:** Relies on `redixel-math` for type definitions, and on `winit` only for its input types (`KeyCode`, `MouseButton`) and window errors. It knows nothing of the runtime or the renderer: the `wgpu` error variants sit behind an optional `wgpu` feature, enabled only by the web renderer.
 
 ## 8\. Mathematics Layer (`redixel-math`)

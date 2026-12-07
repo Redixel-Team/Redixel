@@ -7,7 +7,6 @@ use wasm_bindgen::JsCast;
 use winit::dpi::LogicalSize;
 use winit::{
     dpi::PhysicalSize,
-    event::WindowEvent,
     event_loop::ActiveEventLoop,
     window::{Window, WindowAttributes},
 };
@@ -67,11 +66,6 @@ impl WindowManager {
                 .set_title(&format!("{} — {fps:.0} FPS — {ms:.0} ms", self.title)),
             None => self.window.set_title(&format!("{} — {fps:.0} FPS", self.title)),
         }
-    }
-
-    /// Returns `true` for events that the window manager should process.
-    pub fn process_window_event(&self, event: &WindowEvent) -> bool {
-        matches!(event, WindowEvent::Focused(..) | WindowEvent::ScaleFactorChanged { .. })
     }
 
     fn build_attributes(config: &WindowConfig) -> Result<WindowAttributes, RedixelError> {

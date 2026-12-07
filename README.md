@@ -6,7 +6,7 @@ Redixel is a high-performance 2D & 3D game engine written in Rust, with a strict
 
 The primary goal of this project is to build a clean, modular, and scalable engine architecture from scratch. It enforces strict software engineering standards—such as unidirectional data flow and strong layer separation—to prevent the technical debt common in growing game engines.
 
-**Highlights:** batched 2D rendering with textured sprites · depth-buffered 3D rendering with perspective projection · WebGPU with a WebGL2 fallback in the browser · authoritative multiplayer over WebTransport, with cross-play between native and browser clients · sound effects and crossfading music · one `entry_point!` that boots the same game on every platform.
+**Highlights:** batched 2D rendering with sprites, text and layers · depth-buffered 3D rendering · 2D and 3D cameras · additive blending and bloom · WebGPU with a WebGL2 fallback in the browser · authoritative multiplayer over WebTransport, with cross-play between native and browser clients · sound effects and crossfading music · one `entry_point!` that boots the same game on every platform.
 
 ## Technology Stack
 

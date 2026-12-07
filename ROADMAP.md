@@ -31,6 +31,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Camera System:** `Camera2d` (position, zoom, rotation) and `Camera3d` (perspective or orthographic) drive the `view` and `projection` matrices of each renderer ([#42]).
 - [x] **Render Layers:** Any number of ordered 2D layers, behind or in front of the 3D scene, each with its own camera ([#122]).
 - [x] **Render Targets / Framebuffers:** The frame can render into an intermediate texture at a fixed resolution, scaled to the window with letterboxing ([#44]).
+- [x] **Blending & Bloom:** Additive blending in 2D and 3D, and an HDR bloom pass over the layers the game chooses ([#136]).
 - [x] **Texture Support:** PNG decoding via the `image` crate, uploaded to `Rgba8UnormSrgb` textures sampled with `FilterMode::Nearest`. Alpha is blended, and a failed load draws a checkerboard instead of failing ([#43]).
 - [ ] **Mipmaps:** Generate a mip chain per texture. `FilterMode::Nearest` with no mips keeps pixel art crisp at native scale and above, but a sprite minified below its native size aliases and shimmers as it moves.
 - [ ] **Materials & Custom Shaders:** Let games supply their own shaders and materials instead of the single shared `shape.wgsl` ([#84]).
@@ -152,3 +153,4 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 [#89]: https://github.com/Redixel-Team/Redixel/issues/89
 [#90]: https://github.com/Redixel-Team/Redixel/issues/90
 [#122]: https://github.com/Redixel-Team/Redixel/issues/122
+[#136]: https://github.com/Redixel-Team/Redixel/issues/136

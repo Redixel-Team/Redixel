@@ -4,6 +4,7 @@
 pub mod audio;
 pub mod camera;
 pub mod error;
+pub mod font;
 pub mod game;
 pub mod input;
 pub mod layer;
@@ -13,6 +14,7 @@ pub mod texture;
 pub use audio::{AudioChannel, AudioConfig, AudioManager, MusicOptions, NoOpAudio, SoundId};
 pub use camera::{Camera2d, Camera3d, Projection, Ray};
 pub use error::RedixelError;
+pub use font::FontId;
 pub use game::{Game, GameContext, InputBind, InputQuery};
 pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton};
 pub use layer::Layer;

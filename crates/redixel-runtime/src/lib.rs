@@ -1,6 +1,7 @@
 //! Engine runtime for Redixel: the windowed and headless application loops, timing, settings and draw-command dispatch.
 
 mod simulation;
+mod text;
 
 pub mod context;
 pub mod runtime;

@@ -2244,6 +2244,7 @@ dependencies = [
 name = "redixel-runtime"
 version = "0.6.0"
 dependencies = [
+ "ab_glyph",
  "log",
  "pollster",
  "redixel-audio",

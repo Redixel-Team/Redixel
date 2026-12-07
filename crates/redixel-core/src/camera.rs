@@ -28,7 +28,8 @@ impl Camera2d {
         }
     }
 
-    fn pixels_per_unit(self) -> f32 {
+    /// How many pixels a world unit covers: the zoom, kept positive and finite.
+    pub fn pixels_per_unit(self) -> f32 {
         if self.zoom.is_finite() {
             self.zoom.max(MIN_EXTENT)
         } else {

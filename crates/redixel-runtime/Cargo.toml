@@ -23,6 +23,7 @@ redixel-audio = { workspace = true, optional = true }
 redixel-profile = { workspace = true }
 
 # External crates
+ab_glyph = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

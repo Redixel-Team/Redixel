@@ -1,5 +1,5 @@
 use redixel_core::{
-    Layer, RedixelError, TextureId,
+    FontId, Layer, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -9,6 +9,8 @@ use redixel_core::{
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_platform::InputManager;
 use redixel_renderer::Layers;
+
+use crate::text::{Fonts, Text};
 
 /// A draw command buffered during `on_render` and flushed by the runtime.
 ///
@@ -92,6 +94,7 @@ pub struct Context<A: InputAction> {
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
     pub(crate) layers: Layers,
+    pub(crate) fonts: Fonts,
     pub(crate) texture_requests: Vec<TextureRequest>,
     pub(crate) audio_commands: Vec<AudioCommand>,
     pub(crate) sound_requests: Vec<SoundRequest>,
@@ -124,6 +127,7 @@ impl<A: InputAction> Context<A> {
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
             layers: Layers::default(),
+            fonts: Fonts::default(),
             texture_requests: Vec::new(),
             audio_commands: Vec::new(),
             sound_requests: Vec::new(),
@@ -252,6 +256,7 @@ impl<A: InputAction> Context<A> {
         self.should_exit = false;
         self.commands.clear();
         self.layers.clear();
+        self.fonts.trim();
         self.texture_requests.clear();
         self.audio_commands.clear();
         self.sound_requests.clear();
@@ -338,6 +343,10 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         }
     }
 
+    fn load_font(&mut self, bytes: &[u8]) -> FontId {
+        self.fonts.load(bytes)
+    }
+
     fn load_sound(&mut self, bytes: &[u8]) -> SoundId {
         self.queue_sound(bytes.to_vec())
     }
@@ -385,6 +394,21 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
         self.layers.batch().push_sprite(position, size, texture, tint);
+    }
+
+    fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color) {
+        let text: Text<'_> = Text {
+            font,
+            content: text,
+            position,
+            size,
+            color,
+        };
+        self.fonts.draw(&text, &mut self.layers, &mut self.next_texture_id);
+    }
+
+    fn measure_text(&self, font: FontId, text: &str, size: f32) -> Vec2 {
+        self.fonts.measure(font, text, size)
     }
 
     fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {

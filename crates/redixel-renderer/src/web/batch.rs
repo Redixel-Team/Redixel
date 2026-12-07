@@ -155,6 +155,11 @@ impl MeshBatch {
             .push(&triangle_vertices_3d(points, uvs, tint), &TRIANGLE_INDICES, Some(texture));
     }
 
+    /// Empties the queue.
+    pub fn clear(&mut self) {
+        self.buffers.geometry.clear();
+    }
+
     /// Returns the number of unique vertices currently queued — three per
     /// triangle.
     ///

@@ -211,8 +211,16 @@ impl Renderer {
     /// 4. Submits commands and presents
     ///
     /// The uniform upload is driven from here rather than left to the caller so
-    /// no frame can be presented against a stale surface size.
+    /// no frame can be presented against a stale surface size. The queues are
+    /// emptied whether or not the frame reached the screen.
     pub fn render(&mut self, time: f32) -> Result<(), RedixelError> {
+        let drawn: Result<(), RedixelError> = self.draw(time);
+        self.queue.layers.clear();
+        self.queue.batch_3d.clear();
+        drawn
+    }
+
+    fn draw(&mut self, time: f32) -> Result<(), RedixelError> {
         if self.device.surface.is_none() {
             return Ok(());
         }
@@ -295,8 +303,6 @@ impl Renderer {
                 }
             }
         }
-
-        self.queue.layers.clear();
 
         profile::phase("submit");
         self.device.queue.submit(std::iter::once(encoder.finish()));

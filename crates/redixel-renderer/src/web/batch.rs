@@ -1,11 +1,11 @@
-use redixel_core::TextureId;
+use redixel_core::{Blend, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device, IndexFormat, Queue, RenderPass};
 
 use super::{pipeline::ShapePipeline, texture::TextureRegistry};
 use crate::{
-    geometry::{Geometry, TRIANGLE_INDICES, triangle_vertices_3d},
+    geometry::{DrawRun, Geometry, TRIANGLE_INDICES, triangle_vertices_3d},
     quad::{Batch2d, RunKind},
     shader::Vertex,
 };
@@ -79,13 +79,20 @@ impl GeometryBuffers {
         self.geometry.push(vertices, indices, texture);
     }
 
-    /// Uploads queued geometry and records one indexed draw call per texture
-    /// run. Must be called **inside** an active `RenderPass`; clears the queue.
+    /// Uploads queued geometry and records one indexed draw call per run, the
+    /// additive ones last. Must be called **inside** an active `RenderPass`; clears the queue.
     ///
     /// The whole frame travels in two `write_buffer` calls; only the draw is
     /// split, because a bind group can be swapped between draws but not within
     /// one.
-    fn flush(&mut self, device: &Device, queue: &Queue, pass: &mut RenderPass<'_>, textures: &TextureRegistry) {
+    fn flush(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        pass: &mut RenderPass<'_>,
+        pipelines: &ShapePipeline,
+        textures: &TextureRegistry,
+    ) {
         if self.geometry.indices.is_empty() {
             return;
         }
@@ -105,9 +112,12 @@ impl GeometryBuffers {
         }
 
         profile::phase("draw");
-        for run in &self.geometry.runs {
-            pass.set_bind_group(1, textures.bind_group(run.texture), &[]);
-            pass.draw_indexed(run.start..run.end, 0, 0..1);
+        for blend in [Blend::Alpha, Blend::Additive] {
+            pass.set_pipeline(pipelines.triangles_3d.get(blend));
+            for run in self.geometry.runs.iter().filter(|run: &&DrawRun| run.blend == blend) {
+                pass.set_bind_group(1, textures.bind_group(run.texture), &[]);
+                pass.draw_indexed(run.start..run.end, 0, 0..1);
+            }
         }
 
         self.geometry.clear();
@@ -129,6 +139,11 @@ impl MeshBatch {
         Self {
             buffers: GeometryBuffers::new("REDIXEL_MESH_BATCH_VB", "REDIXEL_MESH_BATCH_IB"),
         }
+    }
+
+    /// Sets how the triangles queued next blend, until changed again.
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.buffers.geometry.blend = blend;
     }
 
     /// Queues a filled triangle in the 3D world.
@@ -177,10 +192,17 @@ impl MeshBatch {
 
     /// Uploads queued geometry and records the indexed draw calls.
     ///
-    /// Must be called **inside** an active `RenderPass`, with the 3D pipeline
-    /// and 3D camera already bound. Clears the queue afterwards.
-    pub fn flush(&mut self, device: &Device, queue: &Queue, pass: &mut RenderPass<'_>, textures: &TextureRegistry) {
-        self.buffers.flush(device, queue, pass, textures);
+    /// Must be called **inside** an active `RenderPass`, with the 3D camera
+    /// already bound. Clears the queue afterwards.
+    pub fn flush(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        pass: &mut RenderPass<'_>,
+        pipelines: &ShapePipeline,
+        textures: &TextureRegistry,
+    ) {
+        self.buffers.flush(device, queue, pass, pipelines, textures);
     }
 }
 
@@ -231,22 +253,22 @@ impl Batch2dBuffers {
         let indices: Option<&Buffer> = self.indices.write(device, queue, bytemuck::cast_slice(&batch.indices));
 
         profile::phase("draw");
-        let mut bound: Option<RunKind> = None;
+        let mut bound: Option<(RunKind, Blend)> = None;
         for run in &batch.runs {
-            if bound != Some(run.kind) {
+            if bound != Some((run.kind, run.blend)) {
                 match (run.kind, instances, vertices, indices) {
                     (RunKind::Quads, Some(instances), _, _) => {
-                        pass.set_pipeline(&pipelines.pipeline_quads);
+                        pass.set_pipeline(pipelines.quads.get(run.blend));
                         pass.set_vertex_buffer(0, instances.slice(..));
                     }
                     (RunKind::Triangles, _, Some(vertices), Some(indices)) => {
-                        pass.set_pipeline(&pipelines.pipeline_2d);
+                        pass.set_pipeline(pipelines.triangles_2d.get(run.blend));
                         pass.set_vertex_buffer(0, vertices.slice(..));
                         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
                     }
                     _ => continue,
                 }
-                bound = Some(run.kind);
+                bound = Some((run.kind, run.blend));
             }
 
             pass.set_bind_group(1, textures.bind_group(run.texture), &[]);

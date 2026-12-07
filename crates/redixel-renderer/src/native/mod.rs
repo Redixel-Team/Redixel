@@ -14,7 +14,7 @@ mod textures;
 
 use std::sync::Arc;
 
-use redixel_core::{Camera3d, InternalResolution, RedixelError, TextureId};
+use redixel_core::{Blend, Camera3d, InternalResolution, RedixelError, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use wgpu_types::{AdapterInfo, Backends, PresentMode};
 use winit::{dpi::PhysicalSize, window::Window};
@@ -133,6 +133,11 @@ impl Renderer {
     pub fn take_layers(&mut self, layers: &mut Layers) {
         self.layers.clear();
         layers.hand_over(&mut self.layers);
+    }
+
+    /// Sets how the 3D triangles queued next blend, until changed again.
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.geometry_3d.blend = blend;
     }
 
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {

@@ -1,5 +1,5 @@
 use redixel_core::{
-    FontId, InternalResolution, Layer, RedixelError, TextureId,
+    Blend, FontId, InternalResolution, Layer, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -20,6 +20,8 @@ use crate::text::{Fonts, Text};
 #[non_exhaustive]
 pub enum DrawCommand {
     ClearColor(Color),
+    /// How the 3D draws that follow blend. 2D draws carry their own.
+    Blend(Blend),
     Triangle3d {
         p1:    Vec3,
         p2:    Vec3,
@@ -386,6 +388,11 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn set_layer(&mut self, layer: Layer) {
         self.layers.select(layer);
+    }
+
+    fn set_blend(&mut self, blend: Blend) {
+        self.layers.set_blend(blend);
+        self.commands.push(DrawCommand::Blend(blend));
     }
 
     fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>) {

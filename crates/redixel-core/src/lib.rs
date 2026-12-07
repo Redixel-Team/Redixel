@@ -2,6 +2,7 @@
 //! `AudioManager` traits and `RedixelError`.
 
 pub mod audio;
+pub mod blend;
 pub mod camera;
 pub mod error;
 pub mod font;
@@ -13,6 +14,7 @@ pub mod resolution;
 pub mod texture;
 
 pub use audio::{AudioChannel, AudioConfig, AudioManager, MusicOptions, NoOpAudio, SoundId};
+pub use blend::Blend;
 pub use camera::{Camera2d, Camera3d, Projection, Ray};
 pub use error::RedixelError;
 pub use font::FontId;

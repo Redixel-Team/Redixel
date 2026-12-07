@@ -5,7 +5,7 @@ use std::{borrow::Borrow, iter, mem::ManuallyDrop, num::NonZeroU64, sync::Arc, t
 
 use hal::{Adapter as _, CommandEncoder as _, Device as _, Instance as _, Queue as _, Surface as _};
 use raw_window_handle::HasDisplayHandle as _;
-use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
+use redixel_core::{Blend, Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
 use redixel_math::{Color, Vec2};
 use redixel_profile as profile;
 use wgpu_hal as hal;
@@ -23,7 +23,7 @@ use super::{
 use crate::{
     config::{RendererConfig, uniforms_2d, uniforms_3d},
     decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba, decode_rgba},
-    geometry::Geometry,
+    geometry::{DrawRun, Geometry},
     layers::{LayerQueue, Layers},
     quad::{Batch2d, RunKind},
     shader::{DEPTH_FORMAT, GlobalUniforms},
@@ -941,7 +941,7 @@ unsafe fn begin_pass<A: hal::Api>(
     .map_err(gpu_err)
 }
 
-/// Records one indexed draw per texture run of `geometry`.
+/// Records one indexed draw per run of `geometry`, the additive ones last.
 ///
 /// # Safety
 ///
@@ -964,16 +964,18 @@ unsafe fn draw_3d<A: ApiExt>(
     }
 
     unsafe {
-        encoder.set_render_pipeline(&pipelines.triangles_3d);
         encoder.set_bind_group(&pipelines.layout, 0, globals, &[]);
         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(vertex.buffer(), 0, None));
         encoder.set_index_buffer(
             hal::BufferBinding::new_unchecked(index.buffer(), 0, None),
             wgt::IndexFormat::Uint32,
         );
-        for run in &geometry.runs {
-            encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);
-            encoder.draw_indexed(run.start, run.end - run.start, 0, 0, 1);
+        for blend in [Blend::Alpha, Blend::Additive] {
+            encoder.set_render_pipeline(pipelines.shapes.triangles_3d.get(blend));
+            for run in geometry.runs.iter().filter(|run: &&DrawRun| run.blend == blend) {
+                encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);
+                encoder.draw_indexed(run.start, run.end - run.start, 0, 0, 1);
+            }
         }
     }
 }
@@ -996,19 +998,19 @@ unsafe fn draw_2d<A: ApiExt>(
     (slot, queue): DrawnLayer<'_, A>,
 ) {
     let stream: &Stream<A> = &slot.stream;
-    let mut bound: Option<RunKind> = None;
+    let mut bound: Option<(RunKind, Blend)> = None;
 
     unsafe {
         encoder.set_bind_group(&pipelines.layout, 0, &slot.globals.group, &[]);
         for run in &queue.batch.runs {
-            if bound != Some(run.kind) {
+            if bound != Some((run.kind, run.blend)) {
                 match (run.kind, &stream.instance, &stream.vertex, &stream.index) {
                     (RunKind::Quads, Some(instance), _, _) => {
-                        encoder.set_render_pipeline(&pipelines.quads);
+                        encoder.set_render_pipeline(pipelines.shapes.quads.get(run.blend));
                         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(instance.buffer(), 0, None));
                     }
                     (RunKind::Triangles, _, Some(vertex), Some(index)) => {
-                        encoder.set_render_pipeline(&pipelines.triangles_2d);
+                        encoder.set_render_pipeline(pipelines.shapes.triangles_2d.get(run.blend));
                         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(vertex.buffer(), 0, None));
                         encoder.set_index_buffer(
                             hal::BufferBinding::new_unchecked(index.buffer(), 0, None),
@@ -1017,7 +1019,7 @@ unsafe fn draw_2d<A: ApiExt>(
                     }
                     _ => continue,
                 }
-                bound = Some(run.kind);
+                bound = Some((run.kind, run.blend));
             }
 
             encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);

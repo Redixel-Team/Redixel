@@ -4,15 +4,103 @@
 use std::borrow::Cow;
 
 use hal::Device as _;
-use redixel_core::{RedixelError, ScaleFilter};
+use redixel_core::{Blend, RedixelError, ScaleFilter};
 use wgpu_hal as hal;
 use wgpu_types as wgt;
 
 use super::api::gpu_err;
 use crate::{
     quad::QuadInstance,
-    shader::{GlobalUniforms, POST_SHADER_SRC, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, depth_2d, depth_3d},
+    shader::{
+        ByBlend, GlobalUniforms, POST_SHADER_SRC, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, blend_state, depth_2d,
+        depth_3d_for,
+    },
 };
+
+/// The pipelines that draw what the game queues, into a target of one format.
+pub(super) struct Shapes<A: hal::Api> {
+    pub(super) triangles_2d: ByBlend<A::RenderPipeline>,
+    pub(super) triangles_3d: ByBlend<A::RenderPipeline>,
+    pub(super) quads:        ByBlend<A::RenderPipeline>,
+}
+
+impl<A: hal::Api> Shapes<A> {
+    /// # Safety
+    ///
+    /// The shaders and `layout` were created on `device`.
+    unsafe fn new(
+        device: &A::Device,
+        shape_shader: &A::ShaderModule,
+        quad_shader: &A::ShaderModule,
+        layout: &A::PipelineLayout,
+        format: wgt::TextureFormat,
+    ) -> Result<Self, RedixelError> {
+        let vertices: [Option<hal::VertexBufferLayout<'_>>; 1] = [Some(hal::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode:    wgt::VertexStepMode::Vertex,
+            attributes:   &Vertex::ATTRIBUTES,
+        })];
+        let instances: [Option<hal::VertexBufferLayout<'_>>; 1] = [Some(hal::VertexBufferLayout {
+            array_stride: size_of::<QuadInstance>() as u64,
+            step_mode:    wgt::VertexStepMode::Instance,
+            attributes:   &QuadInstance::ATTRIBUTES,
+        })];
+
+        let triangles = |blend: Blend, depth: wgt::DepthStencilState| -> Result<A::RenderPipeline, RedixelError> {
+            let spec: PipelineSpec<'_, A> = PipelineSpec {
+                shader: shape_shader,
+                vertex_entry: "vs_main",
+                fragment_entry: "fs_main",
+                vertex_buffers: &vertices,
+                topology: wgt::PrimitiveTopology::TriangleList,
+                format,
+                blend: Some(blend_state(blend)),
+                depth: Some(depth),
+            };
+            unsafe { create_pipeline::<A>(device, layout, &spec) }
+        };
+        let quads = |blend: Blend| -> Result<A::RenderPipeline, RedixelError> {
+            let spec: PipelineSpec<'_, A> = PipelineSpec {
+                shader: quad_shader,
+                vertex_entry: "vs_quad",
+                fragment_entry: "fs_main",
+                vertex_buffers: &instances,
+                topology: wgt::PrimitiveTopology::TriangleStrip,
+                format,
+                blend: Some(blend_state(blend)),
+                depth: Some(depth_2d()),
+            };
+            unsafe { create_pipeline::<A>(device, layout, &spec) }
+        };
+
+        Ok(Self {
+            triangles_2d: ByBlend {
+                alpha:    triangles(Blend::Alpha, depth_2d())?,
+                additive: triangles(Blend::Additive, depth_2d())?,
+            },
+            triangles_3d: ByBlend {
+                alpha:    triangles(Blend::Alpha, depth_3d_for(Blend::Alpha))?,
+                additive: triangles(Blend::Additive, depth_3d_for(Blend::Additive))?,
+            },
+            quads:        ByBlend {
+                alpha:    quads(Blend::Alpha)?,
+                additive: quads(Blend::Additive)?,
+            },
+        })
+    }
+
+    /// # Safety
+    ///
+    /// No pending submission uses these pipelines.
+    unsafe fn destroy(self, device: &A::Device) {
+        for ByBlend { alpha, additive } in [self.triangles_2d, self.triangles_3d, self.quads] {
+            unsafe {
+                device.destroy_render_pipeline(alpha);
+                device.destroy_render_pipeline(additive);
+            }
+        }
+    }
+}
 
 pub(super) struct Pipelines<A: hal::Api> {
     shape_shader:              A::ShaderModule,
@@ -22,9 +110,7 @@ pub(super) struct Pipelines<A: hal::Api> {
     pub(super) texture_layout: A::BindGroupLayout,
     pub(super) layout:         A::PipelineLayout,
     pub(super) post_layout:    A::PipelineLayout,
-    pub(super) triangles_2d:   A::RenderPipeline,
-    pub(super) triangles_3d:   A::RenderPipeline,
-    pub(super) quads:          A::RenderPipeline,
+    pub(super) shapes:         Shapes<A>,
     pub(super) copy:           A::RenderPipeline,
     pub(super) sampler:        A::Sampler,
     linear_sampler:            A::Sampler,
@@ -38,7 +124,6 @@ impl<A: hal::Api> Pipelines<A> {
     pub(super) fn new(device: &A::Device, surface_format: wgt::TextureFormat) -> Result<Self, RedixelError> {
         let shape_shader: A::ShaderModule = create_shader::<A>(device, SHAPE_SHADER_SRC, "REDIXEL_SHAPE_SHADER")?;
         let quad_shader: A::ShaderModule = create_shader::<A>(device, QUAD_SHADER_SRC, "REDIXEL_QUAD_SHADER")?;
-
         let post_shader: A::ShaderModule = create_shader::<A>(device, POST_SHADER_SRC, "REDIXEL_POST_SHADER")?;
 
         // SAFETY: every descriptor is fully initialised, and each object is
@@ -104,59 +189,7 @@ impl<A: hal::Api> Pipelines<A> {
                 })
                 .map_err(gpu_err)?;
 
-            let vertices: [Option<hal::VertexBufferLayout<'_>>; 1] = [Some(hal::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode:    wgt::VertexStepMode::Vertex,
-                attributes:   &Vertex::ATTRIBUTES,
-            })];
-            let instances: [Option<hal::VertexBufferLayout<'_>>; 1] = [Some(hal::VertexBufferLayout {
-                array_stride: size_of::<QuadInstance>() as u64,
-                step_mode:    wgt::VertexStepMode::Instance,
-                attributes:   &QuadInstance::ATTRIBUTES,
-            })];
-
-            let triangles_2d: A::RenderPipeline = create_pipeline::<A>(
-                device,
-                &layout,
-                &PipelineSpec {
-                    shader:         &shape_shader,
-                    vertex_entry:   "vs_main",
-                    fragment_entry: "fs_main",
-                    vertex_buffers: &vertices,
-                    topology:       wgt::PrimitiveTopology::TriangleList,
-                    format:         surface_format,
-                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
-                    depth:          Some(depth_2d()),
-                },
-            )?;
-            let triangles_3d: A::RenderPipeline = create_pipeline::<A>(
-                device,
-                &layout,
-                &PipelineSpec {
-                    shader:         &shape_shader,
-                    vertex_entry:   "vs_main",
-                    fragment_entry: "fs_main",
-                    vertex_buffers: &vertices,
-                    topology:       wgt::PrimitiveTopology::TriangleList,
-                    format:         surface_format,
-                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
-                    depth:          Some(depth_3d()),
-                },
-            )?;
-            let quads: A::RenderPipeline = create_pipeline::<A>(
-                device,
-                &layout,
-                &PipelineSpec {
-                    shader:         &quad_shader,
-                    vertex_entry:   "vs_quad",
-                    fragment_entry: "fs_main",
-                    vertex_buffers: &instances,
-                    topology:       wgt::PrimitiveTopology::TriangleStrip,
-                    format:         surface_format,
-                    blend:          Some(wgt::BlendState::ALPHA_BLENDING),
-                    depth:          Some(depth_2d()),
-                },
-            )?;
+            let shapes: Shapes<A> = Shapes::new(device, &shape_shader, &quad_shader, &layout, surface_format)?;
             let copy: A::RenderPipeline = create_pipeline::<A>(
                 device,
                 &post_layout,
@@ -183,9 +216,7 @@ impl<A: hal::Api> Pipelines<A> {
                 texture_layout,
                 layout,
                 post_layout,
-                triangles_2d,
-                triangles_3d,
-                quads,
+                shapes,
                 copy,
                 sampler,
                 linear_sampler,
@@ -210,9 +241,7 @@ impl<A: hal::Api> Pipelines<A> {
             device.destroy_sampler(self.sampler);
             device.destroy_sampler(self.linear_sampler);
             device.destroy_render_pipeline(self.copy);
-            device.destroy_render_pipeline(self.triangles_2d);
-            device.destroy_render_pipeline(self.triangles_3d);
-            device.destroy_render_pipeline(self.quads);
+            self.shapes.destroy(device);
             device.destroy_pipeline_layout(self.layout);
             device.destroy_pipeline_layout(self.post_layout);
             device.destroy_bind_group_layout(self.texture_layout);

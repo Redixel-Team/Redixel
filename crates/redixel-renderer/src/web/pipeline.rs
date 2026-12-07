@@ -1,17 +1,18 @@
 use std::num::NonZeroU64;
 
+use redixel_core::Blend;
 use wgpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry,
-    BindingResource, BindingType, BlendState, Buffer, BufferBindingType, BufferDescriptor, BufferUsages,
-    ColorTargetState, ColorWrites, DepthStencilState, Device, FragmentState, FrontFace, MultisampleState,
-    PipelineLayout, PipelineLayoutDescriptor, PolygonMode, PrimitiveState, PrimitiveTopology, Queue, RenderPipeline,
+    BindingResource, BindingType, Buffer, BufferBindingType, BufferDescriptor, BufferUsages, ColorTargetState,
+    ColorWrites, DepthStencilState, Device, FragmentState, FrontFace, MultisampleState, PipelineLayout,
+    PipelineLayoutDescriptor, PolygonMode, PrimitiveState, PrimitiveTopology, Queue, RenderPipeline,
     RenderPipelineDescriptor, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat,
     VertexBufferLayout, VertexState, VertexStepMode,
 };
 
 use crate::{
     quad::QuadInstance,
-    shader::{GlobalUniforms, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, depth_2d, depth_3d},
+    shader::{ByBlend, GlobalUniforms, QUAD_SHADER_SRC, SHAPE_SHADER_SRC, Vertex, blend_state, depth_2d, depth_3d_for},
 };
 
 impl Vertex {
@@ -83,11 +84,11 @@ impl UniformBlock {
 ///
 /// [`TextureRegistry`]: crate::texture::TextureRegistry
 pub struct ShapePipeline {
-    pub pipeline_2d:       RenderPipeline,
-    pub pipeline_3d:       RenderPipeline,
-    pub pipeline_quads:    RenderPipeline,
-    pub bind_group_layout: BindGroupLayout,
-    pub globals_3d:        UniformBlock,
+    pub(crate) triangles_2d: ByBlend<RenderPipeline>,
+    pub(crate) triangles_3d: ByBlend<RenderPipeline>,
+    pub(crate) quads:        ByBlend<RenderPipeline>,
+    pub bind_group_layout:   BindGroupLayout,
+    pub globals_3d:          UniformBlock,
 }
 
 impl ShapePipeline {
@@ -139,64 +140,62 @@ impl ShapePipeline {
             ..Default::default()
         });
 
-        let pipeline_2d: RenderPipeline = Self::create_pipeline(
-            device,
-            &pipeline_layout,
-            surface_format,
-            "REDIXEL_SHAPE_PIPELINE_2D",
-            depth_2d(),
-            VertexStage {
-                shader:   &shader,
-                entry:    "vs_main",
-                buffer:   Vertex::layout(),
-                topology: PrimitiveTopology::TriangleList,
-            },
-        );
-
-        let pipeline_3d: RenderPipeline = Self::create_pipeline(
-            device,
-            &pipeline_layout,
-            surface_format,
-            "REDIXEL_SHAPE_PIPELINE_3D",
-            depth_3d(),
-            VertexStage {
-                shader:   &shader,
-                entry:    "vs_main",
-                buffer:   Vertex::layout(),
-                topology: PrimitiveTopology::TriangleList,
-            },
-        );
-
-        let pipeline_quads: RenderPipeline = Self::create_pipeline(
-            device,
-            &pipeline_layout,
-            surface_format,
-            "REDIXEL_QUAD_PIPELINE",
-            depth_2d(),
-            VertexStage {
-                shader:   &quad_shader,
-                entry:    "vs_quad",
-                buffer:   VertexBufferLayout {
-                    array_stride: std::mem::size_of::<QuadInstance>() as u64,
-                    step_mode:    VertexStepMode::Instance,
-                    attributes:   &QuadInstance::ATTRIBUTES,
+        let triangles = |blend: Blend, depth: DepthStencilState| -> RenderPipeline {
+            Self::create_pipeline(
+                device,
+                &pipeline_layout,
+                surface_format,
+                blend,
+                depth,
+                VertexStage {
+                    shader:   &shader,
+                    entry:    "vs_main",
+                    buffer:   Vertex::layout(),
+                    topology: PrimitiveTopology::TriangleList,
                 },
-                topology: PrimitiveTopology::TriangleStrip,
-            },
-        );
+            )
+        };
+        let quads = |blend: Blend| -> RenderPipeline {
+            Self::create_pipeline(
+                device,
+                &pipeline_layout,
+                surface_format,
+                blend,
+                depth_2d(),
+                VertexStage {
+                    shader:   &quad_shader,
+                    entry:    "vs_quad",
+                    buffer:   VertexBufferLayout {
+                        array_stride: std::mem::size_of::<QuadInstance>() as u64,
+                        step_mode:    VertexStepMode::Instance,
+                        attributes:   &QuadInstance::ATTRIBUTES,
+                    },
+                    topology: PrimitiveTopology::TriangleStrip,
+                },
+            )
+        };
 
         Self {
-            pipeline_2d,
-            pipeline_3d,
-            pipeline_quads,
+            triangles_2d: ByBlend {
+                alpha:    triangles(Blend::Alpha, depth_2d()),
+                additive: triangles(Blend::Additive, depth_2d()),
+            },
+            triangles_3d: ByBlend {
+                alpha:    triangles(Blend::Alpha, depth_3d_for(Blend::Alpha)),
+                additive: triangles(Blend::Additive, depth_3d_for(Blend::Additive)),
+            },
+            quads: ByBlend {
+                alpha:    quads(Blend::Alpha),
+                additive: quads(Blend::Additive),
+            },
             bind_group_layout,
             globals_3d,
         }
     }
 
-    /// Builds one shape pipeline. All of them share the layout, the fragment
-    /// stage and the blend state; they differ in `depth` and in the vertex
-    /// stage `vertex` describes.
+    /// Builds one shape pipeline. All of them share the layout and the fragment
+    /// stage; they differ in `blend`, in `depth` and in the vertex stage
+    /// `vertex` describes.
     ///
     /// None culls: `draw_triangle_3d` takes its corners in whatever order the
     /// caller supplies, so culling would silently drop triangles wound the
@@ -205,7 +204,7 @@ impl ShapePipeline {
         device: &Device,
         layout: &PipelineLayout,
         surface_format: TextureFormat,
-        label: &str,
+        blend: Blend,
         depth: DepthStencilState,
         vertex: VertexStage<'_>,
     ) -> RenderPipeline {
@@ -217,7 +216,7 @@ impl ShapePipeline {
         }: VertexStage<'_> = vertex;
 
         device.create_render_pipeline(&RenderPipelineDescriptor {
-            label:          Some(label),
+            label:          Some("REDIXEL_SHAPE_PIPELINE"),
             layout:         Some(layout),
             vertex:         VertexState {
                 module:              shader,
@@ -230,7 +229,7 @@ impl ShapePipeline {
                 entry_point:         Some("fs_main"),
                 targets:             &[Some(ColorTargetState {
                     format:     surface_format,
-                    blend:      Some(BlendState::ALPHA_BLENDING),
+                    blend:      Some(blend_state(blend)),
                     write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),

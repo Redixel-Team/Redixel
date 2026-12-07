@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
+use redixel_core::{Blend, Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{
@@ -229,6 +229,11 @@ impl Renderer {
         layers.hand_over(&mut self.queue.layers);
     }
 
+    /// Sets how the 3D triangles queued next blend, until changed again.
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.queue.batch_3d.set_blend(blend);
+    }
+
     /// Queues a filled triangle in the 3D world.
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         self.queue.batch_3d.draw_triangle_3d(p1, p2, p3, color);
@@ -351,11 +356,14 @@ impl Renderer {
                 }
             }
 
-            pass.set_pipeline(&self.pipeline.pipeline_3d);
             pass.set_bind_group(0, &self.pipeline.globals_3d.bind_group, &[]);
-            self.queue
-                .batch_3d
-                .flush(&self.device.device, &self.device.queue, &mut pass, &self.textures);
+            self.queue.batch_3d.flush(
+                &self.device.device,
+                &self.device.queue,
+                &mut pass,
+                &self.pipeline,
+                &self.textures,
+            );
 
             for (slot, queue) in self.layers.iter_mut().zip(self.queue.layers.drawn()) {
                 if queue.layer >= Layer::WORLD {

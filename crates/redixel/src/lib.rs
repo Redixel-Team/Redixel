@@ -20,7 +20,7 @@ pub use entry_point::__private;
 
 pub mod prelude {
     pub use redixel_core::{
-        AudioChannel, Camera2d, Camera3d, ClientId, FontId, Game, GameContext, InputAction, InputSource,
+        AudioChannel, Blend, Camera2d, Camera3d, ClientId, FontId, Game, GameContext, InputAction, InputSource,
         InternalResolution, KeyCode, KeyState, Layer, MouseButton, MusicOptions, NetworkChannel, NetworkEvent,
         NetworkManager, Projection, Ray, RedixelError, SERVER_ID, ScaleFilter, ScaleMode, SequenceBuffer, SoundId,
         TextureId,

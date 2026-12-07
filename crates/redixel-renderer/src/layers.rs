@@ -1,6 +1,6 @@
 //! The 2D queues of a frame, one per [`Layer`].
 
-use redixel_core::{Camera2d, Layer};
+use redixel_core::{Blend, Camera2d, Layer};
 
 use crate::quad::Batch2d;
 
@@ -19,6 +19,7 @@ pub(crate) struct LayerQueue {
 pub struct Layers {
     queues:  Vec<LayerQueue>,
     current: usize,
+    blend:   Blend,
 }
 
 impl Layers {
@@ -40,7 +41,15 @@ impl Layers {
     pub fn select(&mut self, layer: Layer) {
         if self.queues[self.current].layer != layer {
             self.current = self.position(layer);
+            self.set_blend(self.blend);
         }
+    }
+
+    /// Sets how the draws that follow blend, on whichever layer, until
+    /// [`clear`](Self::clear).
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.blend = blend;
+        self.batch().set_blend(blend);
     }
 
     /// Sets the camera `layer` is seen through.
@@ -86,12 +95,14 @@ impl Layers {
         self.clear();
     }
 
-    /// Empties every layer and selects [`Layer::WORLD`]. Cameras stay.
+    /// Empties every layer and selects [`Layer::WORLD`] and [`Blend::Alpha`].
+    /// Cameras stay.
     pub fn clear(&mut self) {
         for queue in &mut self.queues {
             queue.batch.clear();
         }
         self.current = self.position(Layer::WORLD);
+        self.blend = Blend::default();
     }
 
     /// Closes every batch, ready to be drawn.
@@ -112,6 +123,7 @@ impl Default for Layers {
         Self {
             queues:  vec![LayerQueue::default()],
             current: 0,
+            blend:   Blend::default(),
         }
     }
 }
@@ -178,6 +190,26 @@ mod tests {
 
         let cameras: Vec<Option<Camera2d>> = renderer.queues.iter().map(|q: &LayerQueue| q.camera).collect();
         assert_eq!(cameras, vec![None, Some(camera), None]);
+    }
+
+    #[test]
+    fn the_blend_follows_the_draws_across_layers() {
+        let mut layers: Layers = Layers::default();
+        let blends = |layers: &Layers| -> Vec<Blend> {
+            layers
+                .drawn()
+                .map(|queue: &LayerQueue| queue.batch.runs[0].blend)
+                .collect()
+        };
+
+        rect(&mut layers, Layer::WORLD);
+        layers.set_blend(Blend::Additive);
+        rect(&mut layers, Layer::UI);
+        assert_eq!(blends(&layers), vec![Blend::Alpha, Blend::Additive]);
+
+        layers.clear();
+        rect(&mut layers, Layer::UI);
+        assert_eq!(blends(&layers), vec![Blend::Alpha]);
     }
 
     #[test]

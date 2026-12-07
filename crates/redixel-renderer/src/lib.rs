@@ -15,7 +15,7 @@ mod shader;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
-pub use config::{DEFAULT_PRESENT_SPIN, RendererConfig};
+pub use config::{Cameras, DEFAULT_PRESENT_SPIN, RendererConfig};
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::Renderer;
 pub use quad::{Batch2d, QuadInstance};

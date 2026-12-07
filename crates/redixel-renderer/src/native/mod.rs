@@ -23,7 +23,7 @@ use self::{
     gpu::{Backend, FrameInput, Gpu},
 };
 use crate::{
-    config::RendererConfig,
+    config::{Cameras, RendererConfig},
     geometry::{Geometry, TRIANGLE_INDICES, triangle_vertices_3d},
     quad::Batch2d,
 };
@@ -34,6 +34,7 @@ use crate::{
 pub struct Renderer {
     gpu:         Box<dyn Backend>,
     clear:       Color,
+    cameras:     Cameras,
     batch_2d:    Batch2d,
     geometry_3d: Geometry,
 }
@@ -43,6 +44,7 @@ impl Renderer {
         Ok(Self {
             gpu:         open_backend(window, &config)?,
             clear:       Color::rgb(0.1, 0.2, 0.3),
+            cameras:     Cameras::default(),
             batch_2d:    Batch2d::default(),
             geometry_3d: Geometry::default(),
         })
@@ -90,6 +92,11 @@ impl Renderer {
         self.clear = color;
     }
 
+    /// Sets where frames are seen from, until changed again.
+    pub fn set_cameras(&mut self, cameras: Cameras) {
+        self.cameras = cameras;
+    }
+
     pub fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
         self.batch_2d.push_rect(position, size, color);
     }
@@ -129,6 +136,7 @@ impl Renderer {
         self.gpu.render(
             FrameInput {
                 clear:       self.clear,
+                cameras:     self.cameras,
                 batch_2d:    &mut self.batch_2d,
                 geometry_3d: &mut self.geometry_3d,
             },

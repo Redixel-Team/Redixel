@@ -1,14 +1,11 @@
 //! Renderer settings and the per-frame camera state derived from them,
 //! independent of any GPU API.
 
-use redixel_math::Mat4;
+use redixel_core::{Camera2d, Camera3d};
+use redixel_math::{Mat4, Vec2};
 use wgpu_types::{Backends, PresentMode};
 
 use crate::shader::GlobalUniforms;
-
-const CAMERA_FOV_Y_DEGREES: f32 = 60.0;
-const CAMERA_NEAR: f32 = 0.1;
-const CAMERA_FAR: f32 = 100.0;
 
 /// All renderer settings resolved from `config.json` by `redixel-runtime`
 /// and injected at construction time. The renderer never touches the config system.
@@ -38,42 +35,64 @@ impl Default for RendererConfig {
     }
 }
 
-/// Builds the 2D (orthographic, pixel space) and 3D (perspective) uniform
-/// blocks for a `w`×`h` surface at `time`, in that order.
+/// Where a frame is seen from. The default leaves 2D in surface pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Cameras {
+    pub camera_2d: Option<Camera2d>,
+    pub camera_3d: Camera3d,
+}
+
+/// Builds the 2D and 3D uniform blocks for a `w`×`h` surface at `time`, as seen
+/// by `cameras`, in that order.
 ///
 /// The matrices are rebuilt from the surface size every frame, which is what
 /// keeps geometry proportional across a resize without the resize path having
 /// to re-upload anything. `resolution` carries those same dimensions to the
 /// shader, where the projection is no help.
 ///
-/// `view` is the identity in both blocks: the engine has no camera transform
-/// yet, and 3D draw calls arrive already in view space.
-///
 /// `time` is seconds since startup, narrowed to `f32` — WGSL uniforms have no
 /// `f64`. Its resolution decays to about a millisecond after a couple of hours
 /// of uptime; an effect needing better than that wants the time reduced modulo
 /// a multiple of `TAU` by whoever renders, not a wider type.
-pub(crate) fn frame_uniforms(w: u32, h: u32, time: f32) -> (GlobalUniforms, GlobalUniforms) {
-    let resolution: [f32; 2] = [w as f32, h as f32];
-
-    let ortho: Mat4 = Mat4::orthographic(0.0, w as f32, h as f32, 0.0, -1.0, 1.0);
-    let uniforms_2d: GlobalUniforms = GlobalUniforms {
-        view: Mat4::IDENTITY.cols,
-        projection: ortho.cols,
-        resolution,
-        time,
-        _padding: 0.0,
+pub(crate) fn frame_uniforms(w: u32, h: u32, time: f32, cameras: &Cameras) -> (GlobalUniforms, GlobalUniforms) {
+    let surface: Vec2 = Vec2::new(w as f32, h as f32);
+    let uniforms = |view: Mat4, projection: Mat4| -> GlobalUniforms {
+        GlobalUniforms {
+            view: view.cols,
+            projection: projection.cols,
+            resolution: surface.to_array(),
+            time,
+            _padding: 0.0,
+        }
     };
 
-    let aspect: f32 = w as f32 / h as f32;
-    let perspective: Mat4 = Mat4::perspective(CAMERA_FOV_Y_DEGREES.to_radians(), aspect, CAMERA_NEAR, CAMERA_FAR);
-    let uniforms_3d: GlobalUniforms = GlobalUniforms {
-        view: Mat4::IDENTITY.cols,
-        projection: perspective.cols,
-        resolution,
-        time,
-        _padding: 0.0,
-    };
+    let view_2d: Mat4 = cameras
+        .camera_2d
+        .map_or(Mat4::IDENTITY, |camera: Camera2d| camera.view(surface));
+    let ortho: Mat4 = Mat4::orthographic(0.0, surface.x, surface.y, 0.0, -1.0, 1.0);
+    let projection_3d: Mat4 = cameras.camera_3d.projection_matrix(surface.x / surface.y);
 
-    (uniforms_2d, uniforms_3d)
+    (uniforms(view_2d, ortho), uniforms(cameras.camera_3d.view(), projection_3d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_cameras_2d_is_pixels_and_3d_is_view_space() {
+        let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) =
+            frame_uniforms(800, 600, 0.0, &Cameras::default());
+
+        assert_eq!(uniforms_2d.view, Mat4::IDENTITY.cols);
+        assert_eq!(
+            uniforms_2d.projection,
+            Mat4::orthographic(0.0, 800.0, 600.0, 0.0, -1.0, 1.0).cols
+        );
+        assert_eq!(uniforms_3d.view, Mat4::IDENTITY.cols);
+        assert_eq!(
+            uniforms_3d.projection,
+            Mat4::perspective(60.0_f32.to_radians(), 800.0 / 600.0, 0.1, 100.0).cols
+        );
+    }
 }

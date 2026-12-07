@@ -117,7 +117,7 @@ impl GeometryBuffers {
 /// Accumulates 3D triangles per frame, submitting them in as few indexed draw
 /// calls as the textures allow.
 ///
-/// Separate from the 2D [`Batch2d`] because it flushes against the perspective
+/// Separate from the 2D [`Batch2d`] because it flushes against the 3D
 /// camera and the depth-testing pipeline: mixing a `draw_rect` in would put a
 /// pixel-space rectangle through a 3D camera.
 pub struct MeshBatch {
@@ -131,11 +131,10 @@ impl MeshBatch {
         }
     }
 
-    /// Queues a filled triangle in 3D view space.
+    /// Queues a filled triangle in the 3D world.
     ///
-    /// - `p1`, `p2`, `p3` — the three vertices, in the perspective camera's
-    ///   view space (see [`redixel_math::Mat4::perspective`]). Winding is not
-    ///   significant; nothing is culled.
+    /// - `p1`, `p2`, `p3` — the three vertices. Winding is not significant;
+    ///   nothing is culled.
     /// - `color`          — RGBA fill colour
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         self.buffers.push(
@@ -145,9 +144,9 @@ impl MeshBatch {
         );
     }
 
-    /// Queues a textured triangle in 3D view space.
+    /// Queues a textured triangle in the 3D world.
     ///
-    /// - `points`  — the three vertices, in the perspective camera's view space
+    /// - `points`  — the three vertices
     /// - `uvs`     — the texture coordinate for each vertex, in the same order
     /// - `texture` — the image to sample
     /// - `tint`    — multiplied into every sampled texel; `Color::WHITE` is the no-op
@@ -174,7 +173,7 @@ impl MeshBatch {
     /// Uploads queued geometry and records the indexed draw calls.
     ///
     /// Must be called **inside** an active `RenderPass`, with the 3D pipeline
-    /// and perspective camera already bound. Clears the queue afterwards.
+    /// and 3D camera already bound. Clears the queue afterwards.
     pub fn flush(&mut self, device: &Device, queue: &Queue, pass: &mut RenderPass<'_>, textures: &TextureRegistry) {
         self.buffers.flush(device, queue, pass, textures);
     }

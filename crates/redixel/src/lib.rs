@@ -20,9 +20,9 @@ pub use entry_point::__private;
 
 pub mod prelude {
     pub use redixel_core::{
-        AudioChannel, ClientId, Game, GameContext, InputAction, InputSource, KeyCode, KeyState, MouseButton,
-        MusicOptions, NetworkChannel, NetworkEvent, NetworkManager, RedixelError, SERVER_ID, SequenceBuffer, SoundId,
-        TextureId,
+        AudioChannel, Camera2d, Camera3d, ClientId, Game, GameContext, InputAction, InputSource, KeyCode, KeyState,
+        MouseButton, MusicOptions, NetworkChannel, NetworkEvent, NetworkManager, Projection, Ray, RedixelError,
+        SERVER_ID, SequenceBuffer, SoundId, TextureId,
     };
     pub use redixel_math::{Color, Mat4, Vec2, Vec3};
     #[cfg(feature = "net")]

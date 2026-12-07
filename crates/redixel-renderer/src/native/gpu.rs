@@ -20,7 +20,7 @@ use super::{
     textures::{GpuTexture, Textures, Upload},
 };
 use crate::{
-    config::{RendererConfig, frame_uniforms},
+    config::{Cameras, RendererConfig, frame_uniforms},
     decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, checkerboard_rgba, decode_rgba},
     geometry::Geometry,
     quad::{Batch2d, RunKind},
@@ -211,6 +211,7 @@ impl<A: hal::Api> Depth<A> {
 /// What [`Gpu::render`] draws: the CPU-side batches, consumed and cleared.
 pub(super) struct FrameInput<'a> {
     pub(super) clear:       Color,
+    pub(super) cameras:     Cameras,
     pub(super) batch_2d:    &'a mut Batch2d,
     pub(super) geometry_3d: &'a mut Geometry,
 }
@@ -407,6 +408,7 @@ impl<A: ApiExt> Gpu<A> {
     fn record(
         &mut self,
         clear: Color,
+        cameras: &Cameras,
         batch_2d: &mut Batch2d,
         geometry_3d: &Geometry,
         time: f32,
@@ -445,7 +447,7 @@ impl<A: ApiExt> Gpu<A> {
 
             profile::phase("uniforms");
             let (uniforms_2d, uniforms_3d): (GlobalUniforms, GlobalUniforms) =
-                frame_uniforms(surface_config.extent.width, surface_config.extent.height, time);
+                frame_uniforms(surface_config.extent.width, surface_config.extent.height, time, cameras);
             write_mapped::<A>(device, &frame.globals_2d.buffer, bytemuck::bytes_of(&uniforms_2d))?;
             write_mapped::<A>(device, &frame.globals_3d.buffer, bytemuck::bytes_of(&uniforms_3d))?;
 
@@ -701,10 +703,11 @@ impl<A: ApiExt> Backend for Gpu<A> {
     fn render(&mut self, input: FrameInput<'_>, time: f32) -> Result<(), RedixelError> {
         let FrameInput {
             clear,
+            cameras,
             batch_2d,
             geometry_3d,
         } = input;
-        let drawn: Result<(), RedixelError> = self.record(clear, batch_2d, geometry_3d, time);
+        let drawn: Result<(), RedixelError> = self.record(clear, &cameras, batch_2d, geometry_3d, time);
         batch_2d.clear();
         geometry_3d.clear();
         drawn

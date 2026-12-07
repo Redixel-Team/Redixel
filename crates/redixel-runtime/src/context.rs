@@ -1,13 +1,14 @@
 use redixel_core::{
     RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
+    camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
     input::InputAction,
     net::{NetworkManager, NoOpNetwork},
 };
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_platform::InputManager;
-use redixel_renderer::Batch2d;
+use redixel_renderer::{Batch2d, Cameras};
 
 /// A draw command buffered during `on_render` and flushed by the runtime.
 ///
@@ -87,6 +88,7 @@ pub struct Context<A: InputAction> {
     next_texture_id: u32,
     next_sound_id: u32,
     volumes: AudioConfig,
+    pub(crate) cameras: Cameras,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
     pub(crate) batch_2d: Batch2d,
@@ -118,6 +120,7 @@ impl<A: InputAction> Context<A> {
             next_texture_id: 0,
             next_sound_id: 0,
             volumes: AudioConfig::default(),
+            cameras: Cameras::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
             batch_2d: Batch2d::default(),
@@ -354,6 +357,14 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.commands
             .retain(|c: &DrawCommand| !matches!(c, DrawCommand::ClearColor(..)));
         self.commands.push(DrawCommand::ClearColor(color));
+    }
+
+    fn set_camera_2d(&mut self, camera: Option<Camera2d>) {
+        self.cameras.camera_2d = camera;
+    }
+
+    fn set_camera_3d(&mut self, camera: Camera3d) {
+        self.cameras.camera_3d = camera;
     }
 
     fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {

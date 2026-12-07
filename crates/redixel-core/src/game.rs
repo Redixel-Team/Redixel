@@ -4,6 +4,8 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 use crate::{
     InputAction, InputSource, RedixelError,
     audio::{AudioChannel, MusicOptions, SoundId},
+    blend::Blend,
+    bloom::Bloom,
     camera::{Camera2d, Camera3d},
     font::FontId,
     layer::Layer,
@@ -249,6 +251,18 @@ pub trait GameContext<A: InputAction> {
     /// Within a layer whatever is drawn last lands on top; between layers their
     /// order decides, however the draws were interleaved.
     fn set_layer(&mut self, layer: Layer);
+
+    /// Sets how the draws that follow, 2D and 3D, combine with what is behind
+    /// them. Every frame starts on [`Blend::Alpha`].
+    fn set_blend(&mut self, blend: Blend);
+
+    /// Makes the brightest parts of the image glow. It persists across frames
+    /// until changed again.
+    ///
+    /// `None`, the default, costs nothing. While on, the image keeps colours
+    /// brighter than white, where the GPU can, so overlapping
+    /// [`Blend::Additive`] draws glow more the more light they add.
+    fn set_bloom(&mut self, bloom: Option<Bloom>);
 
     /// Sets where `layer` is seen from. It persists across frames until changed
     /// again, and applies to every draw of the frame on that layer, whether

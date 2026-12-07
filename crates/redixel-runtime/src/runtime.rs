@@ -12,7 +12,7 @@ use std::{
 #[cfg(not(feature = "audio"))]
 use redixel_core::NoOpAudio;
 use redixel_core::{
-    AudioConfig, AudioManager, Game, InternalResolution, Layer, RedixelError, TextureId, game::GameContext,
+    AudioConfig, AudioManager, Blend, Game, InternalResolution, Layer, RedixelError, TextureId, game::GameContext,
     net::NetworkManager,
 };
 #[cfg(feature = "net")]
@@ -354,6 +354,7 @@ impl<G: Game> Runtime<G> {
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
         sim.start()?;
         sim.context.set_layer(Layer::WORLD);
+        sim.context.set_blend(Blend::Alpha);
 
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
@@ -540,10 +541,15 @@ impl<G: Game> Runtime<G> {
             .renderer
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
+        state.renderer.set_bloom(state.sim.context.bloom);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
+        state.renderer.set_blend(Blend::Alpha);
         for cmd in state.sim.context.drain_commands() {
             match cmd {
+                DrawCommand::Blend(blend) => {
+                    state.renderer.set_blend(blend);
+                }
                 DrawCommand::ClearColor(c) => {
                     state.renderer.set_clear_color(c);
                 }

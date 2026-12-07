@@ -5,6 +5,7 @@
 //! shared by every backend. [`Renderer`] runs natively on `wgpu-hal` (Vulkan,
 //! Metal, DX12 or GLES) and on the web on `wgpu` (WebGPU or WebGL2).
 
+mod bloom;
 mod config;
 mod decode;
 mod geometry;

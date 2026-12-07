@@ -83,13 +83,18 @@ impl<A: hal::Api> Target<A> {
     }
 
     /// Records the barrier before the target is used as `to`:
-    /// `COLOR_TARGET` to draw into it, `RESOURCE` to sample it.
+    /// `COLOR_TARGET` to draw into it, `RESOURCE` to sample it. None is needed
+    /// when that is what it was last used as, since draws are ordered already.
     ///
     /// # Safety
     ///
     /// Called between render passes, and the recording is submitted in order
     /// with every other use of the target.
     pub(super) unsafe fn transition(&mut self, encoder: &mut A::CommandEncoder, to: wgt::TextureUses) {
+        if self.usage == to {
+            return;
+        }
+
         unsafe {
             encoder.transition_textures(iter::once(hal::TextureBarrier {
                 texture: &self.texture,

@@ -5,7 +5,7 @@ use std::{borrow::Borrow, iter, mem::ManuallyDrop, num::NonZeroU64, sync::Arc, t
 
 use hal::{Adapter as _, CommandEncoder as _, Device as _, Instance as _, Queue as _, Surface as _};
 use raw_window_handle::HasDisplayHandle as _;
-use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
+use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureId, Viewport};
 use redixel_math::{Color, Vec2};
 use redixel_profile as profile;
 use wgpu_hal as hal;
@@ -14,6 +14,7 @@ use winit::{dpi::PhysicalSize, window::Window};
 
 use super::{
     api::{ApiExt, create_buffer, gpu_err, write_mapped},
+    bloom::BloomChain,
     pipelines::Pipelines,
     present::{PresentJob, Presenter},
     stream::{Stream, StreamBuffer},
@@ -21,12 +22,13 @@ use super::{
     textures::{GpuTexture, Textures, Upload},
 };
 use crate::{
+    bloom::{BloomParams, glows},
     config::{RendererConfig, uniforms_2d, uniforms_3d},
     decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba, decode_rgba},
-    geometry::Geometry,
+    geometry::{DrawRun, Geometry},
     layers::{LayerQueue, Layers},
     quad::{Batch2d, RunKind},
-    shader::{DEPTH_FORMAT, GlobalUniforms},
+    shader::{DEPTH_FORMAT, GlobalUniforms, HDR_FORMAT},
 };
 
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -43,15 +45,15 @@ const FRAME_LATENCY: u32 = 4;
 /// each extra one delays input by a whole display refresh.
 const VSYNC_FRAME_LATENCY: u32 = 2;
 
-/// A uniform buffer and the group-0 bind group exposing it.
+/// A uniform buffer and the bind group exposing it.
 struct Uniform<A: hal::Api> {
     buffer: A::Buffer,
     group:  A::BindGroup,
 }
 
 impl<A: hal::Api> Uniform<A> {
-    fn new(device: &A::Device, layout: &A::BindGroupLayout, label: &str) -> Result<Self, RedixelError> {
-        let size: u64 = size_of::<GlobalUniforms>() as u64;
+    fn new(device: &A::Device, layout: &A::BindGroupLayout, size: usize, label: &str) -> Result<Self, RedixelError> {
+        let size: u64 = size as u64;
         let buffer: A::Buffer =
             create_buffer::<A>(device, label, size, wgt::BufferUses::UNIFORM | wgt::BufferUses::MAP_WRITE)?;
 
@@ -110,12 +112,13 @@ struct Frame<A: ApiExt> {
     used_views:  Vec<A::TextureView>,
     fence_value: hal::FenceValue,
     globals_3d:  Uniform<A>,
+    bloom:       Uniform<A>,
     stream_3d:   Stream<A>,
     layers:      Vec<LayerSlot<A>>,
 }
 
 impl<A: ApiExt> Frame<A> {
-    fn new(device: &A::Device, queue: &A::Queue, layout: &A::BindGroupLayout) -> Result<Self, RedixelError> {
+    fn new(device: &A::Device, queue: &A::Queue, pipelines: &Pipelines<A>) -> Result<Self, RedixelError> {
         // SAFETY: the encoder is created for the queue it submits to.
         let encoder: A::CommandEncoder = unsafe {
             device.create_command_encoder(&hal::CommandEncoderDescriptor {
@@ -130,7 +133,18 @@ impl<A: ApiExt> Frame<A> {
             used: Vec::new(),
             used_views: Vec::new(),
             fence_value: 0,
-            globals_3d: Uniform::new(device, layout, "REDIXEL_GLOBALS_3D")?,
+            globals_3d: Uniform::new(
+                device,
+                &pipelines.globals_layout,
+                size_of::<GlobalUniforms>(),
+                "REDIXEL_GLOBALS_3D",
+            )?,
+            bloom: Uniform::new(
+                device,
+                &pipelines.params_layout,
+                size_of::<BloomParams>(),
+                "REDIXEL_BLOOM_PARAMS",
+            )?,
             stream_3d: Stream::default(),
             layers: Vec::new(),
         })
@@ -145,7 +159,7 @@ impl<A: ApiExt> Frame<A> {
     ) -> Result<(), RedixelError> {
         while self.layers.len() < count {
             self.layers.push(LayerSlot {
-                globals: Uniform::new(device, layout, "REDIXEL_GLOBALS_2D")?,
+                globals: Uniform::new(device, layout, size_of::<GlobalUniforms>(), "REDIXEL_GLOBALS_2D")?,
                 stream:  Stream::default(),
             });
         }
@@ -175,6 +189,7 @@ impl<A: ApiExt> Frame<A> {
         unsafe {
             self.recycle(device);
             self.globals_3d.destroy(device);
+            self.bloom.destroy(device);
             self.stream_3d.destroy(device);
             for layer in self.layers {
                 layer.globals.destroy(device);
@@ -261,6 +276,7 @@ pub(super) trait Backend: Send {
     /// the device cannot hold is refused, leaving the game rendering straight to
     /// the window.
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) -> Option<InternalResolution>;
+    fn set_bloom(&mut self, bloom: Option<Bloom>);
     fn surface_size(&self) -> (u32, u32);
     fn adapter_info(&self) -> &wgt::AdapterInfo;
     fn present_mode(&self) -> wgt::PresentMode;
@@ -284,7 +300,10 @@ pub(super) struct Gpu<A: ApiExt> {
     depth:          ManuallyDrop<Depth<A>>,
     depth_fresh:    bool,
     resolution:     Option<InternalResolution>,
+    bloom:          Option<Bloom>,
     scene:          Option<Target<A>>,
+    bloom_chain:    Option<BloomChain<A>>,
+    hdr_format:     wgt::TextureFormat,
     fence:          ManuallyDrop<A::Fence>,
     last_submitted: hal::FenceValue,
     surface_config: hal::SurfaceConfiguration,
@@ -344,6 +363,16 @@ impl<A: ApiExt> Gpu<A> {
             surface_config.present_mode
         );
 
+        // SAFETY: the adapter is open.
+        let hdr: hal::TextureFormatCapabilities = unsafe { exposed.adapter.texture_format_capabilities(HDR_FORMAT) };
+        let hdr_format: wgt::TextureFormat = if hdr.contains(
+            hal::TextureFormatCapabilities::COLOR_ATTACHMENT_BLEND | hal::TextureFormatCapabilities::SAMPLED_LINEAR,
+        ) {
+            HDR_FORMAT
+        } else {
+            surface_config.format
+        };
+
         // SAFETY: plain object creation on the device just opened.
         let fence: A::Fence = unsafe { device.create_fence() }.map_err(gpu_err)?;
         let mut upload_encoder: A::CommandEncoder = unsafe {
@@ -356,7 +385,7 @@ impl<A: ApiExt> Gpu<A> {
 
         let pipelines: Pipelines<A> = Pipelines::new(&device, surface_config.format)?;
         let frames: Vec<Frame<A>> = (0..FRAMES_IN_FLIGHT)
-            .map(|_| Frame::new(&device, &queue, &pipelines.globals_layout))
+            .map(|_| Frame::new(&device, &queue, &pipelines))
             .collect::<Result<Vec<Frame<A>>, RedixelError>>()?;
         let depth: Depth<A> = Depth::new(&device, surface_config.extent)?;
 
@@ -392,7 +421,10 @@ impl<A: ApiExt> Gpu<A> {
             depth: ManuallyDrop::new(depth),
             depth_fresh: true,
             resolution: None,
+            bloom: None,
             scene: None,
+            bloom_chain: None,
+            hdr_format,
             fence: ManuallyDrop::new(fence),
             last_submitted,
             surface_config,
@@ -470,46 +502,96 @@ impl<A: ApiExt> Gpu<A> {
         }
     }
 
-    /// Replaces the texture frames are drawn into after a change of resolution.
+    /// Rebuilds what frames are drawn into, after a change of resolution, of
+    /// window size, or of whether there is bloom.
     fn rebuild_scene(&mut self) {
-        let scene: Option<Target<A>> = self.resolution.and_then(|resolution: InternalResolution| {
-            self.create_scene(resolution)
-                .inspect_err(|e: &RedixelError| log::error!("Cannot render at {resolution:?}: {e}"))
-                .ok()
-        });
-
         self.join_present();
-        // SAFETY: the queue is idle, so neither the old scene nor its depth
-        // buffer is in use.
+
+        // SAFETY: the queue is idle, so nothing replaced here is in use.
         unsafe {
             let _ = self.queue.wait_for_idle();
-            if let Some(old) = std::mem::replace(&mut self.scene, scene) {
-                old.destroy(&self.device);
+            self.drop_scene();
+
+            if let Err(e) = self.create_scene() {
+                log::error!("Cannot render off-screen, so drawing straight to the window: {e}");
+                self.drop_scene();
             }
+
+            let format: wgt::TextureFormat = match (&self.scene, self.bloom) {
+                (Some(_), Some(_)) => self.hdr_format,
+                _ => self.surface_config.format,
+            };
+            if let Err(e) = self.pipelines.set_shapes_format(&self.device, format) {
+                log::error!("Pipeline recreation failed: {e}");
+            }
+
             self.rebuild_depth();
         }
     }
 
-    /// Creates the texture a game at `resolution` draws into.
-    fn create_scene(&self, resolution: InternalResolution) -> Result<Target<A>, RedixelError> {
-        let InternalResolution {
-            width, height, filter, ..
-        }: InternalResolution = resolution;
-        if width > self.max_texture || height > self.max_texture {
-            return Err(gpu_err(format!("the GPU's limit is {}", self.max_texture)));
+    /// Creates the texture frames are drawn into, and what blooms it, if the
+    /// game asked for anything that needs them.
+    ///
+    /// # Safety
+    ///
+    /// The queue is idle.
+    unsafe fn create_scene(&mut self) -> Result<(), RedixelError> {
+        if self.resolution.is_none() && self.bloom.is_none() {
+            return Ok(());
         }
 
-        Target::new(
+        let (extent, filter): (wgt::Extent3d, ScaleFilter) = match self.resolution {
+            Some(InternalResolution {
+                width, height, filter, ..
+            }) => (
+                wgt::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                filter,
+            ),
+            None => (self.surface_config.extent, ScaleFilter::Nearest),
+        };
+        if extent.width > self.max_texture || extent.height > self.max_texture {
+            return Err(gpu_err(format!("the GPU's size limit is {}", self.max_texture)));
+        }
+
+        let format: wgt::TextureFormat = match self.bloom {
+            Some(_) => self.hdr_format,
+            None => self.surface_config.format,
+        };
+        let scene: &Target<A> = self.scene.insert(Target::new(
             &self.device,
-            wgt::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            self.surface_config.format,
+            extent,
+            format,
             &self.pipelines.texture_layout,
             self.pipelines.sampler(filter),
-        )
+        )?);
+
+        if self.bloom.is_some() {
+            let chain: &mut BloomChain<A> = match &mut self.bloom_chain {
+                Some(chain) => chain,
+                none => none.insert(BloomChain::new(&self.device, &self.pipelines, self.hdr_format)?),
+            };
+            unsafe { chain.retarget(&self.device, &self.pipelines, scene)? };
+        }
+
+        Ok(())
+    }
+
+    /// # Safety
+    ///
+    /// The queue is idle.
+    unsafe fn drop_scene(&mut self) {
+        unsafe {
+            if let Some(chain) = &mut self.bloom_chain {
+                chain.release(&self.device);
+            }
+            if let Some(scene) = self.scene.take() {
+                scene.destroy(&self.device);
+            }
+        }
     }
 
     /// Destroys every view of a swapchain image: the cached ones and those the
@@ -545,7 +627,9 @@ impl<A: ApiExt> Gpu<A> {
             frames,
             current,
             resolution,
+            bloom,
             scene,
+            bloom_chain,
             textures,
             pipelines,
             depth,
@@ -564,6 +648,7 @@ impl<A: ApiExt> Gpu<A> {
         let Some(surface) = surface.as_ref() else {
             return Ok(());
         };
+        let bloom: Option<Bloom> = bloom.filter(|_: &Bloom| scene.is_some());
 
         profile::phase("wait_fence");
         let frame: &mut Frame<A> = &mut frames[*current];
@@ -585,6 +670,11 @@ impl<A: ApiExt> Gpu<A> {
             for (slot, queue) in frame.layers.iter().zip(layers.drawn()) {
                 let globals_2d: GlobalUniforms = uniforms_2d(width, height, time, queue.camera);
                 write_mapped::<A>(device, &slot.globals.buffer, bytemuck::bytes_of(&globals_2d))?;
+            }
+
+            if let (Some(bloom), Some(chain)) = (bloom, bloom_chain.as_ref()) {
+                let params: BloomParams = BloomParams::new(bloom, chain.level_count());
+                write_mapped::<A>(device, &frame.bloom.buffer, bytemuck::bytes_of(&params))?;
             }
 
             profile::phase("buffer_upload");
@@ -697,16 +787,33 @@ impl<A: ApiExt> Gpu<A> {
                 geometry_3d,
             );
             for layer in frame.layers.iter().zip(layers.drawn()) {
-                if layer.1.layer >= Layer::WORLD {
+                if layer.1.layer >= Layer::WORLD && glows(bloom, layer.1.layer) {
                     draw_2d(&mut frame.encoder, pipelines, textures, layer);
                 }
             }
 
             frame.encoder.end_render_pass();
 
-            if let (Some(scene), Some(resolution)) = (scene, resolution) {
+            if let (Some(scene), Some(chain), Some(_)) = (scene.as_mut(), bloom_chain, bloom) {
+                chain.record(&mut frame.encoder, scene, &frame.bloom.group)?;
+
+                begin_pass::<A>(&mut frame.encoder, extent, &scene.view, None, Some(&depth.view))?;
+                for layer in frame.layers.iter().zip(layers.drawn()) {
+                    if !glows(bloom, layer.1.layer) {
+                        draw_2d(&mut frame.encoder, pipelines, textures, layer);
+                    }
+                }
+                frame.encoder.end_render_pass();
+            }
+
+            if let Some(scene) = scene {
                 let window: Vec2 = Vec2::new(surface_config.extent.width as f32, surface_config.extent.height as f32);
-                let Viewport { position, size }: Viewport = resolution.viewport(window);
+                let whole: Viewport = Viewport {
+                    position: Vec2::ZERO,
+                    size:     window,
+                };
+                let Viewport { position, size }: Viewport =
+                    resolution.map_or(whole, |resolution: InternalResolution| resolution.viewport(window));
 
                 scene.transition(&mut frame.encoder, wgt::TextureUses::RESOURCE);
                 begin_pass::<A>(&mut frame.encoder, surface_config.extent, view, Some(Color::BLACK), None)?;
@@ -809,8 +916,7 @@ impl<A: ApiExt> Backend for Gpu<A> {
         self.surface_config.extent.height = new_size.height;
         self.join_present();
 
-        // SAFETY: the queue is idle, so neither the swapchain nor the old
-        // depth attachment is in use.
+        // SAFETY: the queue is idle, so the swapchain is not in use.
         unsafe {
             let _ = self.queue.wait_for_idle();
             self.drop_surface_views();
@@ -819,8 +925,10 @@ impl<A: ApiExt> Backend for Gpu<A> {
             {
                 log::error!("Surface reconfiguration failed: {e}");
             }
+        }
 
-            self.rebuild_depth();
+        if self.resolution.is_none() || self.scene.is_none() {
+            self.rebuild_scene();
         }
     }
 
@@ -831,6 +939,14 @@ impl<A: ApiExt> Backend for Gpu<A> {
         }
 
         resolution.filter(|_: &InternalResolution| self.scene.is_some())
+    }
+
+    fn set_bloom(&mut self, bloom: Option<Bloom>) {
+        let toggled: bool = self.bloom.is_some() != bloom.is_some();
+        self.bloom = bloom;
+        if toggled {
+            self.rebuild_scene();
+        }
     }
 
     fn surface_size(&self) -> (u32, u32) {
@@ -873,8 +989,9 @@ impl<A: ApiExt> Drop for Gpu<A> {
             }
             ManuallyDrop::take(&mut self.textures).destroy(&self.device);
             ManuallyDrop::take(&mut self.depth).destroy(&self.device);
-            if let Some(scene) = self.scene.take() {
-                scene.destroy(&self.device);
+            self.drop_scene();
+            if let Some(chain) = self.bloom_chain.take() {
+                chain.destroy(&self.device);
             }
             ManuallyDrop::take(&mut self.pipelines).destroy(&self.device);
             self.device.destroy_fence(ManuallyDrop::take(&mut self.fence));
@@ -911,7 +1028,7 @@ fn surface_view(config: &hal::SurfaceConfiguration) -> hal::TextureViewDescripto
 /// # Safety
 ///
 /// Both views are in their attachment state.
-unsafe fn begin_pass<A: hal::Api>(
+pub(super) unsafe fn begin_pass<A: hal::Api>(
     encoder: &mut A::CommandEncoder,
     extent: wgt::Extent3d,
     view: &A::TextureView,
@@ -956,7 +1073,7 @@ unsafe fn begin_pass<A: hal::Api>(
     .map_err(gpu_err)
 }
 
-/// Records one indexed draw per texture run of `geometry`.
+/// Records one indexed draw per run of `geometry`, the additive ones last.
 ///
 /// # Safety
 ///
@@ -979,16 +1096,18 @@ unsafe fn draw_3d<A: ApiExt>(
     }
 
     unsafe {
-        encoder.set_render_pipeline(&pipelines.triangles_3d);
         encoder.set_bind_group(&pipelines.layout, 0, globals, &[]);
         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(vertex.buffer(), 0, None));
         encoder.set_index_buffer(
             hal::BufferBinding::new_unchecked(index.buffer(), 0, None),
             wgt::IndexFormat::Uint32,
         );
-        for run in &geometry.runs {
-            encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);
-            encoder.draw_indexed(run.start, run.end - run.start, 0, 0, 1);
+        for blend in [Blend::Alpha, Blend::Additive] {
+            encoder.set_render_pipeline(pipelines.shapes.triangles_3d.get(blend));
+            for run in geometry.runs.iter().filter(|run: &&DrawRun| run.blend == blend) {
+                encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);
+                encoder.draw_indexed(run.start, run.end - run.start, 0, 0, 1);
+            }
         }
     }
 }
@@ -1011,19 +1130,19 @@ unsafe fn draw_2d<A: ApiExt>(
     (slot, queue): DrawnLayer<'_, A>,
 ) {
     let stream: &Stream<A> = &slot.stream;
-    let mut bound: Option<RunKind> = None;
+    let mut bound: Option<(RunKind, Blend)> = None;
 
     unsafe {
         encoder.set_bind_group(&pipelines.layout, 0, &slot.globals.group, &[]);
         for run in &queue.batch.runs {
-            if bound != Some(run.kind) {
+            if bound != Some((run.kind, run.blend)) {
                 match (run.kind, &stream.instance, &stream.vertex, &stream.index) {
                     (RunKind::Quads, Some(instance), _, _) => {
-                        encoder.set_render_pipeline(&pipelines.quads);
+                        encoder.set_render_pipeline(pipelines.shapes.quads.get(run.blend));
                         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(instance.buffer(), 0, None));
                     }
                     (RunKind::Triangles, _, Some(vertex), Some(index)) => {
-                        encoder.set_render_pipeline(&pipelines.triangles_2d);
+                        encoder.set_render_pipeline(pipelines.shapes.triangles_2d.get(run.blend));
                         encoder.set_vertex_buffer(0, hal::BufferBinding::new_unchecked(vertex.buffer(), 0, None));
                         encoder.set_index_buffer(
                             hal::BufferBinding::new_unchecked(index.buffer(), 0, None),
@@ -1032,7 +1151,7 @@ unsafe fn draw_2d<A: ApiExt>(
                     }
                     _ => continue,
                 }
-                bound = Some(run.kind);
+                bound = Some((run.kind, run.blend));
             }
 
             encoder.set_bind_group(&pipelines.layout, 1, textures.group(run.texture), &[]);

@@ -6,7 +6,7 @@
 
 use std::mem::offset_of;
 
-use redixel_core::TextureId;
+use redixel_core::{Blend, TextureId};
 use redixel_math::{Color, Vec2};
 use wgpu_types::{VertexAttribute, VertexFormat};
 
@@ -81,12 +81,13 @@ pub enum RunKind {
     Triangles,
 }
 
-/// A contiguous stretch of one kind sharing one texture: instance indices for
+/// A contiguous stretch of one kind sharing one texture and blend: instance indices for
 /// [`RunKind::Quads`], index-buffer indices for [`RunKind::Triangles`].
 #[derive(Debug, Clone, Copy)]
 pub struct Run2d {
     pub kind:    RunKind,
     pub texture: Option<TextureId>,
+    pub blend:   Blend,
     pub start:   u32,
     pub end:     u32,
 }
@@ -100,9 +101,15 @@ pub struct Batch2d {
     pub(crate) indices:  Vec<u32>,
     pub(crate) quads:    Vec<QuadInstance>,
     pub(crate) runs:     Vec<Run2d>,
+    blend:               Blend,
 }
 
 impl Batch2d {
+    /// Sets how what is queued next blends, until [`clear`](Self::clear).
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.blend = blend;
+    }
+
     /// Queues a filled rectangle; see `SpriteBatch::draw_rect`.
     pub fn push_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
         self.push_quad(QuadInstance::new(position, size, color, [0.0, 0.0], [0.0, 0.0]), None);
@@ -152,7 +159,7 @@ impl Batch2d {
         }
     }
 
-    /// Makes the last run one of `kind` and `texture`, opening a new one when
+    /// Makes the last run one of `kind`, `texture` and the current blend, opening a new one when
     /// it is not.
     ///
     /// The open run's `end` is left stale and only written when the run is
@@ -162,7 +169,7 @@ impl Batch2d {
         if self
             .runs
             .last()
-            .is_some_and(|run: &Run2d| run.kind == kind && run.texture == texture)
+            .is_some_and(|run: &Run2d| run.kind == kind && run.texture == texture && run.blend == self.blend)
         {
             return;
         }
@@ -172,6 +179,7 @@ impl Batch2d {
         self.runs.push(Run2d {
             kind,
             texture,
+            blend: self.blend,
             start,
             end: start,
         });
@@ -204,12 +212,13 @@ impl Batch2d {
         self.runs.is_empty()
     }
 
-    /// Empties every queue, keeping their capacity.
+    /// Empties every queue, keeping their capacity, and resets the blend.
     pub fn clear(&mut self) {
         self.vertices.clear();
         self.indices.clear();
         self.quads.clear();
         self.runs.clear();
+        self.blend = Blend::default();
     }
 }
 
@@ -266,6 +275,21 @@ mod tests {
         rect(&mut batch, None);
         rect(&mut batch, Some(TextureId::new(0)));
         assert_eq!(spans(&mut batch), vec![(RunKind::Quads, 0, 1), (RunKind::Quads, 1, 2)]);
+    }
+
+    #[test]
+    fn blend_change_splits_a_run_until_the_batch_is_cleared() {
+        let mut batch: Batch2d = Batch2d::default();
+        rect(&mut batch, None);
+        batch.set_blend(Blend::Additive);
+        rect(&mut batch, None);
+        rect(&mut batch, None);
+        assert_eq!(spans(&mut batch), vec![(RunKind::Quads, 0, 1), (RunKind::Quads, 1, 3)]);
+        assert_eq!(batch.runs[1].blend, Blend::Additive);
+
+        batch.clear();
+        rect(&mut batch, None);
+        assert_eq!(batch.runs[0].blend, Blend::Alpha);
     }
 
     #[test]

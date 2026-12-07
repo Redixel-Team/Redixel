@@ -5,6 +5,7 @@
 //! native targets use [`crate::native`] instead.
 
 mod batch;
+mod bloom;
 mod device;
 mod pipeline;
 mod post;

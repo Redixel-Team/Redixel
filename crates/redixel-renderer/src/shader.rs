@@ -4,8 +4,10 @@
 
 use std::mem::offset_of;
 
+use redixel_core::Blend;
 use wgpu_types::{
-    CompareFunction, DepthBiasState, DepthStencilState, StencilState, TextureFormat, VertexAttribute, VertexFormat,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, DepthBiasState, DepthStencilState,
+    StencilState, TextureFormat, VertexAttribute, VertexFormat,
 };
 
 /// Draws triangles and quads from a per-vertex colour and texture coordinate,
@@ -18,6 +20,14 @@ pub(crate) const QUAD_SHADER_SRC: &str = include_str!("../shaders/quad.wgsl");
 
 /// The full-screen passes.
 pub(crate) const POST_SHADER_SRC: &str = include_str!("../shaders/post.wgsl");
+
+/// The bloom passes.
+pub(crate) const BLOOM_SHADER_SRC: &str =
+    concat!(include_str!("../shaders/post.wgsl"), include_str!("../shaders/bloom.wgsl"));
+
+/// What bloom keeps the scene in, where the GPU can: colours brighter than
+/// white survive in it.
+pub(crate) const HDR_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 pub(crate) const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 
@@ -92,6 +102,62 @@ pub(crate) fn depth_3d() -> DepthStencilState {
         depth_compare:       Some(CompareFunction::LessEqual),
         stencil:             StencilState::default(),
         bias:                DepthBiasState::default(),
+    }
+}
+
+/// Depth state for 3D geometry that blends with `blend`. Additive geometry is
+/// tested but not written: light hides nothing.
+pub(crate) fn depth_3d_for(blend: Blend) -> DepthStencilState {
+    DepthStencilState {
+        depth_write_enabled: Some(blend != Blend::Additive),
+        ..depth_3d()
+    }
+}
+
+/// How `blend` combines a fragment with the target.
+pub(crate) fn blend_state(blend: Blend) -> BlendState {
+    match blend {
+        Blend::Additive => BlendState {
+            color: BlendComponent {
+                src_factor: BlendFactor::SrcAlpha,
+                dst_factor: BlendFactor::One,
+                operation:  BlendOperation::Add,
+            },
+            alpha: KEEP_ALPHA,
+        },
+        _ => BlendState::ALPHA_BLENDING,
+    }
+}
+
+/// Leaves the target's alpha alone.
+const KEEP_ALPHA: BlendComponent = BlendComponent {
+    src_factor: BlendFactor::Zero,
+    dst_factor: BlendFactor::One,
+    operation:  BlendOperation::Add,
+};
+
+/// Adds a pass's colour to the target.
+pub(crate) const GLOW_BLEND: BlendState = BlendState {
+    color: BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation:  BlendOperation::Add,
+    },
+    alpha: KEEP_ALPHA,
+};
+
+/// One of something for each [`Blend`].
+pub(crate) struct ByBlend<T> {
+    pub(crate) alpha:    T,
+    pub(crate) additive: T,
+}
+
+impl<T> ByBlend<T> {
+    pub(crate) fn get(&self, blend: Blend) -> &T {
+        match blend {
+            Blend::Additive => &self.additive,
+            _ => &self.alpha,
+        }
     }
 }
 

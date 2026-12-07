@@ -2,7 +2,7 @@
 //! [`Geometry`] queue that coalesces consecutive triangles sharing a texture
 //! into one draw run. Owns no GPU resources.
 
-use redixel_core::TextureId;
+use redixel_core::{Blend, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 
 use crate::shader::Vertex;
@@ -38,11 +38,12 @@ pub(crate) fn triangle_vertices_3d(points: [Vec3; 3], uvs: [Vec2; 3], color: Col
     })
 }
 
-/// A contiguous slice of the index buffer sharing one texture, and so
+/// A contiguous slice of the index buffer sharing one texture and blend, and so
 /// submittable as a single draw call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrawRun {
     pub(crate) texture: Option<TextureId>,
+    pub(crate) blend:   Blend,
     pub(crate) start:   u32,
     pub(crate) end:     u32,
 }
@@ -56,11 +57,13 @@ pub(crate) struct Geometry {
     pub(crate) vertices: Vec<Vertex>,
     pub(crate) indices:  Vec<u32>,
     pub(crate) runs:     Vec<DrawRun>,
+    /// How what is pushed next blends.
+    pub(crate) blend:    Blend,
 }
 
 impl Geometry {
     /// Appends `vertices` and the `indices` referencing them, rebasing each
-    /// index onto the geometry already queued and recording its texture.
+    /// index onto the geometry already queued and recording its texture and blend.
     ///
     /// Indices arrive relative to the primitive's own first vertex, so a
     /// primitive never has to know how much geometry precedes it; this is the
@@ -76,8 +79,13 @@ impl Geometry {
         let end: u32 = self.indices.len() as u32;
 
         match self.runs.last_mut() {
-            Some(run) if run.texture == texture => run.end = end,
-            _ => self.runs.push(DrawRun { texture, start, end }),
+            Some(run) if run.texture == texture && run.blend == self.blend => run.end = end,
+            _ => self.runs.push(DrawRun {
+                texture,
+                blend: self.blend,
+                start,
+                end,
+            }),
         }
     }
 

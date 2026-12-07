@@ -25,20 +25,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `Layer` and `GameContext::set_layer`: any number of 2D layers, drawn in ascending order, each with its own camera. Layers below zero draw behind the 3D scene; draws land on `Layer::WORLD` unless told otherwise.
 - **Core:** text, with `GameContext::load_font`, `draw_text` and `measure_text`: any TrueType or OpenType font, on any layer and at any size. Scripts that need shaping, such as Arabic, are not supported.
 - **Core:** `GameContext::set_internal_resolution`: renders the game at a fixed resolution, scaled to the window without distortion. On desktop, the `renderer.internal_*` settings choose the initial one.
+- **Core:** `Blend` and `GameContext::set_blend`: additive blending for fire, lasers and other lights, in 2D and 3D.
+- **Core:** `Bloom` and `GameContext::set_bloom`: makes the brightest parts of the image glow, on the layers the game chooses. Off by default, at no cost.
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
-- **Examples:** `sprite` moves its 2D camera with the arrow keys, mouse wheel, Q and E, and L moves the hearts to the interface layer, T shows text and R renders at a low resolution.
+- **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text` and `set_internal_resolution` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend` and `set_bloom` as required methods. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.
 - **Renderer:** the crate's modules are private; everything public is re-exported at the root under the same names (`redixel_renderer::Vertex` rather than `redixel_renderer::pipeline::Vertex`). The CPU-side types (`Vertex`, `GlobalUniforms`, `Batch2d`, `QuadInstance`, `RendererConfig`) no longer depend on `wgpu`, only on `wgpu-types`.
 - **Runtime, Math, Tooling:** `Backends`, `PresentMode`, `AdapterInfo` and `Color` come from `wgpu-types`, the crate `wgpu` re-exports them from, so the types are unchanged. `redixel-runtime` and `fps-bench` no longer depend on `wgpu`, and `redixel-math`'s `wgpu` feature pulls in only `wgpu-types`.
 - **Core:** `RedixelError::Gpu`, for failures reported as text by a graphics backend.
-- **Renderer:** `DrawQueue`, `MeshBatch`, `ShapePipeline`, `TextureRegistry`, `UniformBlock` and `Renderer::draw_queue_mut` exist only on the web, where the renderer is still built on `wgpu`. `RendererConfig` gains public `present_spin` and `internal_resolution` fields. Breaking for direct `redixel-renderer` consumers.
+- **Renderer:** `DrawQueue`, `MeshBatch`, `ShapePipeline`, `TextureRegistry`, `UniformBlock` and `Renderer::draw_queue_mut` exist only on the web, where the renderer is still built on `wgpu`. `MeshBatch::flush` takes the `ShapePipeline`, whose pipelines are now private. `RendererConfig` gains public `present_spin` and `internal_resolution` fields. Breaking for direct `redixel-renderer` consumers.
 - **Tooling:** `fps-bench` measures each round for 2 seconds instead of 300 frames, which at thousands of FPS spanned a couple of display refreshes and swung with any compositor stall. It also reports the p99 frame time and the 1% low (`median_p99_frame_ms`, `median_low_1pct_fps`), and allocations per frame (`allocs_per_frame`, `bytes_per_frame`) instead of per window; `measure_frames` becomes `measure_ms`.
 - **Core:** native builds no longer depend on `wgpu`; the renderer enables `redixel-core`'s `wgpu` feature, and with it the `wgpu` error variants, only on the web.
 

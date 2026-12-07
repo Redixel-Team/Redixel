@@ -82,6 +82,7 @@ enum Action {
     ToggleLayer,
     ToggleText,
     ToggleResolution,
+    ToggleLights,
 }
 
 #[derive(Default)]
@@ -94,6 +95,7 @@ struct Sprite {
     font:      Option<FontId>,
     show_text: bool,
     low_res:   bool,
+    lights:    bool,
 }
 
 impl Sprite {
@@ -103,7 +105,8 @@ impl Sprite {
     /// with no camera at all.
     ///
     /// L moves the hearts to the interface layer, which the camera leaves still.
-    /// T shows some text, and R renders everything at [`LOW_RESOLUTION`].
+    /// T shows some text, R renders everything at [`LOW_RESOLUTION`], and B
+    /// lights it up, with bloom.
     fn move_camera(&mut self, ctx: &mut dyn GameContext<Action>) {
         let dt: f32 = ctx.delta_time() as f32;
         let axis = |negative: Action, positive: Action| -> f32 {
@@ -121,6 +124,10 @@ impl Sprite {
         if ctx.input().just_pressed(Action::ToggleResolution) {
             self.low_res = !self.low_res;
             ctx.set_internal_resolution(self.low_res.then_some(LOW_RESOLUTION));
+        }
+        if ctx.input().just_pressed(Action::ToggleLights) {
+            self.lights = !self.lights;
+            ctx.set_bloom(self.lights.then(Bloom::default));
         }
 
         self.camera.position += pan * (PAN_SPEED * dt);
@@ -173,6 +180,29 @@ impl Sprite {
                 texture,
             );
         }
+    }
+
+    /// Draws additive lights: a beam crossing the cube, which hides the half
+    /// behind it, and three overlapping squares that add up to white.
+    fn draw_lights(&self, ctx: &mut dyn GameContext<Action>) {
+        let (near, far): (f32, f32) = (CAMERA_DISTANCE - 2.0, CAMERA_DISTANCE + 2.0);
+        let corners: [Vec3; 4] = [
+            Vec3::new(-2.0, 0.1, near),
+            Vec3::new(-2.0, -0.1, near),
+            Vec3::new(2.0, 0.1, far),
+            Vec3::new(2.0, -0.1, far),
+        ];
+        let bottom: f32 = ctx.surface_height() as f32 - HEART_MARGIN;
+
+        ctx.set_blend(Blend::Additive);
+        ctx.draw_triangle_3d(corners[0], corners[1], corners[2], Color::rgb(0.2, 0.6, 1.0));
+        ctx.draw_triangle_3d(corners[1], corners[3], corners[2], Color::rgb(0.2, 0.6, 1.0));
+
+        for (step, color) in [(0.0, Color::RED), (0.5, Color::GREEN), (1.0, Color::BLUE)] {
+            let position: Vec2 = Vec2::new(HEART_MARGIN, bottom - 2.0 * HEART_SIZE) + Vec2::splat(step * HEART_SIZE);
+            ctx.draw_rect(position, Vec2::splat(HEART_SIZE), color);
+        }
+        ctx.set_blend(Blend::Alpha);
     }
 
     /// Draws the frame rate in the top-right corner of the interface, and a
@@ -240,6 +270,7 @@ impl Game for Sprite {
         ctx.input_mut().bind(Action::ToggleLayer, KeyCode::KeyL.into());
         ctx.input_mut().bind(Action::ToggleText, KeyCode::KeyT.into());
         ctx.input_mut().bind(Action::ToggleResolution, KeyCode::KeyR.into());
+        ctx.input_mut().bind(Action::ToggleLights, KeyCode::KeyB.into());
         log::info!("sprite::on_start");
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));
@@ -263,6 +294,10 @@ impl Game for Sprite {
 
         if let Some(texture) = self.crate_tex {
             self.draw_cube(ctx, texture);
+        }
+
+        if self.lights {
+            self.draw_lights(ctx);
         }
 
         if let Some(texture) = self.heart_tex {

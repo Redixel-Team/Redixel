@@ -5,12 +5,16 @@ use wgpu::{
     Adapter, AdapterInfo, BackendOptions, Backends, Device, ExperimentalFeatures, Extent3d, Features, Instance,
     InstanceDescriptor, InstanceFlags, MemoryBudgetThresholds, MemoryHints, PowerPreference, PresentMode, Queue,
     RequestAdapterOptions, Surface, SurfaceCapabilities, SurfaceColorSpace, SurfaceConfiguration, Texture,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, Trace,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureFormatFeatureFlags, TextureFormatFeatures,
+    TextureUsages, TextureView, TextureViewDescriptor, Trace,
     wgt::{DeviceDescriptor, SurfaceConfiguration as WgtSurfaceConfiguration},
 };
 use winit::{dpi::PhysicalSize, window::Window};
 
-use crate::{config::RendererConfig, shader::DEPTH_FORMAT};
+use crate::{
+    config::RendererConfig,
+    shader::{DEPTH_FORMAT, HDR_FORMAT},
+};
 
 /// Owns the WGPU logical device, presentation surface, and submission queue.
 ///
@@ -26,6 +30,9 @@ pub(crate) struct GpuDevice {
     pub(crate) config:       SurfaceConfiguration,
     pub(crate) depth_view:   TextureView,
     pub(crate) adapter_info: AdapterInfo,
+    /// What bloom keeps the scene in: [`HDR_FORMAT`], or the surface's own
+    /// format where the adapter cannot blend or filter that.
+    pub(crate) hdr_format:   TextureFormat,
 }
 
 impl GpuDevice {
@@ -44,7 +51,15 @@ impl GpuDevice {
 
         let depth_view: TextureView = Self::create_depth_view(&device, config.width, config.height);
 
+        let hdr: TextureFormatFeatures = adapter.get_texture_format_features(HDR_FORMAT);
+        let hdr_usable: bool = hdr.allowed_usages.contains(TextureUsages::RENDER_ATTACHMENT)
+            && hdr
+                .flags
+                .contains(TextureFormatFeatureFlags::BLENDABLE | TextureFormatFeatureFlags::FILTERABLE);
+        let hdr_format: TextureFormat = if hdr_usable { HDR_FORMAT } else { config.format };
+
         Ok(Self {
+            hdr_format,
             device,
             queue,
             config,

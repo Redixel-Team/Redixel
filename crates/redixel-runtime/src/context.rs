@@ -1,5 +1,5 @@
 use redixel_core::{
-    FontId, InternalResolution, Layer, RedixelError, TextureId,
+    Blend, Bloom, FontId, InternalResolution, Layer, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -20,6 +20,8 @@ use crate::text::{Fonts, Text};
 #[non_exhaustive]
 pub enum DrawCommand {
     ClearColor(Color),
+    /// How the 3D draws that follow blend. 2D draws carry their own.
+    Blend(Blend),
     Triangle3d {
         p1:    Vec3,
         p2:    Vec3,
@@ -91,6 +93,7 @@ pub struct Context<A: InputAction> {
     next_sound_id: u32,
     volumes: AudioConfig,
     pub(crate) internal_resolution: Option<InternalResolution>,
+    pub(crate) bloom: Option<Bloom>,
     pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
@@ -125,6 +128,7 @@ impl<A: InputAction> Context<A> {
             next_sound_id: 0,
             volumes: AudioConfig::default(),
             internal_resolution: None,
+            bloom: None,
             camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
@@ -386,6 +390,15 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn set_layer(&mut self, layer: Layer) {
         self.layers.select(layer);
+    }
+
+    fn set_blend(&mut self, blend: Blend) {
+        self.layers.set_blend(blend);
+        self.commands.push(DrawCommand::Blend(blend));
+    }
+
+    fn set_bloom(&mut self, bloom: Option<Bloom>) {
+        self.bloom = bloom;
     }
 
     fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>) {

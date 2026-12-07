@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use redixel_core::{Camera3d, InternalResolution, Layer, RedixelError, TextureId, Viewport};
+use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureId, Viewport};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{
     AdapterInfo, CommandEncoder, CommandEncoderDescriptor,
     CurrentSurfaceTexture::{Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation},
     LoadOp, Operations, PresentMode, RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
-    RenderPassDescriptor, StoreOp, Surface, SurfaceTexture, TextureView, TextureViewDescriptor,
+    RenderPassDescriptor, StoreOp, Surface, SurfaceTexture, TextureFormat, TextureView, TextureViewDescriptor,
 };
 use winit::{
     dpi::PhysicalSize,
@@ -16,12 +16,14 @@ use winit::{
 
 use super::{
     batch::{Batch2dBuffers, MeshBatch},
+    bloom::BloomChain,
     device::GpuDevice,
     pipeline::{ShapePipeline, UniformBlock},
     post::{PostPipelines, Target, begin_post_pass},
     texture::TextureRegistry,
 };
 use crate::{
+    bloom::glows,
     config::{RendererConfig, uniforms_2d, uniforms_3d},
     layers::Layers,
     shader::GlobalUniforms,
@@ -46,15 +48,18 @@ struct LayerSlot {
 /// 1. The `draw_*` methods (or `draw_queue_mut()`) fill `layers` and `batch_3d`
 /// 2. `render()` flushes the depth-tested 3D batch between the 2D layers below and above it, and presents
 pub struct Renderer {
-    device:     GpuDevice,
-    pipeline:   ShapePipeline,
-    textures:   TextureRegistry,
-    queue:      DrawQueue,
-    post:       PostPipelines,
-    resolution: Option<InternalResolution>,
-    scene:      Option<Target>,
-    layers:     Vec<LayerSlot>,
-    camera_3d:  Camera3d,
+    device:        GpuDevice,
+    pipeline:      ShapePipeline,
+    textures:      TextureRegistry,
+    queue:         DrawQueue,
+    post:          PostPipelines,
+    resolution:    Option<InternalResolution>,
+    bloom:         Option<Bloom>,
+    scene:         Option<Target>,
+    bloom_chain:   Option<BloomChain>,
+    shapes_format: TextureFormat,
+    layers:        Vec<LayerSlot>,
+    camera_3d:     Camera3d,
 }
 
 impl Renderer {
@@ -65,6 +70,7 @@ impl Renderer {
 
         let textures: TextureRegistry = TextureRegistry::new(&device.device, &device.queue);
         let pipeline: ShapePipeline = ShapePipeline::new(&device.device, device.config.format, textures.layout());
+        let shapes_format: TextureFormat = device.config.format;
         let post: PostPipelines = PostPipelines::new(&device.device, device.config.format, textures.layout());
 
         Ok(Self {
@@ -72,7 +78,10 @@ impl Renderer {
             pipeline,
             post,
             resolution: None,
+            bloom: None,
             scene: None,
+            bloom_chain: None,
+            shapes_format,
             textures,
             queue: DrawQueue {
                 clear:    Color::rgb(0.1, 0.2, 0.3),
@@ -123,10 +132,13 @@ impl Renderer {
         self.device.resume(window)
     }
 
-    /// Resizes the swap chain. Call whenever the window surface changes.
+    /// Resizes the swap chain. Call whenever the window surface changes. A
+    /// scene at an internal resolution stays as it is.
     pub fn resize(&mut self, new_size: PhysicalSize<u32>) {
         self.device.resize(new_size);
-        self.resize_depth();
+        if self.resolution.is_none() || self.scene.is_none() {
+            self.rebuild_scene();
+        }
     }
 
     /// Renders at `resolution`, scaled to the window, until changed again, and
@@ -140,25 +152,60 @@ impl Renderer {
         resolution.filter(|_: &InternalResolution| self.scene.is_some())
     }
 
-    /// Replaces the texture frames are drawn into after a change of resolution.
+    /// Makes the brightest parts of the image glow, until changed again.
+    pub fn set_bloom(&mut self, bloom: Option<Bloom>) {
+        let toggled: bool = self.bloom.is_some() != bloom.is_some();
+        self.bloom = bloom;
+        if toggled {
+            self.rebuild_scene();
+        }
+    }
+
+    /// Rebuilds what frames are drawn into, after a change of resolution, of
+    /// window size, or of whether there is bloom.
     fn rebuild_scene(&mut self) {
-        let resolution: Option<InternalResolution> = self.resolution;
+        let size: (u32, u32) = self
+            .resolution
+            .map_or(self.surface_size(), |r: InternalResolution| (r.width, r.height));
         let max: u32 = self.device.device.limits().max_texture_dimension_2d;
-        let fits = |r: &InternalResolution| -> bool { r.width <= max && r.height <= max };
-        if resolution.is_some_and(|r: InternalResolution| !fits(&r)) {
-            log::error!("Cannot render at {resolution:?}: the GPU's limit is {max}");
+        let fits: bool = size.0 <= max && size.1 <= max;
+        let wanted: bool = self.resolution.is_some() || self.bloom.is_some();
+        if wanted && !fits {
+            log::error!("Cannot render off-screen, so drawing straight to the window: the GPU's size limit is {max}");
         }
 
-        self.scene = resolution.filter(fits).map(|r: InternalResolution| {
+        let format: TextureFormat = match self.bloom {
+            Some(_) if fits => self.device.hdr_format,
+            _ => self.device.config.format,
+        };
+        let filter: ScaleFilter = self
+            .resolution
+            .map_or(ScaleFilter::Nearest, |r: InternalResolution| r.filter);
+        self.scene = (wanted && fits).then(|| {
             Target::new(
                 &self.device.device,
-                (r.width, r.height),
-                self.device.config.format,
+                size,
+                format,
                 self.textures.layout(),
-                self.post.sampler(r.filter),
+                self.post.sampler(filter),
             )
         });
-        self.resize_depth();
+
+        if let (Some(scene), Some(_)) = (&self.scene, self.bloom) {
+            let chain: &mut BloomChain = self
+                .bloom_chain
+                .get_or_insert_with(|| BloomChain::new(&self.device.device, self.textures.layout(), format));
+            chain.retarget(&self.device.device, self.textures.layout(), &self.post, scene, size);
+        }
+
+        if self.shapes_format != format {
+            self.pipeline = ShapePipeline::new(&self.device.device, format, self.textures.layout());
+            self.layers.clear();
+            self.shapes_format = format;
+        }
+
+        let (width, height): (u32, u32) = self.render_size();
+        self.device.resize_depth(width, height);
     }
 
     /// The size everything is drawn at: the scene's, when there is one.
@@ -167,11 +214,6 @@ impl Renderer {
             (Some(_), Some(resolution)) => (resolution.width, resolution.height),
             _ => self.surface_size(),
         }
-    }
-
-    fn resize_depth(&mut self) {
-        let (width, height): (u32, u32) = self.render_size();
-        self.device.resize_depth(width, height);
     }
 
     /// Returns the current surface size in pixels.
@@ -229,6 +271,13 @@ impl Renderer {
         layers.hand_over(&mut self.queue.layers);
     }
 
+    /// Sets how what is queued next blends: 2D until the next
+    /// [`render`](Self::render), 3D until changed again.
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.queue.layers.set_blend(blend);
+        self.queue.batch_3d.set_blend(blend);
+    }
+
     /// Queues a filled triangle in the 3D world.
     pub fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
         self.queue.batch_3d.draw_triangle_3d(p1, p2, p3, color);
@@ -275,8 +324,9 @@ impl Renderer {
     /// 1. Uploads the frame's global uniforms
     /// 2. Begins the render pass (clear colour + depth)
     /// 3. Flushes the layers below zero, the 3D batch, then the other layers
-    /// 4. Scales the result to the window, when rendering at an internal resolution
-    /// 5. Submits commands and presents
+    /// 4. Adds the glow and the layers drawn over it, when there is bloom
+    /// 5. Copies the result to the window, when rendering off-screen
+    /// 6. Submits commands and presents
     ///
     /// The uniform upload is driven from here rather than left to the caller so
     /// no frame can be presented against a stale surface size. The queues are
@@ -309,6 +359,8 @@ impl Renderer {
         let mut encoder: CommandEncoder = self.device.device.create_command_encoder(&CommandEncoderDescriptor {
             label: Some("REDIXEL_ENCODER"),
         });
+
+        let bloom: Option<Bloom> = self.bloom.filter(|_: &Bloom| self.scene.is_some());
 
         {
             let clear: wgpu::Color = self.queue.clear.into();
@@ -351,14 +403,17 @@ impl Renderer {
                 }
             }
 
-            pass.set_pipeline(&self.pipeline.pipeline_3d);
             pass.set_bind_group(0, &self.pipeline.globals_3d.bind_group, &[]);
-            self.queue
-                .batch_3d
-                .flush(&self.device.device, &self.device.queue, &mut pass, &self.textures);
+            self.queue.batch_3d.flush(
+                &self.device.device,
+                &self.device.queue,
+                &mut pass,
+                &self.pipeline,
+                &self.textures,
+            );
 
             for (slot, queue) in self.layers.iter_mut().zip(self.queue.layers.drawn()) {
-                if queue.layer >= Layer::WORLD {
+                if queue.layer >= Layer::WORLD && glows(bloom, queue.layer) {
                     pass.set_bind_group(0, &slot.globals.bind_group, &[]);
                     slot.buffers.flush(
                         &self.device.device,
@@ -372,9 +427,56 @@ impl Renderer {
             }
         }
 
-        if let (Some(scene), Some(resolution)) = (&self.scene, self.resolution) {
+        if let (Some(scene), Some(chain), Some(params)) = (&self.scene, &self.bloom_chain, bloom) {
+            chain.record(&self.device.queue, &mut encoder, &scene.view, params);
+
+            let mut pass: RenderPass<'_> = encoder.begin_render_pass(&RenderPassDescriptor {
+                label: Some("REDIXEL_OVERLAY_PASS"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view:           &scene.view,
+                    depth_slice:    None,
+                    resolve_target: None,
+                    ops:            Operations {
+                        load:  LoadOp::Load,
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view:        &self.device.depth_view,
+                    depth_ops:   Some(Operations {
+                        load:  LoadOp::Clear(1.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+
+            for (slot, queue) in self.layers.iter_mut().zip(self.queue.layers.drawn()) {
+                if !glows(bloom, queue.layer) {
+                    pass.set_bind_group(0, &slot.globals.bind_group, &[]);
+                    slot.buffers.flush(
+                        &self.device.device,
+                        &self.device.queue,
+                        &mut pass,
+                        &self.pipeline,
+                        &self.textures,
+                        &queue.batch,
+                    );
+                }
+            }
+        }
+
+        if let Some(scene) = &self.scene {
             let (width, height): (u32, u32) = self.surface_size();
-            let Viewport { position, size }: Viewport = resolution.viewport(Vec2::new(width as f32, height as f32));
+            let window: Vec2 = Vec2::new(width as f32, height as f32);
+            let whole: Viewport = Viewport {
+                position: Vec2::ZERO,
+                size:     window,
+            };
+            let Viewport { position, size }: Viewport = self
+                .resolution
+                .map_or(whole, |resolution: InternalResolution| resolution.viewport(window));
 
             let mut pass: RenderPass<'_> = begin_post_pass(&mut encoder, &view, LoadOp::Clear(wgpu::Color::BLACK));
             pass.set_pipeline(&self.post.copy);

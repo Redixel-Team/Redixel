@@ -1,15 +1,18 @@
 # Redixel Configuration Guide
 
-This document details the configuration options available for the **Redixel** engine. The configuration is stored in a JSON file (typically `config.json` or `settings.json`) and is loaded at runtime.
+This document details the configuration options available for the **Redixel** engine. The configuration is read at startup from `config/config.json`, resolved **relative to the process's working directory** — so run games from the repository root. Any missing or malformed key falls back to its default.
+
+> **Desktop only.** The browser has no filesystem and mobile apps start in their own working directory, so on Web, Android and iOS the file is never found and every value below uses its default.
 
 ## Structure Overview
 
-The configuration is divided into four main sections:
+The configuration is divided into five main sections:
 
 1.  **[app](#app)**: General application metadata.
-2.  **[window](#window)**: Display and windowing settings.
-3.  **[renderer](#renderer)**: Graphics API and presentation logic.
-4.  **[audio](#audio)**: Master and per-channel volume.
+2.  **[engine](#engine)**: Simulation timing.
+3.  **[window](#window)**: Display and windowing settings.
+4.  **[renderer](#renderer)**: Graphics API and presentation logic.
+5.  **[audio](#audio)**: Master and per-channel volume.
 
 ---
 
@@ -17,9 +20,9 @@ The configuration is divided into four main sections:
 
 General application settings.
 
-| Field  | Type   | Description                                                                                            |
-| :----- | :----- | :----------------------------------------------------------------------------------------------------- |
-| `name` | String | The name of the application. This typically appears in the operating system's taskbar or process list. |
+| Field  | Type   | Description                                                                                        |
+| :----- | :----- | :------------------------------------------------------------------------------------------------- |
+| `name` | String | The name of the application, shown in the window title (followed by the live FPS) and the taskbar. |
 
 **Example:**
 
@@ -31,16 +34,35 @@ General application settings.
 
 ---
 
+### `engine`
+
+Settings for the fixed-update simulation loop.
+
+| Field      | Type  | Description                                                                                                                                            |
+| :--------- | :---- | :----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tickrate` | Float | Rate in Hz of `on_fixed_update`, independent of the render framerate (default `60.0`). A networked client adopts the server's tickrate once connected. |
+
+**Example:**
+
+```json
+"engine": {
+    "tickrate": 60.0
+}
+```
+
+---
+
 ### `window`
 
 Settings controlling the application window dimensions and behavior.
 
-| Field        | Type    | Description                                                    |
-| :----------- | :------ | :------------------------------------------------------------- |
-| `width`      | Integer | The initial width of the window in pixels.                     |
-| `height`     | Integer | The initial height of the window in pixels.                    |
-| `fullscreen` | Boolean | `true` to start in fullscreen mode, `false` for windowed mode. |
-| `target_fps` | Float   | The target frames-per-second cap for the update loop.          |
+| Field                    | Type    | Description                                                                                                                                                                                                                                                                                                   |
+| :----------------------- | :------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `width`                  | Integer | The initial width of the window in pixels.                                                                                                                                                                                                                                                                    |
+| `height`                 | Integer | The initial height of the window in pixels.                                                                                                                                                                                                                                                                   |
+| `fullscreen`             | Boolean | `true` to start in fullscreen mode, `false` for windowed mode.                                                                                                                                                                                                                                                |
+| `target_fps`             | Float   | Cap on the render loop's frames per second (`0` uncaps it). Ignored on the web, where the browser paces frames.                                                                                                                                                                                               |
+| `event_pump_interval_us` | Integer | How long, in microseconds, frames may run back to back before window events are dispatched again (default `500` on desktop). Input is at most this late; below `1 000 000 / value` FPS it changes nothing. `0` returns to the event loop after every frame, which costs about a dozen system calls per frame. Ignored on Windows and the web. |
 
 **Example:**
 
@@ -49,7 +71,8 @@ Settings controlling the application window dimensions and behavior.
     "width": 1280,
     "height": 720,
     "fullscreen": false,
-    "target_fps": 60.0
+    "target_fps": 60.0,
+    "event_pump_interval_us": 500
 }
 ```
 
@@ -59,11 +82,15 @@ Settings controlling the application window dimensions and behavior.
 
 Technical settings for the graphics backend.
 
-**Note:** The values in this section are **integer mappings** that correspond directly to the underlying graphics library's enums (e.g., `wgpu::Backends` and `wgpu::PresentMode`).
+**Note:** `backend` and `present_mode` are **integer mappings** that correspond directly to the underlying graphics library's enums (e.g., `wgpu_types::Backends` and `wgpu_types::PresentMode`).
+
+#### `avoid_gpu_irq_cpus`
+
+Boolean, `true` by default on Linux and ignored elsewhere. Moves the frame thread off the CPUs that service the GPU's interrupts, read from `/proc/interrupts`. A GPU raises thousands of interrupts a second while frames are in flight, and a frame thread placed on the CPU that services them can run its frame work at half speed for the whole session. `false` leaves the thread wherever the scheduler puts it.
 
 #### `backend`
 
-Determines which Graphics API (driver) the engine uses to render.
+Determines which Graphics API (driver) the engine uses to render. Natively the engine tries Vulkan, Metal, DX12 and OpenGL in that order, skipping any this value excludes or the platform lacks, and falls back to the next when one fails to start.
 
 | Value | Backend API    | Description                                                                |
 | :---- | :------------- | :------------------------------------------------------------------------- |
@@ -75,6 +102,13 @@ Determines which Graphics API (driver) the engine uses to render.
 | **5** | **WebGPU**     | Forces the WebGPU backend (Browser/Wasm).                                  |
 | **6** | **Primary**    | Selects the primary backend for the platform.                              |
 | **7** | **Secondary**  | Selects the secondary/fallback backend.                                    |
+
+#### `internal_width`, `internal_height`
+
+Integers, `0` by default. When both are set, the game renders at this resolution and the result is scaled to the window without distortion, with black bars where the proportions differ. A game that calls `GameContext::set_internal_resolution` overrides them, and does so on every platform.
+
+- `internal_scaling`: `"fit"` (default) for as large as fits, or `"integer"` for the largest whole multiple, which keeps pixel art even.
+- `internal_filter`: `"nearest"` (default) for hard-edged pixels, or `"linear"` for smooth ones.
 
 #### `present_mode`
 
@@ -89,12 +123,22 @@ Determines how the engine synchronizes with the display (VSync behavior).
 | **4** | **Immediate**   | **(No VSync)**. Images are presented immediately. Lowest latency, but screen tearing will occur.                                    |
 | **5** | **Mailbox**     | **(Fast VSync)**. The system waits for VSync but constantly replaces the queued image with the newest one. Low latency, no tearing. |
 
+#### `present_spin`
+
+Boolean, `true` by default on desktop and `false` on Android and iOS. Native renderers present each frame on a dedicated thread; with this on, the frame thread busy-waits for at most 2 ms for the previous present instead of sleeping, which saves the wake-up latency at the cost of a busy core while waiting. The web build ignores it.
+
 **Example:**
 
 ```json
 "renderer": {
     "present_mode": 0,
-    "backend": 0
+    "backend": 0,
+    "avoid_gpu_irq_cpus": true,
+    "present_spin": true,
+    "internal_width": 0,
+    "internal_height": 0,
+    "internal_scaling": "fit",
+    "internal_filter": "nearest"
 }
 ```
 

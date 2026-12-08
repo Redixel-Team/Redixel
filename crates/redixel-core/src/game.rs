@@ -1,19 +1,24 @@
-use winit::{event::MouseButton, keyboard::KeyCode};
-
 use redixel_math::{Color, Vec2, Vec3};
+use winit::{event::MouseButton, keyboard::KeyCode};
 
 use crate::{
     InputAction, InputSource, RedixelError,
     audio::{AudioChannel, MusicOptions, SoundId},
+    blend::Blend,
+    bloom::Bloom,
+    camera::{Camera2d, Camera3d},
+    font::FontId,
+    layer::Layer,
     net::NetworkManager,
+    resolution::InternalResolution,
     texture::{TextureFilter, TextureId},
 };
 
 /// The entry point for user game logic.
 ///
 /// The associated type `Action` is your game's input action enum. The engine
-/// is generic over it — `GameContext` exposes a typed input API with zero
-/// overhead.
+/// is generic over it, so `GameContext` exposes a typed input API: actions are
+/// your own enum values, never strings.
 ///
 /// ```rust,ignore
 /// #[derive(Clone, PartialEq, Eq, Hash)]
@@ -81,8 +86,8 @@ pub trait Game: 'static {
 
 /// The interface through which [`Game`] methods talk to the engine each frame.
 ///
-/// Generic over `A: InputAction` so that `input()` returns a typed view
-/// without any dynamic dispatch or downcasting.
+/// Generic over `A: InputAction` so that `input()` returns a view typed by the
+/// game's own action enum, with no downcasting.
 pub trait GameContext<A: InputAction> {
     /// Requests a clean engine shutdown after the current frame.
     fn exit(&mut self);
@@ -128,7 +133,8 @@ pub trait GameContext<A: InputAction> {
     /// instead of the simulation's.
     fn fixed_alpha(&self) -> f64;
 
-    /// Current FPS measurement.
+    /// Instantaneous FPS, measured from the previous frame alone. The window
+    /// title shows a smoothed average instead.
     fn fps(&self) -> f64;
 
     /// Access the networking transport.
@@ -137,6 +143,17 @@ pub trait GameContext<A: InputAction> {
     /// [`NoOpNetwork`](crate::net::NoOpNetwork) when networking is disabled — so
     /// game code never needs to branch on whether the net is configured.
     fn network(&mut self) -> &mut dyn NetworkManager;
+
+    /// Renders the game at a fixed resolution, scaled to the window afterwards
+    /// without distorting it. It persists until changed again.
+    ///
+    /// Everything measured in surface pixels follows: `surface_width` and
+    /// `surface_height` return the resolution given here, and the mouse
+    /// position is in its pixels, however the window is resized.
+    ///
+    /// `None`, the default, renders straight to the window. So does a resolution
+    /// the GPU cannot hold, from the next frame on.
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>);
 
     /// Width of the rendering surface in pixels.
     fn surface_width(&self) -> u32;
@@ -207,6 +224,16 @@ pub trait GameContext<A: InputAction> {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_texture_file(&mut self, path: &str) -> TextureId;
 
+    /// Parses a TrueType or OpenType font and returns the handle to draw text
+    /// with.
+    ///
+    /// A font that fails to parse is **not** an error: it logs a warning and
+    /// the handle draws nothing.
+    ///
+    /// `bytes` is the font file. Prefer `include_bytes!`, which works
+    /// identically on desktop, web, and mobile.
+    fn load_font(&mut self, bytes: &[u8]) -> FontId;
+
     /// Registers an audio clip for loading and returns the handle to play it
     /// with.
     ///
@@ -214,8 +241,8 @@ pub trait GameContext<A: InputAction> {
     /// dedicated thread (native) or through the browser's asynchronous
     /// `decodeAudioData` (web), so a large file never stalls a frame. Call
     /// this from `on_start`: a play issued while the clip is still decoding
-    /// starts once it finishes, but one still waiting a couple of seconds
-    /// later is dropped.
+    /// starts once it finishes, except a sound effect still waiting a couple
+    /// of seconds later, which is dropped. Music waits however long it takes.
     ///
     /// A clip is decoded in full and held as 32-bit float samples — roughly
     /// 20 MB per minute of stereo audio — which suits sound effects and short
@@ -242,26 +269,66 @@ pub trait GameContext<A: InputAction> {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_sound_file(&mut self, path: &str) -> SoundId;
 
-    /// Sets the background clear colour for this frame.
+    /// Sets the background clear colour. It persists across frames until
+    /// changed again.
     fn clear_color(&mut self, color: Color);
+
+    /// Sends the 2D draws that follow to `layer`. Every frame starts on
+    /// [`Layer::WORLD`].
+    ///
+    /// Within a layer whatever is drawn last lands on top; between layers their
+    /// order decides, however the draws were interleaved.
+    fn set_layer(&mut self, layer: Layer);
+
+    /// Sets how the draws that follow, 2D and 3D, combine with what is behind
+    /// them. Every frame starts on [`Blend::Alpha`].
+    fn set_blend(&mut self, blend: Blend);
+
+    /// Makes the brightest parts of the image glow. It persists across frames
+    /// until changed again.
+    ///
+    /// `None`, the default, costs nothing. While on, the image keeps colours
+    /// brighter than white, where the GPU can, so overlapping
+    /// [`Blend::Additive`] draws glow more the more light they add.
+    fn set_bloom(&mut self, bloom: Option<Bloom>);
+
+    /// Sets where `layer` is seen from. It persists across frames until changed
+    /// again, and applies to every draw of the frame on that layer, whether
+    /// made before or after. Other layers keep their own cameras, so moving the
+    /// world's leaves the interface still.
+    ///
+    /// `None`, the default, makes the layer the surface itself: coordinates
+    /// are pixels, with the origin at the top-left corner.
+    ///
+    /// [`mouse_position`](InputQuery::mouse_position) is always in surface
+    /// pixels; [`Camera2d::screen_to_world`] converts it.
+    fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>);
+
+    /// Sets where the 3D world is seen from. It persists across frames until
+    /// changed again, and applies to every 3D draw of the frame, whether made
+    /// before or after.
+    ///
+    /// The default camera sits at the origin looking down `+Z`.
+    fn set_camera_3d(&mut self, camera: Camera3d);
 
     /// Draws a filled triangle.
     ///
-    /// - `p1`, `p2`, `p3` — The three vertices of the triangle in world coordinates
+    /// - `p1`, `p2`, `p3` — the three vertices, in 2D world units: surface
+    ///   pixels (y-down) unless [`set_camera_2d`](Self::set_camera_2d) says otherwise
     /// - `color`          — fill colour
     fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color);
 
     /// Draws a filled, axis-aligned rectangle.
     ///
-    /// - `position` — top-left corner in world/screen coordinates (y-down)
-    /// - `size`     — width × height in pixels
+    /// - `position` — top-left corner in 2D world units (y-down)
+    /// - `size`     — width × height in 2D world units
     /// - `color`    — fill colour
     fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color);
 
     /// Draws a texture stretched across an axis-aligned rectangle.
     ///
-    /// - `position` — top-left corner in world/screen coordinates (y-down)
-    /// - `size`     — width × height in pixels
+    /// - `position` — top-left corner in 2D world units (y-down)
+    /// - `size`     — width × height in 2D world units
     /// - `texture`  — a handle from [`load_texture`](Self::load_texture)
     ///
     /// The alpha channel is honoured, so a cut-out sprite blends against
@@ -276,17 +343,32 @@ pub trait GameContext<A: InputAction> {
     /// or fading one out through the tint's alpha.
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color);
 
-    /// Draws a filled triangle in 3D view space.
+    /// Draws `text`, which may span several lines.
     ///
-    /// - `p1`, `p2`, `p3` — the three vertices, in the engine's perspective
-    ///   camera's view space: camera at the origin, looking down `+Z`, `+Y`
-    ///   up (see [`Mat4::perspective`](redixel_math::Mat4::perspective))
+    /// - `font`     — a handle from [`load_font`](Self::load_font)
+    /// - `position` — top-left corner of the first line, in 2D world units (y-down)
+    /// - `size`     — height of a line, in 2D world units
+    ///
+    /// Text shares the painter order of its layer with shapes and sprites. It
+    /// is rasterised for the zoom its layer's camera has at the time of the
+    /// call, so set the camera first.
+    fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color);
+
+    /// The width and height [`draw_text`](Self::draw_text) would cover, for
+    /// centering or aligning it.
+    fn measure_text(&self, font: FontId, text: &str, size: f32) -> Vec2;
+
+    /// Draws a filled triangle in the 3D world.
+    ///
+    /// - `p1`, `p2`, `p3` — the three vertices, as seen by the camera from
+    ///   [`set_camera_3d`](Self::set_camera_3d)
     /// - `color`          — fill colour
     fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color);
 
-    /// Draws a textured triangle in 3D view space.
+    /// Draws a textured triangle in the 3D world.
     ///
-    /// - `points`  — the three vertices, in the perspective camera's view space
+    /// - `points`  — the three vertices, as seen by the camera from
+    ///   [`set_camera_3d`](Self::set_camera_3d)
     /// - `uvs`     — where each vertex lands on the texture, `(0, 0)` at the
     ///   top-left and `(1, 1)` at the bottom-right
     /// - `texture` — a handle from [`load_texture`](Self::load_texture)
@@ -386,7 +468,9 @@ pub trait InputQuery<A: InputAction> {
     /// Returns `true` if a raw `MouseButton` was just released this frame.
     fn mouse_just_released(&self, button: MouseButton) -> bool;
 
-    /// Returns the current cursor position in surface pixels.
+    /// Returns the current cursor position in surface pixels. Outside the
+    /// surface's bounds when over the bars around an
+    /// [`InternalResolution`].
     /// Returns `None` if the cursor is outside the window.
     fn mouse_position(&self) -> Option<Vec2>;
 

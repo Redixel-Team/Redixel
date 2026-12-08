@@ -1,46 +1,38 @@
 use redixel_core::{
-    RedixelError, TextureFilter, TextureId,
+    Blend, Bloom, FontId, InternalResolution, Layer, RedixelError, TextureFilter, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
+    camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
     input::InputAction,
     net::{NetworkManager, NoOpNetwork},
 };
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_platform::InputManager;
+use redixel_renderer::Layers;
+
+use crate::text::{Fonts, Text};
 
 /// A draw command buffered during `on_render` and flushed by the runtime.
+///
+/// 2D shapes and sprites are not commands: they go straight into the context's
+/// 2D layers, in the form the renderer draws them.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum DrawCommand {
     ClearColor(Color),
-    Rect {
-        position: Vec2,
-        size: Vec2,
-        color: Color,
-    },
-    Sprite {
-        position: Vec2,
-        size: Vec2,
-        texture: TextureId,
-        tint: Color,
-    },
-    Triangle {
-        p1: Vec2,
-        p2: Vec2,
-        p3: Vec2,
-        color: Color,
-    },
+    /// How the 3D draws that follow blend. 2D draws carry their own.
+    Blend(Blend),
     Triangle3d {
-        p1: Vec3,
-        p2: Vec3,
-        p3: Vec3,
+        p1:    Vec3,
+        p2:    Vec3,
+        p3:    Vec3,
         color: Color,
     },
     Triangle3dTextured {
-        points: [Vec3; 3],
-        uvs: [Vec2; 3],
+        points:  [Vec3; 3],
+        uvs:     [Vec2; 3],
         texture: TextureId,
-        tint: Color,
+        tint:    Color,
     },
 }
 
@@ -51,8 +43,8 @@ pub enum DrawCommand {
 /// game code may pass a temporary, and the upload happens later in the frame.
 #[derive(Debug, Clone)]
 pub struct TextureRequest {
-    pub id: TextureId,
-    pub bytes: Vec<u8>,
+    pub id:     TextureId,
+    pub bytes:  Vec<u8>,
     pub filter: TextureFilter,
 }
 
@@ -75,7 +67,7 @@ pub enum AudioCommand {
 /// request outlives the call that made it.
 #[derive(Debug, Clone)]
 pub struct SoundRequest {
-    pub id: SoundId,
+    pub id:    SoundId,
     pub bytes: Vec<u8>,
 }
 
@@ -85,7 +77,8 @@ pub struct SoundRequest {
 /// `redixel-core` free of any dependency on `redixel-runtime`.
 ///
 /// Timing fields are updated by the runtime before each `on_update`.
-/// Draw commands are accumulated during `on_render` and drained after.
+/// Draw commands are accumulated during `on_render` and drained after; 2D draws
+/// fill layers the runtime hands over to the renderer instead, with no copy.
 pub struct Context<A: InputAction> {
     should_exit: bool,
     error: Option<RedixelError>,
@@ -103,8 +96,13 @@ pub struct Context<A: InputAction> {
     next_texture_id: u32,
     next_sound_id: u32,
     volumes: AudioConfig,
+    pub(crate) internal_resolution: Option<InternalResolution>,
+    pub(crate) bloom: Option<Bloom>,
+    pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
+    pub(crate) layers: Layers,
+    pub(crate) fonts: Fonts,
     pub(crate) texture_requests: Vec<TextureRequest>,
     pub(crate) audio_commands: Vec<AudioCommand>,
     pub(crate) sound_requests: Vec<SoundRequest>,
@@ -136,8 +134,13 @@ impl<A: InputAction> Context<A> {
             next_texture_id: 0,
             next_sound_id: 0,
             volumes: AudioConfig::default(),
+            internal_resolution: None,
+            bloom: None,
+            camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
+            layers: Layers::default(),
+            fonts: Fonts::default(),
             texture_requests: Vec::new(),
             audio_commands: Vec::new(),
             sound_requests: Vec::new(),
@@ -224,6 +227,13 @@ impl<A: InputAction> Context<A> {
     pub(crate) fn update_state(&mut self, width: u32, height: u32) {
         self.surface_width = width;
         self.surface_height = height;
+        self.update_mouse_units();
+    }
+
+    /// Keeps the mouse position in the same pixels the game draws in.
+    fn update_mouse_units(&mut self) {
+        let window: Vec2 = Vec2::new(self.surface_width as f32, self.surface_height as f32);
+        self.input.set_resolution(window, self.internal_resolution);
     }
 
     pub(crate) fn take_surface_size_request(&mut self) -> Option<(u32, u32)> {
@@ -279,6 +289,8 @@ impl<A: InputAction> Context<A> {
         self.surface_size_request = None;
         self.fullscreen_request = None;
         self.commands.clear();
+        self.layers.clear();
+        self.fonts.trim();
         self.texture_requests.clear();
         self.audio_commands.clear();
         self.sound_requests.clear();
@@ -334,12 +346,19 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.network.as_mut()
     }
 
+    fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) {
+        self.internal_resolution = resolution.filter(|r: &InternalResolution| r.width > 0 && r.height > 0);
+        self.update_mouse_units();
+    }
+
     fn surface_width(&self) -> u32 {
-        self.surface_width
+        self.internal_resolution
+            .map_or(self.surface_width, |r: InternalResolution| r.width)
     }
 
     fn surface_height(&self) -> u32 {
-        self.surface_height
+        self.internal_resolution
+            .map_or(self.surface_height, |r: InternalResolution| r.height)
     }
 
     fn request_surface_size(&mut self, width: u32, height: u32) {
@@ -384,6 +403,10 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         }
     }
 
+    fn load_font(&mut self, bytes: &[u8]) -> FontId {
+        self.fonts.load(bytes)
+    }
+
     fn load_sound(&mut self, bytes: &[u8]) -> SoundId {
         self.queue_sound(bytes.to_vec())
     }
@@ -393,7 +416,7 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         match std::fs::read(path) {
             Ok(bytes) => self.queue_sound(bytes),
             Err(e) => {
-                log::warn!("Failed to read sound '{path}': {e}. It will never resolve.");
+                log::warn!("Failed to read sound '{path}': {e}. It will play silently.");
                 self.reserve_sound_id()
             }
         }
@@ -405,12 +428,33 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.commands.push(DrawCommand::ClearColor(color));
     }
 
+    fn set_layer(&mut self, layer: Layer) {
+        self.layers.select(layer);
+    }
+
+    fn set_blend(&mut self, blend: Blend) {
+        self.layers.set_blend(blend);
+        self.commands.push(DrawCommand::Blend(blend));
+    }
+
+    fn set_bloom(&mut self, bloom: Option<Bloom>) {
+        self.bloom = bloom;
+    }
+
+    fn set_camera_2d(&mut self, layer: Layer, camera: Option<Camera2d>) {
+        self.layers.set_camera(layer, camera);
+    }
+
+    fn set_camera_3d(&mut self, camera: Camera3d) {
+        self.camera_3d = camera;
+    }
+
     fn draw_triangle(&mut self, p1: Vec2, p2: Vec2, p3: Vec2, color: Color) {
-        self.commands.push(DrawCommand::Triangle { p1, p2, p3, color });
+        self.layers.batch().push_triangle(p1, p2, p3, color);
     }
 
     fn draw_rect(&mut self, position: Vec2, size: Vec2, color: Color) {
-        self.commands.push(DrawCommand::Rect { position, size, color });
+        self.layers.batch().push_rect(position, size, color);
     }
 
     fn draw_sprite(&mut self, position: Vec2, size: Vec2, texture: TextureId) {
@@ -418,12 +462,22 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     }
 
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
-        self.commands.push(DrawCommand::Sprite {
+        self.layers.batch().push_sprite(position, size, texture, tint);
+    }
+
+    fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color) {
+        let text: Text<'_> = Text {
+            font,
+            content: text,
             position,
             size,
-            texture,
-            tint,
-        });
+            color,
+        };
+        self.fonts.draw(&text, &mut self.layers, &mut self.next_texture_id);
+    }
+
+    fn measure_text(&self, font: FontId, text: &str, size: f32) -> Vec2 {
+        self.fonts.measure(font, text, size)
     }
 
     fn draw_triangle_3d(&mut self, p1: Vec3, p2: Vec3, p3: Vec3, color: Color) {
@@ -449,9 +503,9 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn play_sound_with(&mut self, sound: SoundId, volume: f32, pitch: f32) {
         self.audio_commands.push(AudioCommand::PlaySound {
-            clip: sound,
+            clip:   sound,
             volume: clamp_volume(volume),
-            pitch: clamp_pitch(pitch),
+            pitch:  clamp_pitch(pitch),
         });
     }
 
@@ -461,7 +515,7 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn play_music_with(&mut self, sound: SoundId, options: MusicOptions) {
         self.audio_commands.push(AudioCommand::PlayMusic {
-            clip: sound,
+            clip:    sound,
             options: options.clamped(),
         });
     }

@@ -1,20 +1,20 @@
 use std::sync::Arc;
 
+use redixel_core::RedixelError;
 use wgpu::{
     Adapter, AdapterInfo, BackendOptions, Backends, Device, ExperimentalFeatures, Extent3d, Features, Instance,
     InstanceDescriptor, InstanceFlags, MemoryBudgetThresholds, MemoryHints, PowerPreference, PresentMode, Queue,
     RequestAdapterOptions, Surface, SurfaceCapabilities, SurfaceColorSpace, SurfaceConfiguration, Texture,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor, Trace,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureFormatFeatureFlags, TextureFormatFeatures,
+    TextureUsages, TextureView, TextureViewDescriptor, Trace,
     wgt::{DeviceDescriptor, SurfaceConfiguration as WgtSurfaceConfiguration},
 };
-
 use winit::{dpi::PhysicalSize, window::Window};
 
-use redixel_core::RedixelError;
-
-use crate::renderer::RendererConfig;
-
-pub(crate) const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
+use crate::{
+    config::RendererConfig,
+    shader::{DEPTH_FORMAT, HDR_FORMAT},
+};
 
 /// Owns the WGPU logical device, presentation surface, and submission queue.
 ///
@@ -23,12 +23,16 @@ pub(crate) const DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32Float;
 /// All configurable behaviour is injected via [`RendererConfig`].
 #[derive(Debug)]
 pub(crate) struct GpuDevice {
-    pub(crate) instance: Instance,
-    pub(crate) surface: Option<Surface<'static>>,
-    pub(crate) device: Device,
-    pub(crate) queue: Queue,
-    pub(crate) config: SurfaceConfiguration,
-    pub(crate) depth_view: TextureView,
+    pub(crate) instance:     Instance,
+    pub(crate) surface:      Option<Surface<'static>>,
+    pub(crate) device:       Device,
+    pub(crate) queue:        Queue,
+    pub(crate) config:       SurfaceConfiguration,
+    pub(crate) depth_view:   TextureView,
+    pub(crate) adapter_info: AdapterInfo,
+    /// What bloom keeps the scene in: [`HDR_FORMAT`], or the surface's own
+    /// format where the adapter cannot blend or filter that.
+    pub(crate) hdr_format:   TextureFormat,
 }
 
 impl GpuDevice {
@@ -47,22 +51,29 @@ impl GpuDevice {
 
         let depth_view: TextureView = Self::create_depth_view(&device, config.width, config.height);
 
+        let hdr: TextureFormatFeatures = adapter.get_texture_format_features(HDR_FORMAT);
+        let hdr_usable: bool = hdr.allowed_usages.contains(TextureUsages::RENDER_ATTACHMENT)
+            && hdr
+                .flags
+                .contains(TextureFormatFeatureFlags::BLENDABLE | TextureFormatFeatureFlags::FILTERABLE);
+        let hdr_format: TextureFormat = if hdr_usable { HDR_FORMAT } else { config.format };
+
         Ok(Self {
+            hdr_format,
             device,
             queue,
             config,
             instance,
             surface: Some(surface),
             depth_view,
+            adapter_info: adapter.get_info(),
         })
     }
 
     /// Reconfigures the swap chain to match a new window size.
     /// No-ops for zero-area sizes (minimised window).
     ///
-    /// The depth attachment is rebuilt alongside it: WGPU requires every
-    /// attachment in a render pass to share one resolution, so a depth buffer
-    /// left at the old size fails validation on the next draw.
+    /// The caller rebuilds the depth attachment alongside it.
     pub(crate) fn resize(&mut self, new_size: PhysicalSize<u32>) {
         if new_size.width == 0 || new_size.height == 0 {
             return;
@@ -74,8 +85,13 @@ impl GpuDevice {
         if let Some(surface) = &self.surface {
             surface.configure(&self.device, &self.config);
         }
+    }
 
-        self.depth_view = Self::create_depth_view(&self.device, self.config.width, self.config.height);
+    /// Recreates the depth attachment. WGPU requires every attachment in a
+    /// render pass to share one resolution, so one left at another size fails
+    /// validation on the next draw.
+    pub(crate) fn resize_depth(&mut self, width: u32, height: u32) {
+        self.depth_view = Self::create_depth_view(&self.device, width, height);
     }
 
     /// Drops the surface when the application is suspended.
@@ -193,15 +209,14 @@ impl GpuDevice {
             // loop thread. We initialise on a background thread, so we use
             // `window_handle_any_thread` to bypass the guard safely — the `Arc`
             // guarantees the window outlives this call.
-            use wgpu::SurfaceTargetUnsafe;
-            use wgpu::rwh::HasDisplayHandle;
+            use wgpu::{SurfaceTargetUnsafe, rwh::HasDisplayHandle};
             use winit::platform::windows::WindowExtWindows;
 
             unsafe {
                 instance
                     .create_surface_unsafe(SurfaceTargetUnsafe::RawHandle {
                         raw_display_handle: Some(window.display_handle()?.as_raw()),
-                        raw_window_handle: window.window_handle_any_thread()?.as_raw(),
+                        raw_window_handle:  window.window_handle_any_thread()?.as_raw(),
                     })
                     .map_err(RedixelError::from)
             }
@@ -257,11 +272,11 @@ impl GpuDevice {
     async fn request_device(adapter: &Adapter) -> Result<(Device, Queue), RedixelError> {
         adapter
             .request_device(&DeviceDescriptor {
-                label: Some("REDIXEL_DEVICE"),
-                required_features: Features::empty(),
-                required_limits: adapter.limits(),
-                memory_hints: MemoryHints::Performance,
-                trace: Trace::Off,
+                label:                 Some("REDIXEL_DEVICE"),
+                required_features:     Features::empty(),
+                required_limits:       adapter.limits(),
+                memory_hints:          MemoryHints::Performance,
+                trace:                 Trace::Off,
                 experimental_features: ExperimentalFeatures::default(),
             })
             .await
@@ -273,18 +288,18 @@ impl GpuDevice {
     /// alive, and nothing samples or copies the depth buffer.
     fn create_depth_view(device: &Device, width: u32, height: u32) -> TextureView {
         let texture: Texture = device.create_texture(&TextureDescriptor {
-            label: Some("REDIXEL_DEPTH_TEXTURE"),
-            size: Extent3d {
-                width: width.max(1),
-                height: height.max(1),
+            label:           Some("REDIXEL_DEPTH_TEXTURE"),
+            size:            Extent3d {
+                width:                 width.max(1),
+                height:                height.max(1),
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
+            sample_count:    1,
+            dimension:       TextureDimension::D2,
+            format:          DEPTH_FORMAT,
+            usage:           TextureUsages::RENDER_ATTACHMENT,
+            view_formats:    &[],
         });
 
         texture.create_view(&TextureViewDescriptor::default())

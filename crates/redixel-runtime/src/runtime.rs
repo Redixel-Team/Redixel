@@ -1,50 +1,84 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 use std::{
     num::ParseFloatError,
     sync::{
         Arc, RwLockWriteGuard, mpsc,
         mpsc::{Receiver, Sender},
     },
-};
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Duration;
-
-use winit::{
-    application::ApplicationHandler,
-    dpi::PhysicalSize,
-    event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    window::{Window, WindowId},
+    time::Duration,
 };
 
 #[cfg(not(feature = "audio"))]
 use redixel_core::NoOpAudio;
-use redixel_core::{AudioConfig, AudioManager, Game, RedixelError, game::GameContext, net::NetworkManager};
+use redixel_core::{
+    AudioConfig, AudioManager, Blend, Game, InternalResolution, Layer, RedixelError, TextureId, game::GameContext,
+    net::NetworkManager,
+};
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
 use redixel_platform::{WindowManager, window::WindowConfig};
+use redixel_profile as profile;
 use redixel_renderer::{Renderer, RendererConfig};
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+use wgpu_types::AdapterInfo;
+use winit::{
+    application::ApplicationHandler,
+    dpi::PhysicalSize,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy},
+    window::{Window, WindowId},
+};
 
 use crate::{
     context::{AudioCommand, Context, DrawCommand, SoundRequest, TextureRequest},
     settings::EngineSettings,
     simulation::{SimulationCore, StepFlow},
+    text::PAGE_SIZE,
     time::TimeManager,
 };
 
 pub const DEFAULT_TICKRATE: f64 = 60.0;
 
+/// [`RuntimeConfig::event_pump_interval`] unless configured: 500 µs on
+/// desktop, one event-loop round trip per frame on mobile and the web.
+pub const DEFAULT_EVENT_PUMP_INTERVAL: Duration =
+    if cfg!(any(target_os = "android", target_os = "ios", target_arch = "wasm32")) {
+        Duration::ZERO
+    } else {
+        Duration::from_micros(500)
+    };
+
+/// Whether frames are driven from `about_to_wait` under `ControlFlow::Poll`,
+/// several per event-loop iteration, rather than one per `request_redraw`.
+/// Never on the web, where the browser schedules frames, nor on Windows, where
+/// dragging or resizing the window blocks `about_to_wait` but not redraws.
+fn polls(config: &RuntimeConfig) -> bool {
+    !cfg!(any(target_arch = "wasm32", target_os = "windows")) && !config.event_pump_interval.is_zero()
+}
+
+/// [`RuntimeConfig::avoid_gpu_irq_cpus`] unless configured: on wherever it
+/// does anything, which is Linux.
+pub const DEFAULT_AVOID_GPU_IRQ_CPUS: bool = cfg!(target_os = "linux");
+
 #[derive(Clone)]
 pub struct RuntimeConfig {
-    pub window: WindowConfig,
-    pub renderer: RendererConfig,
-    pub audio: AudioConfig,
-    pub target_fps: f64,
+    pub window:              WindowConfig,
+    pub renderer:            RendererConfig,
+    pub audio:               AudioConfig,
+    pub target_fps:          f64,
     /// Fixed-update rate in Hz driving `on_fixed_update` (physics/networking).
-    pub tickrate: f64,
+    pub tickrate:            f64,
+    /// How long frames may run back to back before window events are dispatched
+    /// again; see [`with_event_pump_interval`](Self::with_event_pump_interval).
+    pub event_pump_interval: Duration,
+    /// Whether the frame thread is moved off the CPUs that service GPU
+    /// interrupts; see [`with_gpu_irq_avoidance`](Self::with_gpu_irq_avoidance).
+    pub avoid_gpu_irq_cpus:  bool,
     /// Networking configuration. `None` installs a zero-cost no-op network.
     #[cfg(feature = "net")]
-    pub net: Option<NetConfig>,
+    pub net:                 Option<NetConfig>,
 }
 
 impl RuntimeConfig {
@@ -63,9 +97,35 @@ impl RuntimeConfig {
             audio: AudioConfig::default(),
             target_fps,
             tickrate,
+            event_pump_interval: DEFAULT_EVENT_PUMP_INTERVAL,
+            avoid_gpu_irq_cpus: DEFAULT_AVOID_GPU_IRQ_CPUS,
             #[cfg(feature = "net")]
             net: None,
         }
+    }
+
+    /// Lets frames run back to back for up to `interval` before the event loop
+    /// dispatches window events again, instead of returning to it after every
+    /// frame. Input is then at most `interval` late, and below `1 / interval`
+    /// frames per second nothing changes.
+    ///
+    /// On by default on desktop (500 µs), where an event-loop round trip per
+    /// frame costs a dozen system calls; zero, one round trip per frame, on
+    /// mobile and the web. Ignored on the web, where the browser drives frames,
+    /// and on Windows, where it would freeze the game while its window is
+    /// dragged or resized.
+    pub fn with_event_pump_interval(mut self, interval: Duration) -> Self {
+        self.event_pump_interval = interval;
+        self
+    }
+
+    /// Moves the frame thread off the CPUs that service GPU interrupts, once,
+    /// when the renderer is up (see [`redixel_platform::affinity`]).
+    ///
+    /// On by default on Linux, the only platform where it does anything.
+    pub fn with_gpu_irq_avoidance(mut self, enabled: bool) -> Self {
+        self.avoid_gpu_irq_cpus = enabled;
+        self
     }
 
     /// A configuration for a **headless server**: no window, no GPU, just a
@@ -85,13 +145,15 @@ impl RuntimeConfig {
             #[cfg(feature = "net")]
             net: None,
             window: WindowConfig {
-                title: String::from("redixel-headless"),
-                width: 0,
-                height: 0,
+                title:      String::from("redixel-headless"),
+                width:      0,
+                height:     0,
                 fullscreen: false,
             },
             renderer: RendererConfig::default(),
             audio: AudioConfig::default(),
+            event_pump_interval: Duration::ZERO,
+            avoid_gpu_irq_cpus: false,
         }
     }
 
@@ -134,7 +196,7 @@ impl RuntimeConfig {
         }
         #[cfg(not(feature = "audio"))]
         {
-            Box::new(NoOpAudio::new(self.audio))
+            Box::new(NoOpAudio)
         }
     }
 }
@@ -148,7 +210,7 @@ impl RuntimeConfig {
 /// only the rendering callbacks are skipped.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct HeadlessRuntime<G: Game> {
-    sim: SimulationCore<G>,
+    sim:      SimulationCore<G>,
     tickrate: f64,
 }
 
@@ -177,8 +239,7 @@ impl<G: Game> HeadlessRuntime<G> {
     /// Runs `on_start`, then the fixed-update loop until the game calls
     /// `ctx.exit()`. Blocks the calling thread; returns any fatal game error.
     pub fn run(mut self) -> Result<(), RedixelError> {
-        use std::thread::sleep;
-        use std::time::Instant;
+        use std::{thread::sleep, time::Instant};
 
         self.sim.start()?;
 
@@ -220,9 +281,9 @@ type BridgePayload = Result<(Renderer, WindowManager), RedixelError>;
 
 struct RunningState<G: Game> {
     renderer: Renderer,
-    window: WindowManager,
-    sim: SimulationCore<G>,
-    audio: Box<dyn AudioManager>,
+    window:   WindowManager,
+    sim:      SimulationCore<G>,
+    audio:    Box<dyn AudioManager>,
 }
 
 enum AppState<G: Game> {
@@ -234,12 +295,12 @@ enum AppState<G: Game> {
 /// Implements [`ApplicationHandler`] and drives the engine from creation to
 /// shutdown. Owns the application state and the async initialisation bridge.
 pub struct Runtime<G: Game> {
-    state: AppState<G>,
+    state:        AppState<G>,
     pending_game: Option<G>,
-    fatal_error: Option<RedixelError>,
-    bridge_tx: Sender<BridgePayload>,
-    bridge_rx: Receiver<BridgePayload>,
-    config: RuntimeConfig,
+    fatal_error:  Option<RedixelError>,
+    bridge_tx:    Sender<BridgePayload>,
+    bridge_rx:    Receiver<BridgePayload>,
+    config:       RuntimeConfig,
     is_suspended: bool,
 }
 
@@ -258,7 +319,8 @@ impl<G: Game> Runtime<G> {
     }
 
     /// Moves the stored fatal error out of the runtime.
-    /// Called by `redixel::run()` after `run_app` returns.
+    /// Called by `redixel::run_desktop_with` / `run_android_with` after the
+    /// event loop returns.
     pub fn take_error(&mut self) -> Option<RedixelError> {
         self.fatal_error.take()
     }
@@ -271,6 +333,13 @@ impl<G: Game> Runtime<G> {
     fn transition_to_running(&mut self, mut renderer: Renderer, window: WindowManager) -> Result<(), RedixelError> {
         window.request_redraw();
 
+        if self.config.avoid_gpu_irq_cpus {
+            match redixel_platform::affinity::keep_current_thread_off_gpu_irq_cpus() {
+                Some(cpus) => log::info!("Frame thread kept off GPU interrupt CPUs; running on {cpus:?}."),
+                None => log::debug!("GPU interrupt CPU avoidance left the frame thread's affinity unchanged."),
+            }
+        }
+
         let mut time: TimeManager = TimeManager::new();
         time.set_target_fps(self.config.target_fps);
         time.set_tickrate(self.config.tickrate);
@@ -280,10 +349,13 @@ impl<G: Game> Runtime<G> {
             Context::with_network(self.config.build_network()).with_audio(self.config.audio);
         context.update_state(initial_size.width, initial_size.height);
         context.update_fullscreen(window.is_fullscreen());
+        context.set_internal_resolution(self.config.renderer.internal_resolution);
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
         sim.start()?;
+        sim.context.set_layer(Layer::WORLD);
+        sim.context.set_blend(Blend::Alpha);
 
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
@@ -319,6 +391,15 @@ impl<G: Game> Runtime<G> {
                 );
             }
         }
+    }
+
+    /// Hands the renderer every atlas page this frame's text added glyphs to.
+    fn upload_glyphs(renderer: &mut Renderer, context: &mut Context<G::Action>) {
+        context.fonts.upload(|id: TextureId, texels: &[u8]| {
+            if let Err(e) = renderer.load_texture_rgba(id, PAGE_SIZE, PAGE_SIZE, texels) {
+                log::warn!("Failed to upload font atlas page {}: {e}", id.index());
+            }
+        });
     }
 
     /// Hands every queued sound to the audio backend, which decodes it off
@@ -387,8 +468,11 @@ impl<G: Game> Runtime<G> {
         }
     }
 
+    /// Releases every input held, because window events are dropped while
+    /// suspended and iOS reports no focus loss, then yields the devices.
     fn on_app_suspended(&mut self) {
         if let AppState::Running(state) = &mut self.state {
+            state.sim.context.process_input_event(&WindowEvent::Focused(false));
             state.renderer.suspend();
             state.audio.suspend();
         }
@@ -414,12 +498,15 @@ impl<G: Game> Runtime<G> {
             return;
         };
 
+        profile::begin_frame();
+        profile::phase("input");
         state.sim.context.tick_input();
         state.sim.time.begin_frame();
 
         let frame_delta: f64 = state.sim.time.delta_time();
         state.sim.context.update_timing(frame_delta, state.sim.time.fps());
 
+        profile::phase("fixed_update");
         match state.sim.run_fixed_updates(frame_delta) {
             StepFlow::Exit => {
                 event_loop.exit();
@@ -433,6 +520,7 @@ impl<G: Game> Runtime<G> {
             StepFlow::Continue => {}
         }
 
+        profile::phase("update");
         state.sim.context.set_fixed_alpha(state.sim.time.interpolation_alpha());
         state.sim.game.on_update(&mut state.sim.context);
 
@@ -441,29 +529,30 @@ impl<G: Game> Runtime<G> {
             return;
         }
 
+        profile::phase("render_callback");
         state.sim.game.on_render(&mut state.sim.context);
 
+        profile::phase("resource_upload");
         Self::upload_textures(&mut state.renderer, &mut state.sim.context);
+        Self::upload_glyphs(&mut state.renderer, &mut state.sim.context);
         Self::upload_sounds(state.audio.as_mut(), &mut state.sim.context);
 
+        profile::phase("dispatch");
+        let resolution: Option<InternalResolution> = state
+            .renderer
+            .set_internal_resolution(state.sim.context.internal_resolution);
+        state.sim.context.set_internal_resolution(resolution);
+        state.renderer.set_bloom(state.sim.context.bloom);
+        state.renderer.set_camera_3d(state.sim.context.camera_3d);
+        state.renderer.take_layers(&mut state.sim.context.layers);
+        state.renderer.set_blend(Blend::Alpha);
         for cmd in state.sim.context.drain_commands() {
             match cmd {
+                DrawCommand::Blend(blend) => {
+                    state.renderer.set_blend(blend);
+                }
                 DrawCommand::ClearColor(c) => {
                     state.renderer.set_clear_color(c);
-                }
-                DrawCommand::Rect { position, size, color } => {
-                    state.renderer.draw_rect(position, size, color);
-                }
-                DrawCommand::Sprite {
-                    position,
-                    size,
-                    texture,
-                    tint,
-                } => {
-                    state.renderer.draw_sprite(position, size, texture, tint);
-                }
-                DrawCommand::Triangle { p1, p2, p3, color } => {
-                    state.renderer.draw_triangle(p1, p2, p3, color);
                 }
                 DrawCommand::Triangle3d { p1, p2, p3, color } => {
                     state.renderer.draw_triangle_3d(p1, p2, p3, color);
@@ -479,6 +568,7 @@ impl<G: Game> Runtime<G> {
             }
         }
 
+        profile::phase("audio");
         for cmd in state.sim.context.drain_audio_commands() {
             match cmd {
                 AudioCommand::PlaySound { clip, volume, pitch } => {
@@ -524,6 +614,7 @@ impl<G: Game> Runtime<G> {
             state.sim.context.update_state(size.width, size.height);
         }
 
+        profile::phase("frame_end");
         state.sim.context.reset_frame();
         state.sim.time.end_frame();
 
@@ -532,7 +623,17 @@ impl<G: Game> Runtime<G> {
             .time
             .every_seconds(1.0, |fps: f64| state.window.set_title_stats(fps, state.sim.context.rtt_ms()));
 
-        state.window.request_redraw();
+        if !polls(&self.config) {
+            state.window.request_redraw();
+        }
+
+        if profile::end_frame() {
+            if let Err(e) = profile::finish(profile_meta(&self.config, &state.renderer)) {
+                self.fatal_error = Some(e);
+            }
+
+            event_loop.exit();
+        }
     }
 
     fn on_window_event(&mut self, event_loop: &dyn ActiveEventLoop, event: WindowEvent) {
@@ -559,14 +660,43 @@ impl<G: Game> Runtime<G> {
             }
 
             ref e => {
-                if state.sim.context.process_input_event(e) {
-                    return;
-                }
-
-                state.window.process_window_event(e);
+                state.sim.context.process_input_event(e);
             }
         }
     }
+}
+
+/// What a frame profile needs to say about the run: the application, the GPU, and the
+/// pacing settings that decide whether its numbers mean anything.
+///
+/// `binary` is the executable's name. It is what tells two games apart: `app` comes from
+/// `config.json`'s `app.name`, which every example run from the repository root shares.
+fn profile_meta(config: &RuntimeConfig, renderer: &Renderer) -> serde_json::Value {
+    let info: &AdapterInfo = renderer.adapter_info();
+    let (width, height): (u32, u32) = renderer.surface_size();
+    let driver: String = format!("{} {}", info.driver.trim(), info.driver_info.trim());
+    let binary: String = std::env::current_exe()
+        .ok()
+        .and_then(|path: std::path::PathBuf| {
+            path.file_stem()
+                .map(|stem: &std::ffi::OsStr| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+
+    serde_json::json!({
+        "app": config.window.title,
+        "binary": binary,
+        "adapter": {
+            "name": info.name,
+            "backend": format!("{:?}", info.backend),
+            "device_type": format!("{:?}", info.device_type),
+            "driver": driver.trim(),
+        },
+        "present_mode": format!("{:?}", renderer.present_mode()),
+        "surface": [width, height],
+        "target_fps": config.target_fps,
+        "tickrate": config.tickrate,
+    })
 }
 
 impl<G: Game> Drop for Runtime<G> {
@@ -647,17 +777,35 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     fn window_event(&mut self, event_loop: &dyn ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         self.on_window_event(event_loop, event);
     }
+
+    /// When [`polls`], renders frames back to back until the configured
+    /// interval has passed, then lets the event loop dispatch window events
+    /// again. A frame longer than the interval still gets one dispatch per
+    /// frame.
+    fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if !polls(&self.config) {
+            return;
+        }
+
+        event_loop.set_control_flow(ControlFlow::Poll);
+        let started: Instant = Instant::now();
+
+        while !self.is_suspended && !event_loop.exiting() && matches!(self.state, AppState::Running(..)) {
+            self.run_frame(event_loop);
+            if started.elapsed() >= self.config.event_pump_interval {
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use mpsc::TryRecvError;
-
     use redixel_core::{AudioChannel, GameContext, MusicOptions, SoundId, TextureFilter, TextureId, audio::MIN_PITCH};
     use redixel_math::{Color, Vec2};
 
+    use super::*;
     use crate::context::{SoundRequest, TextureRequest};
 
     struct Dummy;
@@ -671,15 +819,12 @@ mod tests {
     fn mock_config() -> RuntimeConfig {
         RuntimeConfig::windowed(
             WindowConfig {
-                width: 800,
-                height: 600,
+                width:      800,
+                height:     600,
                 fullscreen: false,
-                title: String::from("TEST_TITLE"),
+                title:      String::from("TEST_TITLE"),
             },
-            RendererConfig {
-                backends: wgpu::Backends::all(),
-                present_mode: wgpu::PresentMode::AutoVsync,
-            },
+            RendererConfig::default(),
             60.0,
             60.0,
         )
@@ -719,15 +864,17 @@ mod tests {
     }
 
     #[test]
-    fn context_draw_commands_accumulate() {
+    fn context_2d_draws_fill_the_batch_not_the_queue() {
         let mut ctx: Context<()> = Context::new();
         ctx.draw_rect(Vec2::new(0.0, 0.0), Vec2::new(100.0, 50.0), Color::RED);
         ctx.draw_rect(Vec2::new(10.0, 10.0), Vec2::new(20.0, 20.0), Color::BLUE);
-        assert_eq!(ctx.commands.len(), 2);
+        ctx.draw_triangle(Vec2::ZERO, Vec2::X, Vec2::Y, Color::WHITE);
 
-        let drained: Vec<DrawCommand> = ctx.drain_commands().collect();
-        assert_eq!(drained.len(), 2);
         assert!(ctx.commands.is_empty());
+        assert_eq!(ctx.layers.batch().quad_count(), 2);
+
+        ctx.reset_frame();
+        assert!(ctx.layers.batch().is_empty(), "a headless tick must not let the 2D batch grow");
     }
 
     #[test]
@@ -889,15 +1036,11 @@ mod tests {
         let id: TextureId = ctx.load_texture(b"png bytes");
         ctx.draw_sprite(Vec2::ZERO, Vec2::ONE, id);
 
-        let drained: Vec<DrawCommand> = ctx.drain_commands().collect();
-
-        match drained.as_slice() {
-            [DrawCommand::Sprite { texture, tint, .. }] => {
-                assert_eq!(*texture, id);
-                assert_eq!(*tint, Color::WHITE, "the default tint leaves the image untouched");
-            }
-            other => panic!("expected a single sprite command, got {other:?}"),
-        }
+        assert_eq!(
+            ctx.layers.batch().quads()[0].color,
+            [u16::MAX; 4],
+            "the default tint leaves the image untouched"
+        );
     }
 
     #[test]
@@ -1001,8 +1144,8 @@ mod tests {
     fn with_audio_starts_from_the_clamped_volumes() {
         let ctx: Context<()> = Context::new().with_audio(AudioConfig {
             master_volume: 0.5,
-            sfx_volume: 2.0,
-            music_volume: 0.25,
+            sfx_volume:    2.0,
+            music_volume:  0.25,
         });
 
         assert_eq!(ctx.master_volume(), 0.5);

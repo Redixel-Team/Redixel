@@ -1,7 +1,5 @@
-use std::io::Cursor;
-
-use image::{DynamicImage, ImageReader, Limits, RgbaImage};
-
+use image::RgbaImage;
+use redixel_core::{RedixelError, TextureFilter, TextureId};
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Device, Extent3d, FilterMode, Origin3d, Queue, Sampler,
@@ -10,35 +8,10 @@ use wgpu::{
     TextureViewDescriptor, TextureViewDimension,
 };
 
-use redixel_core::{RedixelError, TextureFilter, TextureId};
-
-const RGBA_BYTES_PER_TEXEL: u32 = 4;
-const CHECKERBOARD_SIZE: u32 = 16;
-const CHECKERBOARD_CELL: u32 = 8;
-
-/// Bound whenever geometry carries no texture. Opaque white so the shader's
-/// unconditional `sample * color` leaves the vertex colour untouched, which is
-/// what lets textured and untextured geometry share one pipeline and one batch.
-const WHITE_PIXEL_RGBA: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
-
-/// Builds the magenta-and-black checkerboard, deliberately the loudest thing
-/// the engine can draw: a texture that failed to load is a bug in the game's
-/// assets, and rendering nothing would hide it until someone noticed.
-fn checkerboard_rgba(size: u32, cell: u32) -> Vec<u8> {
-    const MAGENTA: [u8; 4] = [0xFF, 0x00, 0xFF, 0xFF];
-    const BLACK: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
-
-    let mut texels: Vec<u8> = Vec::with_capacity((size * size * RGBA_BYTES_PER_TEXEL) as usize);
-
-    for y in 0..size {
-        for x in 0..size {
-            let dark: bool = ((x / cell) + (y / cell)).is_multiple_of(2);
-            texels.extend_from_slice(if dark { &BLACK } else { &MAGENTA });
-        }
-    }
-
-    texels
-}
+use crate::decode::{
+    CHECKERBOARD_CELL, CHECKERBOARD_SIZE, RGBA_BYTES_PER_TEXEL, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba,
+    decode_rgba,
+};
 
 /// Every texture the engine has been asked to load, plus the sampler and bind
 /// group layout they are all exposed through.
@@ -47,12 +20,12 @@ fn checkerboard_rgba(size: u32, cell: u32) -> Vec<u8> {
 /// sequentially. A slot stays `None` when its image failed to decode, costing
 /// a warning and a checkerboard rather than a dead frame.
 pub struct TextureRegistry {
-    layout: BindGroupLayout,
+    layout:          BindGroupLayout,
     nearest_sampler: Sampler,
-    linear_sampler: Sampler,
-    default: BindGroup,
-    missing: BindGroup,
-    entries: Vec<Option<BindGroup>>,
+    linear_sampler:  Sampler,
+    default:         BindGroup,
+    missing:         BindGroup,
+    entries:         Vec<Option<BindGroup>>,
 }
 
 impl TextureRegistry {
@@ -61,23 +34,23 @@ impl TextureRegistry {
     /// exactly on 1.0 from wrapping to the opposite edge.
     pub fn new(device: &Device, queue: &Queue) -> Self {
         let layout: BindGroupLayout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("REDIXEL_TEXTURE_BIND_GROUP_LAYOUT"),
+            label:   Some("REDIXEL_TEXTURE_BIND_GROUP_LAYOUT"),
             entries: &[
                 BindGroupLayoutEntry {
-                    binding: 0,
+                    binding:    0,
                     visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
+                    ty:         BindingType::Texture {
+                        sample_type:    TextureSampleType::Float { filterable: true },
                         view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
+                        multisampled:   false,
                     },
-                    count: None,
+                    count:      None,
                 },
                 BindGroupLayoutEntry {
-                    binding: 1,
+                    binding:    1,
                     visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                    count: None,
+                    ty:         BindingType::Sampler(SamplerBindingType::Filtering),
+                    count:      None,
                 },
             ],
         });
@@ -147,8 +120,8 @@ impl TextureRegistry {
         self.upload_filtered(device, queue, id, bytes, TextureFilter::Nearest)
     }
 
-    /// Decodes and uploads `bytes`, choosing how the texture is sampled when
-    /// its draw size differs from its source dimensions.
+    /// Decodes `bytes` like [`upload`](Self::upload), choosing how the texture
+    /// is sampled when its draw size differs from its source dimensions.
     pub fn upload_filtered(
         &mut self,
         device: &Device,
@@ -157,57 +130,63 @@ impl TextureRegistry {
         bytes: &[u8],
         filter: TextureFilter,
     ) -> Result<(), RedixelError> {
-        let index: usize = id.index() as usize;
-        if index >= self.entries.len() {
-            self.entries.resize_with(index + 1, || None);
-        }
+        *self.slot(id) = None;
 
-        self.entries[index] = None;
-
-        let rgba: RgbaImage = Self::decode(bytes, device.limits().max_texture_dimension_2d)?;
+        let rgba: RgbaImage = decode_rgba(bytes, device.limits().max_texture_dimension_2d)?;
         let (width, height): (u32, u32) = rgba.dimensions();
 
-        let label: String = format!("REDIXEL_TEXTURE_{index}");
+        self.upload_rgba_filtered(device, queue, id, width, height, &rgba, filter)
+    }
+
+    /// Uploads tightly packed RGBA8 `texels` into the slot named by `id`,
+    /// emptied first likewise.
+    pub fn upload_rgba(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+    ) -> Result<(), RedixelError> {
+        self.upload_rgba_filtered(device, queue, id, width, height, texels, TextureFilter::Nearest)
+    }
+
+    /// [`upload_rgba`](Self::upload_rgba) with an explicit sampling mode.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_rgba_filtered(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), RedixelError> {
+        *self.slot(id) = None;
+        check_rgba(width, height, texels, device.limits().max_texture_dimension_2d)?;
+
+        let label: String = format!("REDIXEL_TEXTURE_{}", id.index());
         let sampler: &Sampler = match filter {
             TextureFilter::Nearest => &self.nearest_sampler,
             TextureFilter::Linear => &self.linear_sampler,
         };
         let bind_group: BindGroup =
-            Self::create_entry(device, queue, &self.layout, sampler, &label, width, height, &rgba);
+            Self::create_entry(device, queue, &self.layout, sampler, &label, width, height, texels);
 
-        self.entries[index] = Some(bind_group);
+        *self.slot(id) = Some(bind_group);
         Ok(())
     }
 
-    /// Decodes `bytes` to RGBA8, refusing an image wider or taller than `max`,
-    /// the device's `max_texture_dimension_2d`.
-    ///
-    /// The bound goes to the decoder rather than being checked afterwards:
-    /// `create_texture` answers an oversized descriptor with a validation error
-    /// that WGPU's default handler turns into a panic, and rejecting from the
-    /// header also avoids allocating pixels that were never going to fit.
-    fn decode(bytes: &[u8], max: u32) -> Result<RgbaImage, RedixelError> {
-        let mut limits: Limits = Limits::default();
-        limits.max_image_width = Some(max);
-        limits.max_image_height = Some(max);
-
-        let mut reader: ImageReader<Cursor<&[u8]>> = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .map_err(|e: std::io::Error| RedixelError::TextureDecode(e.to_string()))?;
-        reader.limits(limits);
-
-        let decoded: DynamicImage = reader
-            .decode()
-            .map_err(|e: image::ImageError| RedixelError::TextureDecode(e.to_string()))?;
-
-        let rgba: RgbaImage = decoded.to_rgba8();
-        let (width, height): (u32, u32) = rgba.dimensions();
-
-        if width == 0 || height == 0 {
-            return Err(RedixelError::TextureDecode(String::from("image has zero width or height")));
+    /// The slot named by `id`, added empty if it is new.
+    fn slot(&mut self, id: TextureId) -> &mut Option<BindGroup> {
+        let index: usize = id.index() as usize;
+        if index >= self.entries.len() {
+            self.entries.resize_with(index + 1, || None);
         }
 
-        Ok(rgba)
+        &mut self.entries[index]
     }
 
     /// The bind group to use for geometry tagged with `texture`.
@@ -267,15 +246,15 @@ impl TextureRegistry {
 
         queue.write_texture(
             TexelCopyTextureInfo {
-                texture: &texture,
+                texture:   &texture,
                 mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: TextureAspect::All,
+                origin:    Origin3d::ZERO,
+                aspect:    TextureAspect::All,
             },
             texels,
             TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * RGBA_BYTES_PER_TEXEL),
+                offset:         0,
+                bytes_per_row:  Some(width * RGBA_BYTES_PER_TEXEL),
                 rows_per_image: Some(height),
             },
             size,
@@ -288,92 +267,14 @@ impl TextureRegistry {
             layout,
             entries: &[
                 BindGroupEntry {
-                    binding: 0,
+                    binding:  0,
                     resource: BindingResource::TextureView(&view),
                 },
                 BindGroupEntry {
-                    binding: 1,
+                    binding:  1,
                     resource: BindingResource::Sampler(sampler),
                 },
             ],
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn texel(texels: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
-        let start: usize = ((y * size + x) * RGBA_BYTES_PER_TEXEL) as usize;
-        texels[start..start + 4].try_into().expect("texel is four bytes")
-    }
-
-    fn png(width: u32, height: u32) -> Vec<u8> {
-        let mut out: Vec<u8> = Vec::new();
-
-        DynamicImage::ImageRgba8(RgbaImage::new(width, height))
-            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
-            .expect("encoding a blank image cannot fail");
-
-        out
-    }
-
-    #[test]
-    fn checkerboard_fills_every_texel() {
-        let texels: Vec<u8> = checkerboard_rgba(CHECKERBOARD_SIZE, CHECKERBOARD_CELL);
-
-        assert_eq!(
-            texels.len(),
-            (CHECKERBOARD_SIZE * CHECKERBOARD_SIZE * RGBA_BYTES_PER_TEXEL) as usize
-        );
-    }
-
-    #[test]
-    fn checkerboard_alternates_cells() {
-        let size: u32 = CHECKERBOARD_SIZE;
-        let cell: u32 = CHECKERBOARD_CELL;
-        let texels: Vec<u8> = checkerboard_rgba(size, cell);
-
-        assert_eq!(texel(&texels, size, 0, 0), [0x00, 0x00, 0x00, 0xFF]);
-        assert_eq!(texel(&texels, size, cell, 0), [0xFF, 0x00, 0xFF, 0xFF]);
-        assert_eq!(texel(&texels, size, 0, cell), [0xFF, 0x00, 0xFF, 0xFF]);
-        assert_eq!(texel(&texels, size, cell, cell), [0x00, 0x00, 0x00, 0xFF]);
-    }
-
-    #[test]
-    fn decode_accepts_an_image_inside_the_limit() {
-        let rgba: RgbaImage = TextureRegistry::decode(&png(32, 16), 64).expect("32x16 fits under a 64 limit");
-
-        assert_eq!(rgba.dimensions(), (32, 16));
-    }
-
-    #[test]
-    fn decode_rejects_an_image_past_the_limit() {
-        assert!(
-            TextureRegistry::decode(&png(64, 8), 32).is_err(),
-            "reaching create_texture oversized is a validation error, and the default handler panics"
-        );
-    }
-
-    #[test]
-    fn decode_measures_both_axes_against_the_limit() {
-        assert!(TextureRegistry::decode(&png(8, 64), 32).is_err());
-    }
-
-    #[test]
-    fn decode_rejects_undecodable_input() {
-        assert!(TextureRegistry::decode(b"", 4096).is_err());
-        assert!(TextureRegistry::decode(b"not a png at all", 4096).is_err());
-    }
-
-    #[test]
-    fn checkerboard_is_fully_opaque() {
-        let texels: Vec<u8> = checkerboard_rgba(CHECKERBOARD_SIZE, CHECKERBOARD_CELL);
-
-        assert!(
-            texels.chunks_exact(4).all(|t: &[u8]| t[3] == 0xFF),
-            "a translucent marker would blend away the thing it is meant to flag"
-        );
     }
 }

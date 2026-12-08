@@ -10,6 +10,7 @@ repository.workspace = true
 [features]
 net = ["dep:redixel-net"]
 audio = ["dep:redixel-audio"]
+profiling = ["redixel-profile/profiling"]
 
 [dependencies]
 # Internal crates
@@ -19,12 +20,14 @@ redixel-renderer = { workspace = true }
 redixel-math = { workspace = true }
 redixel-net = { workspace = true, optional = true }
 redixel-audio = { workspace = true, optional = true }
+redixel-profile = { workspace = true }
 
 # External crates
+ab_glyph = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-wgpu = { workspace = true }
+wgpu-types = { workspace = true }
 winit = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -2,17 +2,13 @@
 //
 // Draws triangles/quads from a per-vertex colour attribute, modulated by a
 // texture sample. Agnostic to which camera is bound: the caller binds the
-// orthographic block before flushing 2D geometry and the perspective one
-// before 3D, both against this same pipeline.
+// 2D block before flushing 2D geometry and the 3D one before 3D, both against
+// this same pipeline.
 //
 // Equally agnostic to whether anything is actually textured. Untextured
 // geometry is bound against a 1x1 opaque white texture, making the multiply an
 // identity, which is what lets solid shapes and sprites share one pipeline and
 // one painter order.
-//
-// `view` is the identity in both blocks today — the engine has no camera
-// transform, and `draw_triangle_3d` takes coordinates already in view space —
-// so the multiply below is the seam a real camera slots into, not an accident.
 //
 // Field order mirrors the Rust `GlobalUniforms`; the two layouts have to agree
 // byte for byte, and only half of that is machine-checked — `min_binding_size`

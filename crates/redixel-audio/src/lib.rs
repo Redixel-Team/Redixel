@@ -16,10 +16,9 @@ mod wasm;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::NativeAudioManager;
+use redixel_core::{AudioConfig, AudioManager, NoOpAudio};
 #[cfg(target_arch = "wasm32")]
 pub use wasm::WasmAudioManager;
-
-use redixel_core::{AudioConfig, AudioManager, NoOpAudio};
 
 /// The shortest fade either backend applies when it stops or replaces a
 /// track, so a cut lands on silence instead of clicking.
@@ -38,7 +37,7 @@ pub fn build(config: &AudioConfig) -> Box<dyn AudioManager> {
             Ok(manager) => Box::new(manager),
             Err(e) => {
                 log::error!("Failed to start native audio output: {e}. Audio will be silent.");
-                Box::new(NoOpAudio::new(*config))
+                Box::new(NoOpAudio)
             }
         }
     }
@@ -49,7 +48,7 @@ pub fn build(config: &AudioConfig) -> Box<dyn AudioManager> {
             Ok(manager) => Box::new(manager),
             Err(e) => {
                 log::error!("Failed to create the Web Audio context: {e:?}. Audio will be silent.");
-                Box::new(NoOpAudio::new(*config))
+                Box::new(NoOpAudio)
             }
         }
     }

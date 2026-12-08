@@ -114,6 +114,17 @@ impl Effects {
         self.spawn_spark(pos + dir * distance, dir * (-distance * 3.2), color, 0.4, 5.0);
     }
 
+    /// Sends a few sparks from `from` over to `to`.
+    pub fn spawn_wisp(&mut self, from: Vec2, to: Vec2, color: Rgb) {
+        let gap: Vec2 = to - from;
+        let side: Vec2 = Vec2::new(-gap.y, gap.x);
+        for i in 0..6 {
+            let start: Vec2 = from + from_angle(i as f32 * 1.3) * 12.0;
+            let sway: f32 = (i as f32 - 2.5) * 0.12;
+            self.spawn_spark(start, (gap + side * sway) * (3.4 + i as f32 * 0.3), color, 0.45, 8.0);
+        }
+    }
+
     /// Adds a fading after-image of the ship at `pos`, turned towards `facing`.
     pub fn spawn_afterimage(&mut self, pos: Vec2, facing: f32) {
         self.afterimages.push(Afterimage {

@@ -63,12 +63,20 @@ pub const PICKUP_SIZE: f32 = 42.0;
 pub const HEAL_AMOUNT: f32 = 20.0;
 pub const HEAL_DROP_CHANCE: f32 = 0.08;
 
+/// Seconds before another shot can be charged, after a full one.
+pub const CHARGE_REST: f32 = 2.0;
+
 pub const COMBO_WINDOW: f32 = 2.5;
 pub const COMBO_KILLS_PER_STEP: u32 = 4;
 pub const COMBO_MAX: u32 = 5;
 
 pub const MAX_ALIVE: usize = 16;
-pub const MAX_ALIVE_SWARM: usize = 26;
+
+/// How many more of a swarm may be around at once, and how many more of
+/// anything by the final wave.
+pub const SWARM_EXTRA: usize = 10;
+pub const LATE_EXTRA: usize = 8;
+
 pub const SPAWN_INTERVAL: f32 = 0.45;
 pub const SPAWN_WARNING: f32 = 0.8;
 pub const SPAWN_MIN_DISTANCE: f32 = 300.0;
@@ -79,13 +87,32 @@ pub const BOSS_EVERY: u32 = 5;
 /// The wave that wins the game.
 pub const FINAL_WAVE: u32 = 25;
 
+/// How much tougher enemies get each wave, and how much harder they hit: up to
+/// the first boss, from there on, and by what factor past the final wave.
+pub const HEALTH_GROWTH: (f32, f32, f32) = (0.1, 0.17, 1.1);
+pub const DAMAGE_GROWTH: (f32, f32, f32) = (0.05, 0.08, 1.06);
+
+/// How much quicker to move and shoot enemies get each wave past the first
+/// boss, and the quickest they get.
+pub const PACE_GROWTH: f32 = 0.025;
+pub const PACE_LIMIT: f32 = 1.5;
+
+/// The most of the hull a single hit takes, and how much of it comes back once
+/// a boss is down.
+pub const WORST_HIT: f32 = 0.35;
+pub const BOSS_REPAIR: f32 = 0.4;
+
 pub const ASTEROID_INTERVAL: f32 = 0.7;
 pub const ASTEROID_WARNING: f32 = 1.1;
 pub const ASTEROID_DAMAGE: f32 = 18.0;
 
-pub const ENEMY_DAMAGE_PER_WAVE: f32 = 0.05;
 pub const ENEMY_FIRE_RANGE: f32 = 700.0;
 pub const ENEMY_BULLET_SIZE: f32 = 10.0;
+/// The beams a warden sweeps the map with.
+pub const BEAM_DAMAGE: f32 = 8.0;
+pub const BEAM_LENGTH: f32 = 1500.0;
+pub const BEAM_WIDTH: f32 = 12.0;
+
 pub const BLAST_RADIUS: f32 = 110.0;
 pub const BURSTER_PLAYER_DAMAGE: f32 = 30.0;
 pub const BURSTER_ENEMY_DAMAGE: f32 = 60.0;
@@ -95,6 +122,13 @@ pub const BURN_DAMAGE: f32 = 10.0;
 pub const CHILL_TIME: f32 = 1.5;
 pub const STUN_TIME: f32 = 0.45;
 pub const STUN_REST: f32 = 1.5;
+
+/// What each needle adds to the damage venom does every second, the most it
+/// adds up to, and how long it lasts.
+pub const VENOM_DOSE: f32 = 3.0;
+pub const VENOM_LIMIT: f32 = 24.0;
+pub const VENOM_TIME: f32 = 2.5;
+
 pub const MENDER_RANGE: f32 = 220.0;
 pub const MENDER_HEAL: f32 = 20.0;
 

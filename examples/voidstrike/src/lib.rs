@@ -1,8 +1,10 @@
 pub mod arena;
 pub mod art;
 pub mod audio;
+pub mod cards;
 pub mod combat;
 pub mod common;
+pub mod deck;
 pub mod effects;
 pub mod enemy;
 pub mod font;

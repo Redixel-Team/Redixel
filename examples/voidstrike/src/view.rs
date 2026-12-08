@@ -17,8 +17,15 @@ const LOOK_AHEAD: f32 = 0.2;
 /// How quickly the camera catches up with the ship.
 const FOLLOW_SPEED: f32 = 8.0;
 
-/// How far inside the edge of the screen its markers sit.
+/// How far off the pixel grid text is, so that where half a pixel of the game
+/// falls between two of the window's, each letter still looks the same.
+pub const NUDGE: f32 = PIXEL / 12.0;
+
+/// How far inside the edge of the screen its markers sit, and how far below the
+/// top one, where the interface is: all along it, and in the corner it takes up.
 const MARKER_MARGIN: f32 = 28.0;
+const MARKER_TOP: f32 = 111.0;
+const MARKER_CORNER: Vec2 = Vec2::new(270.0, 186.0);
 
 /// The size of the surface in pixels.
 pub fn surface_size(ctx: &dyn GameContext<Action>) -> Vec2 {
@@ -31,13 +38,14 @@ fn whole_scale(size: Vec2) -> f32 {
 }
 
 /// The resolution to draw at in a `window`-sized window: the largest whole
-/// scale that fits [`RESOLUTION`], so that every pixel of the game is the same
-/// size, with more of the map showing where there is room to spare. A window
-/// too small for that gets the bare resolution, squeezed.
+/// scale that fits twice [`RESOLUTION`], so that every pixel of the game is the
+/// same size and has room for the interface to be drawn finer, with more of the
+/// map showing where there is room to spare. A window too small for that gets
+/// the bare resolution, squeezed.
 pub fn resolution_for(window: Vec2) -> InternalResolution {
-    let scale: f32 = whole_scale(window);
-    if scale < 2.0 {
-        return InternalResolution::new(RESOLUTION.0, RESOLUTION.1);
+    let scale: f32 = (whole_scale(window) / 2.0).floor();
+    if scale < 1.0 {
+        return InternalResolution::new(2 * RESOLUTION.0, 2 * RESOLUTION.1);
     }
 
     let even = |length: f32| -> u32 { (length / scale) as u32 / 2 * 2 };
@@ -97,7 +105,10 @@ impl Bounds {
         }
 
         let margin: Vec2 = Vec2::splat(MARKER_MARGIN);
-        let edge: Vec2 = pos.max(self.min + margin).min(self.max - margin);
+        let cornered: bool = pos.x < self.min.x + MARKER_CORNER.x;
+        let top: f32 = if cornered { MARKER_CORNER.y } else { MARKER_TOP };
+        let top_left: Vec2 = self.min + Vec2::new(MARKER_MARGIN, top);
+        let edge: Vec2 = pos.max(top_left).min(self.max - margin);
         let gap: Vec2 = pos - edge;
         Some((edge, gap.y.atan2(gap.x)))
     }
@@ -172,6 +183,38 @@ pub fn snapped(pos: Vec2) -> Vec2 {
     Vec2::new((pos.x / PIXEL).round(), (pos.y / PIXEL).round()) * PIXEL
 }
 
+/// The pixels of the game with their middles inside a convex shape, given its
+/// corners in order: the corner and size of each row of them, or of each column
+/// if there are fewer.
+fn pixels(corners: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> {
+    let nowhere: (Vec2, Vec2) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    let (low, high): (Vec2, Vec2) = corners
+        .iter()
+        .fold(nowhere, |(low, high): (Vec2, Vec2), c: &Vec2| (low.min(*c), high.max(*c)));
+    let tall: bool = high.y - low.y > high.x - low.x;
+    let turned = move |v: Vec2| -> Vec2 { if tall { Vec2::new(v.y, v.x) } else { v } };
+    let cell = |at: f32| -> i32 { (at / PIXEL - 0.5).ceil() as i32 };
+
+    (cell(turned(low).y)..cell(turned(high).y)).filter_map(move |row: i32| {
+        let y: f32 = (row as f32 + 0.5) * PIXEL;
+        let (mut left, mut right): (f32, f32) = (f32::MAX, f32::MIN);
+        for (i, corner) in corners.iter().enumerate() {
+            let (a, b): (Vec2, Vec2) = (turned(*corner), turned(corners[(i + 1) % corners.len()]));
+            if (a.y <= y) != (b.y <= y) {
+                let x: f32 = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y);
+                left = left.min(x);
+                right = right.max(x);
+            }
+        }
+
+        let (from, to): (i32, i32) = (cell(left), cell(right));
+        (from < to).then(|| {
+            let pos: Vec2 = Vec2::new(from as f32, row as f32) * PIXEL;
+            (turned(pos), turned(Vec2::new((to - from) as f32, 1.0) * PIXEL))
+        })
+    })
+}
+
 /// The shapes, sprites and text the game draws with, on whichever layer is
 /// selected.
 pub struct Canvas<'a> {
@@ -225,6 +268,28 @@ impl<'a> Canvas<'a> {
         self.image_at(sprite, snapped(center - size / 2.0), size, tint);
     }
 
+    /// Draws the one of `sizes`, all of the same thing, closest to `size` across.
+    /// If not even the largest comes close it is drawn several times its size, but
+    /// its pixels always cover whole ones.
+    pub fn sized(&mut self, sizes: &[Sprite], center: Vec2, size: f32, tint: Color) {
+        let largest: f32 = sizes.iter().map(|s: &Sprite| s.size.x).fold(0.0, f32::max);
+        let scale: f32 = (size / largest).ceil().max(1.0);
+        let off = |sprite: &Sprite| -> f32 { (sprite.size.x * scale - size).abs() };
+        if let Some(sprite) = sizes
+            .iter()
+            .min_by(|a: &&Sprite, b: &&Sprite| off(a).total_cmp(&off(b)))
+        {
+            self.image(sprite, center, scale, tint);
+        }
+    }
+
+    /// Draws an icon around its center, `scale` times its size, to within half a
+    /// pixel so that it can sit right in the middle of whatever it is in.
+    pub fn icon(&mut self, sprite: &Sprite, center: Vec2, scale: f32, tint: Color) {
+        let size: Vec2 = sprite.size * scale;
+        self.image_at(sprite, snapped((center - size / 2.0) * 2.0) / 2.0, size, tint);
+    }
+
     /// Draws a sprite stretched over a rectangle, from its top-left corner.
     pub fn image_at(&mut self, sprite: &Sprite, pos: Vec2, size: Vec2, tint: Color) {
         self.ctx.draw_sprite_tinted(pos, size, sprite.texture, tint);
@@ -233,16 +298,22 @@ impl<'a> Canvas<'a> {
     /// Draws a bar of which `fraction` is filled, from its top-left corner.
     pub fn bar(&mut self, pos: Vec2, size: Vec2, fraction: f32, color: Color) {
         self.rect(pos, size, Color::rgba(0.0, 0.0, 0.0, 0.6));
-        self.rect(pos, Vec2::new(size.x * fraction.clamp(0.0, 1.0), size.y), color);
+        let filled: f32 = (size.x * fraction.clamp(0.0, 1.0) / PIXEL).round() * PIXEL;
+        self.rect(pos, Vec2::new(filled, size.y), color);
     }
 
-    /// Draws a regular polygon with one vertex pointing along `angle`.
-    pub fn polygon(&mut self, center: Vec2, radius: f32, sides: usize, angle: f32, color: Color) {
-        let vertex = |i: usize| -> Vec2 { center + from_angle(angle + TAU * i as f32 / sides as f32) * radius };
-
-        for i in 1..sides.saturating_sub(1) {
-            self.ctx.draw_triangle(vertex(0), vertex(i), vertex(i + 1), color);
+    /// Draws a convex shape, given its corners in order, in whole pixels.
+    fn shape(&mut self, corners: &[Vec2], color: Color) {
+        for (pos, size) in pixels(corners) {
+            self.rect(pos, size, color);
         }
+    }
+
+    /// Draws a triangle with one vertex pointing along `angle`.
+    pub fn arrow(&mut self, center: Vec2, radius: f32, angle: f32, color: Color) {
+        let corners: [Vec2; 3] =
+            std::array::from_fn(|i: usize| center + from_angle(angle + TAU * i as f32 / 3.0) * radius);
+        self.shape(&corners, color);
     }
 
     /// Draws a circle out of dots a pixel across.
@@ -258,8 +329,7 @@ impl<'a> Canvas<'a> {
     pub fn line(&mut self, from: Vec2, to: Vec2, thickness: f32, color: Color) {
         let dir: Vec2 = (to - from).normalise();
         let side: Vec2 = Vec2::new(-dir.y, dir.x) * (thickness / 2.0);
-        self.ctx.draw_triangle(from - side, from + side, to + side, color);
-        self.ctx.draw_triangle(from - side, to + side, to - side, color);
+        self.shape(&[from - side, from + side, to + side, to - side], color);
     }
 
     /// Draws a bolt of light flying along `dir`: a colored streak that thins out
@@ -268,9 +338,7 @@ impl<'a> Canvas<'a> {
         let side: Vec2 = Vec2::new(-dir.y, dir.x) * (thickness / 2.0);
         let (shoulder, tail): (Vec2, Vec2) = (tip - dir * thickness, tip - dir * length);
 
-        self.ctx.draw_triangle(shoulder - side, shoulder + side, tail, color);
-        self.ctx
-            .draw_triangle(shoulder - side, shoulder + side, tip + dir * thickness, color);
+        self.shape(&[tail, shoulder - side, tip + dir * thickness, shoulder + side], color);
         self.line(
             tip,
             tip - dir * (length * 0.55),
@@ -295,7 +363,7 @@ impl<'a> Canvas<'a> {
     }
 
     fn text_anchored(&mut self, text: &str, pos: Vec2, style: Style, color: Color, anchor: f32) {
-        let start: Vec2 = snapped(pos - Vec2::X * (style.width(text) * anchor));
+        let start: Vec2 = snapped(pos - Vec2::X * (style.width(text) * anchor)) + Vec2::splat(NUDGE);
 
         for (index, c) in text.chars().enumerate() {
             let corner: Vec2 = start + Vec2::X * (index as f32 * style.advance());
@@ -398,6 +466,10 @@ mod tests {
             assert!((scale - scale.round()).abs() < 1e-3, "{width}x{height} is scaled {scale} times");
             let unused: Vec2 = window - surface * scale;
             assert!(
+                (fit_zoom(surface) * PIXEL * scale) >= 2.0,
+                "{width}x{height} has no room for fine text"
+            );
+            assert!(
                 unused.x < 4.0 * scale && unused.y < 4.0 * scale,
                 "{width}x{height} wastes {unused:?}"
             );
@@ -408,7 +480,7 @@ mod tests {
         }
 
         let tiny: InternalResolution = resolution_for(Vec2::ZERO);
-        assert_eq!((tiny.width, tiny.height), RESOLUTION);
+        assert_eq!((tiny.width, tiny.height), (2 * RESOLUTION.0, 2 * RESOLUTION.1));
     }
 
     #[test]
@@ -422,6 +494,29 @@ mod tests {
             .shaken_view(surface, Vec2::new(3.3, 1.1))
             .world_to_screen(snapped(Vec2::new(500.5, 333.3)), surface);
         assert!((corner.x - corner.x.round()).abs() < 0.01 && (corner.y - corner.y.round()).abs() < 0.01);
+    }
+
+    #[test]
+    fn shapes_are_made_of_whole_pixels_whichever_way_they_point() {
+        for turn in 0..48 {
+            let dir: Vec2 = from_angle(TAU * turn as f32 / 48.0 + 0.01);
+            let side: Vec2 = Vec2::new(-dir.y, dir.x) * 10.0;
+            let start: Vec2 = Vec2::new(-40.3, 25.9);
+            let end: Vec2 = start + dir * 200.0;
+            let covered: Vec<(Vec2, Vec2)> = pixels(&[start - side, start + side, end + side, end - side]).collect();
+
+            let area: f32 = covered.iter().map(|(_, size): &(Vec2, Vec2)| size.x * size.y).sum();
+            assert!((area / 4000.0 - 1.0).abs() < 0.05, "{area} at {turn}");
+            for (pos, size) in covered {
+                for length in [pos.x, pos.y, size.x, size.y] {
+                    assert_eq!((length / PIXEL).fract(), 0.0);
+                }
+                let off: Vec2 = pos + size / 2.0 - start;
+                let along: f32 = off.x * dir.x + off.y * dir.y;
+                assert!((-PIXEL..200.0 + PIXEL).contains(&along), "{along} at {turn}");
+            }
+        }
+        assert_eq!(pixels(&[Vec2::ONE; 4]).count(), 0);
     }
 
     #[test]

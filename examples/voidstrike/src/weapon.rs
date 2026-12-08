@@ -1,6 +1,9 @@
 use redixel::prelude::Vec2;
 
-use crate::common::{ENEMY_BULLET_SIZE, PIXEL, Rgb};
+use crate::{
+    common::{ENEMY_BULLET_SIZE, PIXEL, Rgb},
+    upgrade::Upgrade,
+};
 
 /// The color of every enemy bullet, so friend and foe never look alike.
 pub const HOSTILE_COLOR: Rgb = (255, 70, 70);
@@ -14,7 +17,8 @@ const HOMING_TURN: f32 = 6.0;
 /// How much of its damage a flame still does as it goes out.
 const FLAME_FADE: f32 = 0.35;
 
-/// - `Pulse`: dependable, and never runs out.
+/// - `Pulse`, `Hammer`, `Needle`: each ship's own, which never run out. Dependable;
+///   heavy and short, sending enemies flying; quick and light, in pairs.
 /// - `Scatter`: devastating up close.
 /// - `Flare`: sets enemies on fire and burns bullets out of the air.
 /// - `Missiles`: seeks its target.
@@ -24,6 +28,8 @@ const FLAME_FADE: f32 = 0.35;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WeaponType {
     Pulse,
+    Hammer,
+    Needle,
     Scatter,
     Flare,
     Missiles,
@@ -37,7 +43,8 @@ pub enum WeaponType {
 /// `spread` is the angle between neighbouring pellets and `jitter` the largest
 /// random deviation of each one, both in radians. `recoil` is the speed the
 /// shot kicks the player back by. A bullet with a `blast` radius explodes.
-/// `ammo` is how many shots a pickup holds.
+/// `ammo` is how many shots a pickup holds, and `shove` how hard a hit throws
+/// enemies back compared to most.
 pub struct WeaponStats {
     pub damage:       f32,
     pub pellets:      usize,
@@ -52,6 +59,7 @@ pub struct WeaponStats {
     pub blast:        f32,
     pub blast_damage: f32,
     pub ammo:         f32,
+    pub shove:        f32,
 }
 
 const PULSE: WeaponStats = WeaponStats {
@@ -68,12 +76,15 @@ const PULSE: WeaponStats = WeaponStats {
     blast:        0.0,
     blast_damage: 0.0,
     ammo:         f32::INFINITY,
+    shove:        1.0,
 };
 
 impl WeaponType {
-    /// Every weapon, as listed in the arsenal.
-    pub const ALL: [WeaponType; 7] = [
+    /// Every weapon.
+    pub const ALL: [WeaponType; 9] = [
         WeaponType::Pulse,
+        WeaponType::Hammer,
+        WeaponType::Needle,
         WeaponType::Scatter,
         WeaponType::Flare,
         WeaponType::Missiles,
@@ -82,7 +93,7 @@ impl WeaponType {
         WeaponType::Ion,
     ];
 
-    /// The weapons that appear as pickups; the pulse laser is only ever the fallback.
+    /// The weapons that appear as pickups, unlike the ships' own.
     pub const PICKUPS: [WeaponType; 6] = [
         WeaponType::Scatter,
         WeaponType::Flare,
@@ -96,6 +107,30 @@ impl WeaponType {
     pub fn stats(self) -> WeaponStats {
         match self {
             WeaponType::Pulse => PULSE,
+            WeaponType::Hammer => WeaponStats {
+                damage: 42.0,
+                cooldown: 0.45,
+                speed: 600.0,
+                life: 0.72,
+                size: 18.0,
+                recoil: 150.0,
+                pierce: 1,
+                shove: 2.5,
+                ..PULSE
+            },
+            WeaponType::Needle => WeaponStats {
+                damage: 4.4,
+                pellets: 2,
+                cooldown: 0.12,
+                spread: 0.07,
+                jitter: 0.02,
+                speed: 950.0,
+                life: 0.5,
+                size: 6.0,
+                recoil: 15.0,
+                shove: 0.3,
+                ..PULSE
+            },
             WeaponType::Scatter => WeaponStats {
                 damage: 14.0,
                 pellets: 5,
@@ -163,10 +198,27 @@ impl WeaponType {
         }
     }
 
+    /// The two ways it can be fused, which rule each other out.
+    pub fn fusions(self) -> [Upgrade; 2] {
+        match self {
+            WeaponType::Pulse => [Upgrade::Tracker, Upgrade::Rebound],
+            WeaponType::Hammer => [Upgrade::Quake, Upgrade::Concussion],
+            WeaponType::Needle => [Upgrade::Venom, Upgrade::Skewer],
+            WeaponType::Scatter => [Upgrade::MassDriver, Upgrade::Molten],
+            WeaponType::Flare => [Upgrade::Cryo, Upgrade::ChainReaction],
+            WeaponType::Missiles => [Upgrade::Cluster, Upgrade::Warhead],
+            WeaponType::Railgun => [Upgrade::Conductor, Upgrade::Recycler],
+            WeaponType::Plasma => [Upgrade::Fission, Upgrade::Gravity],
+            WeaponType::Ion => [Upgrade::Stasis, Upgrade::Relay],
+        }
+    }
+
     /// The display color of the weapon's bullets and its pickup.
     pub fn color(self) -> Rgb {
         match self {
             WeaponType::Pulse => (255, 255, 120),
+            WeaponType::Hammer => (255, 175, 120),
+            WeaponType::Needle => (190, 150, 255),
             WeaponType::Scatter => (255, 190, 0),
             WeaponType::Flare => (255, 120, 20),
             WeaponType::Missiles => (122, 255, 255),
@@ -180,6 +232,8 @@ impl WeaponType {
     pub fn name(self) -> &'static str {
         match self {
             WeaponType::Pulse => "PULSE LASER",
+            WeaponType::Hammer => "HAMMER CANNON",
+            WeaponType::Needle => "NEEDLERS",
             WeaponType::Scatter => "SCATTER CANNON",
             WeaponType::Flare => "SOLAR FLARE",
             WeaponType::Missiles => "MISSILES",
@@ -193,6 +247,8 @@ impl WeaponType {
     pub fn charged_name(self) -> &'static str {
         match self {
             WeaponType::Pulse => "COMET",
+            WeaponType::Hammer => "SHOCKWAVE",
+            WeaponType::Needle => "PHASE BLADES",
             WeaponType::Scatter => "STARBURST",
             WeaponType::Flare => "SUPERNOVA",
             WeaponType::Missiles => "BARRAGE",
@@ -218,6 +274,8 @@ pub struct Split {
 /// - `homing`: how hard it turns towards enemies.
 /// - `pull`: how hard it drags enemies along.
 /// - `ignites`, `chills`: sets what it hits on fire, or slows it.
+/// - `stuns`, `venom`: stops what it hits for a moment, or poisons it.
+/// - `returns`: turns back to the ship halfway.
 /// - `arcs`: sends lightning from what it hits to what is nearby.
 /// - `split`: what it bursts into.
 /// - `tint`: its color, if not its weapon's.
@@ -242,6 +300,9 @@ pub struct Bullet {
     pub pull:         f32,
     pub ignites:      bool,
     pub chills:       bool,
+    pub stuns:        bool,
+    pub venom:        bool,
+    pub returns:      bool,
     pub arcs:         bool,
     pub split:        Option<Split>,
     pub tint:         Option<Rgb>,
@@ -277,6 +338,9 @@ impl Bullet {
             pull: 0.0,
             ignites: weapon == WeaponType::Flare,
             chills: false,
+            stuns: false,
+            venom: false,
+            returns: false,
             arcs: false,
             split: None,
             tint: None,

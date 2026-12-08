@@ -5,17 +5,20 @@ use redixel::prelude::Vec2;
 use crate::{
     arena::{Arena, FlowField, Slide, center},
     common::{
-        AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BLAST_RADIUS, BOOST_DELAY, BOOST_KICK,
-        BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BURN_DAMAGE, BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE,
-        CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX, COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM,
-        DODGE_TIME, ENEMY_DAMAGE_PER_WAVE, FINAL_WAVE, GUARD_RADIUS, GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE,
-        HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE,
-        PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING,
-        WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY, WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, from_angle,
-        squares_overlap,
+        AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
+        BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
+        BURN_DAMAGE, BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE, CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX,
+        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, FINAL_WAVE, GUARD_RADIUS, GUARD_SPEED,
+        HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE,
+        PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE,
+        SPAWN_MIN_DISTANCE, SPAWN_WARNING, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY, WEAPON_PICKUP_INTERVAL,
+        WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
     },
+    deck::{self, Card},
     effects::{Effects, ParticleProps},
-    enemy::{ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, Mode, WaveEvent, plan_wave},
+    enemy::{
+        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity, plan_wave,
+    },
     ship::Ship,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
@@ -23,6 +26,10 @@ use crate::{
 
 const HEAL_COLOR: Rgb = (110, 255, 140);
 const EXHAUST_COLOR: Rgb = (255, 150, 60);
+const VENOM_COLOR: Rgb = (150, 255, 90);
+
+/// What the player's own charged shot does to it, turned against it.
+const MIMIC_DAMAGE: f32 = 18.0;
 
 /// How hard enemies explode as they burn to death.
 const CHAIN_DAMAGE: f32 = 45.0;
@@ -30,9 +37,22 @@ const CHAIN_DAMAGE: f32 = 45.0;
 /// How often trails leave something behind, in seconds.
 const TRAIL_INTERVAL: f32 = 0.04;
 
-/// Points earned by clearing a wave, and by one with a boss.
-const WAVE_POINTS: u32 = 1;
-const BOSS_POINTS: u32 = 3;
+/// Which wave of a sector gives cards, besides the one with its boss.
+const CARD_WAVE: u32 = 3;
+
+/// The share of the hull a repair card gives back.
+const CARD_REPAIR: f32 = 0.5;
+
+/// How many pylons go up around a boss, and the final one.
+const PYLONS: usize = 2;
+const FINAL_PYLONS: usize = 3;
+
+/// How far from a hive its eggs land.
+const EGG_REACH: (f32, f32) = (90.0, 420.0);
+
+/// How much of a hive an egg heals as it hatches, and what comes out of it.
+const EGG_HEAL: f32 = 0.01;
+const EGG_BROOD: usize = 2;
 
 /// What the player wants to do this step. `aim` is an arena position. `swap` is
 /// only set on the step it is asked for.
@@ -64,21 +84,26 @@ pub enum Cue {
     Blocked,
     Explosion,
     BossDeath,
+    BossBreak,
+    Crash,
     Portal,
     Pickup,
     Heal,
 }
 
-/// - `special`, `ammo`: the weapon carried besides the pulse laser, and what is left
-///   in it; `special_drawn` is whether it is the one in hand.
+/// - `base`: the ship's own weapon.
+/// - `special`, `ammo`: the weapon carried besides it, and what is left in it; `special_drawn` is whether it is the one in hand.
 /// - `energy`: how much of the ship's ability is left, from 0 to 1, and
 ///   `energy_delay` how long until it starts coming back.
 /// - `boosting`: whether the ability is in use, for the ships that hold it.
 /// - `ambush`: how long a phantom hits harder for, having warped.
 /// - `charge`: how charged the shot is, from 0 to 1. Once full it keeps until
-///   fired; `spare_charge` is whether it then keeps once more.
+///   fired; `spare_charge` is whether it then keeps once more, and `charge_kept`
+///   how much of it did not come from holding the trigger.
+/// - `charge_rest`: how long until another shot can be charged.
 /// - `charge_spent`: whether holding the trigger is of no more use, the press
 ///   having already fired or filled the charge.
+/// - `volley`: how many shots were fired so far.
 /// - `aegis`: whether the next hit is blocked.
 /// - `failsafe`: whether the next fatal hit is survived.
 pub struct Player {
@@ -86,6 +111,7 @@ pub struct Player {
     pub vel:            Vec2,
     pub health:         f32,
     pub facing:         f32,
+    pub base:           WeaponType,
     pub special:        Option<WeaponType>,
     pub special_drawn:  bool,
     pub ammo:           f32,
@@ -97,9 +123,12 @@ pub struct Player {
     pub ambush:         f32,
     pub charge:         f32,
     pub spare_charge:   bool,
+    pub charge_kept:    f32,
+    pub charge_rest:    f32,
     pub charge_held:    bool,
     pub charge_spent:   bool,
     pub shoot_cooldown: f32,
+    pub volley:         u32,
     pub drone_cooldown: f32,
     pub aegis:          bool,
     pub aegis_timer:    f32,
@@ -113,6 +142,7 @@ impl Player {
             vel:            Vec2::ZERO,
             health:         ship.stats().health,
             facing:         0.0,
+            base:           ship.weapon(),
             special:        None,
             special_drawn:  false,
             ammo:           0.0,
@@ -124,9 +154,12 @@ impl Player {
             ambush:         0.0,
             charge:         0.0,
             spare_charge:   false,
+            charge_kept:    0.0,
+            charge_rest:    0.0,
             charge_held:    false,
             charge_spent:   false,
             shoot_cooldown: 0.0,
+            volley:         0,
             drone_cooldown: 0.0,
             aegis:          false,
             aegis_timer:    0.0,
@@ -136,19 +169,19 @@ impl Player {
 
     /// Whether the trigger is being held to charge a shot.
     pub fn charging(&self) -> bool {
-        self.charge_held && !self.charge_spent
+        self.charge_held && !self.charge_spent && self.charge_rest <= 0.0
     }
 
     /// The weapon in hand.
     pub fn weapon(&self) -> WeaponType {
         self.special
             .filter(|_: &WeaponType| self.special_drawn)
-            .unwrap_or(WeaponType::Pulse)
+            .unwrap_or(self.base)
     }
 
-    /// Draws a full `weapon`, in place of any other but the pulse laser.
+    /// Draws a full `weapon`, in place of any other but the ship's own.
     pub fn equip(&mut self, weapon: WeaponType) {
-        self.special_drawn = weapon != WeaponType::Pulse;
+        self.special_drawn = weapon != self.base;
         if self.special_drawn {
             self.special = Some(weapon);
             self.ammo = weapon.stats().ammo;
@@ -157,7 +190,7 @@ impl Player {
 
     /// Uses up ammo of the weapon in hand, dropping it once empty.
     pub fn spend_ammo(&mut self, amount: f32) {
-        if self.weapon() == WeaponType::Pulse {
+        if self.weapon() == self.base {
             return;
         }
 
@@ -168,10 +201,10 @@ impl Player {
         }
     }
 
-    /// Gets ammo back, up to what the weapon holds.
-    pub fn reload(&mut self, amount: f32) {
-        if let Some(weapon) = self.special {
-            self.ammo = (self.ammo + amount).min(weapon.stats().ammo);
+    /// Gets ammo back, as long as there is `room` for it.
+    pub fn reload(&mut self, amount: f32, room: f32) {
+        if self.special.is_some() {
+            self.ammo = (self.ammo + amount).min(room);
         }
     }
 }
@@ -370,8 +403,28 @@ impl World {
 
     /// Rewards the wave just cleared.
     pub fn finish_wave(&mut self) {
-        self.loadout.points += self.reward();
+        self.loadout.points += 1;
         self.heal(self.loadout.repair());
+    }
+
+    /// Whether the wave earns cards: the one with the boss of a sector does, and
+    /// one halfway there.
+    pub fn earns_cards(&self) -> bool {
+        self.event == WaveEvent::Boss || self.wave % BOSS_EVERY == CARD_WAVE
+    }
+
+    /// The cards to choose from after the wave just cleared.
+    pub fn deal(&mut self) -> Vec<Card> {
+        let boss: bool = self.event == WaveEvent::Boss;
+        deck::deal(&self.loadout, self.player.special, boss, &mut self.rng)
+    }
+
+    /// Plays one of them.
+    pub fn play(&mut self, card: Card) {
+        self.loadout.play(card);
+        if card == Card::Repair {
+            self.heal(self.loadout.max_health() * CARD_REPAIR);
+        }
     }
 
     /// Spends a point on `upgrade`, and reports whether that was possible.
@@ -397,15 +450,6 @@ impl World {
         self.clear_timer > 0.0
     }
 
-    /// How many upgrade points the wave is worth.
-    pub fn reward(&self) -> u32 {
-        if self.event == WaveEvent::Boss {
-            BOSS_POINTS
-        } else {
-            WAVE_POINTS
-        }
-    }
-
     pub fn player_dead(&self) -> bool {
         self.player.health <= 0.0
     }
@@ -422,19 +466,42 @@ impl World {
         (1 + self.combo / COMBO_KILLS_PER_STEP).min(COMBO_MAX)
     }
 
-    /// Inputs that play the game passably by themselves: circle around, shooting
-    /// the nearest enemy, charging and boosting now and then.
+    /// How much of the time to keep the combo going is left, from 0 to 1.
+    pub fn combo_left(&self) -> f32 {
+        (self.combo_timer / COMBO_WINDOW).clamp(0.0, 1.0)
+    }
+
+    /// Inputs that play the game passably by themselves: circle around, closing
+    /// in on and shooting the nearest enemy, or first a boss and whatever protects
+    /// it, from where there is a gap in its armor, charging and boosting now and then.
     pub fn autopilot(&self) -> PlayerInput {
-        let nearest: Option<&Enemy> = self.enemies.iter().min_by(|a: &&Enemy, b: &&Enemy| {
-            let distance = |e: &Enemy| -> f32 { (e.pos - self.player.pos).length_sq() };
-            distance(a).total_cmp(&distance(b))
-        });
+        let urgency = |e: &Enemy| -> u32 {
+            match e.kind {
+                kind if kind.is_rooted() => 0,
+                kind if kind.is_boss() => 1,
+                _ => 2,
+            }
+        };
+        let target: Option<Vec2> = self
+            .enemies
+            .iter()
+            .map(|e: &Enemy| (urgency(e), e.pos - self.player.pos))
+            .min_by(|a: &(u32, Vec2), b: &(u32, Vec2)| a.0.cmp(&b.0).then(a.1.length_sq().total_cmp(&b.1.length_sq())))
+            .map(|(_, gap): (u32, Vec2)| gap);
+        let flank: Option<Vec2> = self
+            .enemies
+            .iter()
+            .find(|e: &&Enemy| e.armored())
+            .map(|e: &Enemy| e.pos + from_angle(e.turn) * 220.0 - self.player.pos);
+        let chase: Vec2 = flank
+            .or(target.filter(|gap: &Vec2| gap.length() > 220.0))
+            .map_or(Vec2::ZERO, Vec2::normalise);
 
         PlayerInput {
-            direction: from_angle(self.time * 1.5),
-            aim:       nearest.map(|e: &Enemy| e.pos),
-            shoot:     nearest.is_some(),
-            charge:    (self.time * 0.3).fract() < 0.25 && (self.player.charge < 1.0 || nearest.is_some()),
+            direction: from_angle(self.time * 1.5) + chase * 0.9,
+            aim:       target.map(|gap: Vec2| self.player.pos + gap),
+            shoot:     target.is_some(),
+            charge:    (self.time * 0.3).fract() < 0.25 && (self.player.charge < 1.0 || target.is_some()),
             ability:   (self.time * 0.4).fract() < 0.2,
             swap:      self.player.special.is_some() && !self.player.special_drawn,
         }
@@ -513,8 +580,8 @@ impl World {
         }
     }
 
-    /// Damages the player, harder each wave, unless invulnerable, shielded or
-    /// done with the wave. Reports whether it landed.
+    /// Damages the player, harder each wave but never too much at once, unless
+    /// invulnerable, shielded or done with the wave. Reports whether it landed.
     pub(crate) fn hurt_player(&mut self, damage: f32) -> bool {
         let safe: bool = self.player.invulnerable > 0.0 || self.demo || self.wave_clearing();
         if damage <= 0.0 || safe || self.player_dead() {
@@ -531,8 +598,7 @@ impl World {
             return false;
         }
 
-        let growth: f32 = 1.0 + ENEMY_DAMAGE_PER_WAVE * self.wave.saturating_sub(1) as f32;
-        self.player.health -= damage * growth;
+        self.player.health -= (damage * ferocity(self.wave)).min(self.loadout.max_health() * WORST_HIT);
         if self.player_dead() && self.player.failsafe && self.loadout.has(Upgrade::Failsafe) {
             self.player.failsafe = false;
             self.player.health = self.loadout.max_health() * 0.3;
@@ -561,18 +627,24 @@ impl World {
     /// A random open cell, neither on top of the player nor far from the action.
     fn free_spot(&mut self) -> Vec2 {
         let player_pos: Vec2 = self.player.pos;
+        self.spot_around(player_pos, (SPAWN_MIN_DISTANCE, SPAWN_MAX_DISTANCE))
+            .unwrap_or_else(center)
+    }
+
+    /// A random open cell within `reach` of `pos`, if there is one.
+    fn spot_around(&mut self, pos: Vec2, reach: (f32, f32)) -> Option<Vec2> {
         let spots: Vec<Vec2> = self
             .arena
             .cells(false)
-            .filter(|cell: &Vec2| (SPAWN_MIN_DISTANCE..SPAWN_MAX_DISTANCE).contains(&(*cell - player_pos).length()))
+            .filter(|cell: &Vec2| (reach.0..reach.1).contains(&(*cell - pos).length()))
             .collect();
-        spots[self.rng.index(spots.len())]
+        (!spots.is_empty()).then(|| spots[self.rng.index(spots.len())])
     }
 
     fn step_spawns(&mut self, dt: f32, trail_due: bool) {
         self.spawn_timer -= dt;
         if self.spawn_timer <= 0.0
-            && self.enemies.len() + self.portals.len() < self.event.max_alive()
+            && self.enemies.len() + self.portals.len() < self.event.max_alive(self.wave)
             && let Some(kind) = self.queue.pop()
         {
             self.spawn_timer = if self.event == WaveEvent::Swarm {
@@ -612,12 +684,55 @@ impl World {
 
     fn spawn(&mut self, kind: EnemyKind, pos: Vec2) {
         let mut enemy: Enemy = Enemy::new(self.next_id, kind, pos, self.wave, &mut self.rng);
-        if self.event == WaveEvent::Elite {
+        let common: bool = !kind.is_boss() && !kind.is_rooted();
+        if self.event == WaveEvent::Elite || (common && self.rng.unit() < elite_chance(self.wave)) {
             enemy.promote();
         }
 
+        let pylons: usize = if kind == EnemyKind::Nemesis {
+            FINAL_PYLONS
+        } else {
+            PYLONS
+        };
+        let guarded: bool = enemy.needs_pylons();
         self.next_id += 1;
         self.enemies.push(enemy);
+        if guarded {
+            self.raise_pylons(pylons);
+        }
+    }
+
+    /// Puts up the pylons that make a boss untouchable.
+    fn raise_pylons(&mut self, count: usize) {
+        for _ in 0..count {
+            let pos: Vec2 = self.free_spot();
+            self.burst(pos, EnemyKind::Pylon.stats().color, 24, 260.0, 0.6, 8.0);
+            self.spawn(EnemyKind::Pylon, pos);
+        }
+        self.count_wards();
+    }
+
+    /// Lays eggs around a hive at `pos`, as many as it can look after.
+    fn lay_eggs(&mut self, pos: Vec2, count: u32) {
+        let laid: u32 = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| e.kind == EnemyKind::Egg)
+            .count() as u32;
+        for _ in 0..count.min(MAX_EGGS.saturating_sub(laid)) {
+            if let Some(spot) = self.spot_around(pos, EGG_REACH) {
+                self.fx.spawn_beam(pos, spot, EnemyKind::Egg.stats().color);
+                self.spawn(EnemyKind::Egg, spot);
+            }
+        }
+    }
+
+    /// Tells the bosses how much there is to protect them.
+    fn count_wards(&mut self) {
+        let wards: u32 = self.enemies.iter().filter(|e: &&Enemy| e.kind.is_rooted()).count() as u32;
+        for boss in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.kind.is_boss()) {
+            boss.wards = wards;
+        }
     }
 
     fn step_asteroids(&mut self, dt: f32, trail_due: bool) {
@@ -706,6 +821,7 @@ impl World {
             }
             PickupKind::Weapon(weapon) => {
                 self.player.equip(weapon);
+                self.player.ammo = self.loadout.ammo(weapon);
                 self.player.shoot_cooldown = 0.0;
                 self.fx.spawn_popup(pickup.pos, weapon.name().into(), color);
                 self.cue(Cue::Pickup);
@@ -716,7 +832,7 @@ impl World {
         self.fx.spawn_ring(pickup.pos, 60.0, color);
     }
 
-    /// Switches between the pulse laser and the weapon carried besides it.
+    /// Switches between the ship's own weapon and the one carried besides it.
     fn swap_weapon(&mut self) {
         if self.player.special.is_some() {
             self.player.special_drawn = !self.player.special_drawn;
@@ -729,6 +845,7 @@ impl World {
         player.shoot_cooldown -= dt;
         player.invulnerable = (player.invulnerable - dt).max(0.0);
         player.ambush = (player.ambush - dt).max(0.0);
+        player.charge_rest = (player.charge_rest - dt).max(0.0);
 
         if let Some(aim) = input.aim
             && (aim - player.pos).length_sq() > 1.0
@@ -866,12 +983,13 @@ impl World {
     /// sending them back where they came from if it can.
     fn guard(&mut self, dt: f32) {
         let pos: Vec2 = self.player.pos;
-        let damage: f32 = RAM_DAMAGE * self.loadout.ram_multiplier() * self.loadout.damage_multiplier() * dt;
+        let damage: f32 = RAM_DAMAGE * (self.damage_multiplier() + self.loadout.ram_bonus()) * dt;
         for enemy in &mut self.enemies {
             let gap: Vec2 = enemy.pos - pos;
             if gap.length() < GUARD_RADIUS + enemy.kind.stats().size / 2.0 {
-                enemy.health -= damage;
-                enemy.flash = 0.05;
+                if enemy.hurt(damage, pos) {
+                    enemy.flash = 0.05;
+                }
                 if !enemy.kind.is_boss() {
                     enemy.vel += gap.normalise() * (2600.0 * dt);
                 }
@@ -970,24 +1088,26 @@ impl World {
 
     /// Holding the trigger charges a shot and letting go fires it, the stronger
     /// the longer it was held. Held until full, the shot keeps instead, and
-    /// fires at the next press.
+    /// fires at the next press. A tap fires nothing, whatever kills have charged.
     fn step_charge(&mut self, dt: f32, held: bool, trail_due: bool) {
         let pressed: bool = held && !self.player.charge_held;
         let released: bool = !held && self.player.charge_held;
         self.player.charge_held = held;
 
         if pressed {
+            self.player.charge_kept = self.player.charge;
             self.player.charge_spent = self.player.charge >= 1.0;
-            if self.player.charge_spent {
+            if self.player.charge_spent && self.player.charge_rest <= 0.0 {
                 self.release_charge();
             }
         }
 
         if released && !self.player.charge_spent {
-            if self.player.charge >= CHARGE_MINIMUM {
+            if self.player.charge - self.player.charge_kept >= CHARGE_MINIMUM {
                 self.release_charge();
+            } else {
+                self.player.charge = self.player.charge_kept;
             }
-            self.player.charge = 0.0;
         }
 
         if !self.player.charging() {
@@ -1032,8 +1152,12 @@ impl World {
         let mut contact: f32 = 0.0;
         let mut summons: Vec<EnemyKind> = Vec::new();
         let mut healers: Vec<Vec2> = Vec::new();
+        let mut clutches: Vec<(Vec2, u32)> = Vec::new();
+        let mut mimics: Vec<(Vec2, Vec2)> = Vec::new();
+        let mut crashes: Vec<Vec2> = Vec::new();
         let mut shot: bool = false;
         let mut sniped: bool = false;
+        self.count_wards();
         let guarding: bool = self.loadout.ship == Ship::Bulwark && self.player.boosting;
 
         for enemy in &mut self.enemies {
@@ -1045,12 +1169,26 @@ impl World {
             if intent.heals {
                 healers.push(enemy.pos);
             }
+            if intent.eggs > 0 {
+                clutches.push((enemy.pos, intent.eggs));
+            }
+            if intent.mimics {
+                mimics.push((enemy.pos, enemy.aim));
+            }
+            if intent.crashed {
+                crashes.push(enemy.pos);
+            }
             for vel in intent.shots {
                 self.bullets.push(Bullet::hostile(enemy.pos, vel, stats.shot_damage));
             }
 
-            if enemy.burn > 0.0 {
-                enemy.health -= BURN_DAMAGE * dt;
+            let eaten: f32 = if enemy.venom_time > 0.0 { enemy.venom } else { 0.0 };
+            enemy.venom = eaten;
+            let burning: f32 = if enemy.burn > 0.0 { BURN_DAMAGE } else { 0.0 };
+            enemy.hurt((burning + eaten) * dt, enemy.pos);
+            if trail_due && eaten > 0.0 {
+                let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
+                self.fx.spawn_spark(enemy.pos, drift, VENOM_COLOR, 0.4, 6.0);
             }
             if trail_due && (enemy.burn > 0.0 || matches!(enemy.mode, Mode::Rush(_))) {
                 let drift: Vec2 = Vec2::new(self.rng.signed() * 40.0, -60.0);
@@ -1063,6 +1201,9 @@ impl World {
             if !guarding && squares_overlap(enemy.pos, stats.size, target, PLAYER_SIZE) {
                 contact = contact.max(stats.contact);
             }
+            if enemy.beam_rest <= 0.0 && swept(enemy, target) {
+                contact = contact.max(BEAM_DAMAGE);
+            }
         }
 
         for kind in summons {
@@ -1071,6 +1212,19 @@ impl World {
         for pos in healers {
             self.heal_enemies(pos);
         }
+        for (pos, count) in clutches {
+            self.lay_eggs(pos, count);
+        }
+        for (pos, aim) in mimics {
+            self.mimic(pos, aim);
+        }
+        for pos in crashes {
+            self.fx.add_shake(16.0);
+            self.fx.spawn_ring(pos, 160.0, EXHAUST_COLOR);
+            self.burst(pos, (200, 190, 180), 50, 380.0, 0.7, 9.0);
+            self.cue(Cue::Crash);
+        }
+        self.step_breaks();
         if sniped {
             self.cue(Cue::Snipe);
         } else if shot {
@@ -1079,12 +1233,59 @@ impl World {
         self.hurt_player(contact);
     }
 
+    /// Has the bosses that just moved on to another phase make a show of it.
+    fn step_breaks(&mut self) {
+        let broken: Vec<(Vec2, Rgb, bool)> = self
+            .enemies
+            .iter_mut()
+            .filter_map(|e: &mut Enemy| {
+                std::mem::take(&mut e.broke).then(|| (e.pos, e.kind.stats().color, e.needs_pylons()))
+            })
+            .collect();
+
+        for (pos, color, guarded) in broken {
+            self.bullets.retain(|b: &Bullet| b.friendly);
+            self.freeze = self.freeze.max(0.15);
+            self.fx.add_shake(20.0);
+            for radius in [160.0, 300.0, 440.0] {
+                self.fx.spawn_ring(pos, radius, color);
+            }
+            self.burst(pos, color, 90, 520.0, 0.8, 9.0);
+            self.cue(Cue::BossBreak);
+            if guarded {
+                self.raise_pylons(PYLONS);
+            }
+        }
+    }
+
+    /// Turns the ship's own charged shot against it, from `pos` along `aim`.
+    fn mimic(&mut self, pos: Vec2, aim: Vec2) {
+        let angle: f32 = aim.y.atan2(aim.x);
+        let (count, spread, size, speed): (i32, f32, f32, f32) = match self.player.base {
+            WeaponType::Hammer => (9, 0.14, 24.0, 430.0),
+            WeaponType::Needle => (3, 0.3, 27.0, 620.0),
+            _ => (1, 0.0, 45.0, 560.0),
+        };
+        for i in 0..count {
+            let dir: Vec2 = from_angle(angle + (i as f32 - (count - 1) as f32 / 2.0) * spread);
+            self.bullets.push(Bullet {
+                size,
+                charged: true,
+                ..Bullet::hostile(pos, dir * speed, MIMIC_DAMAGE)
+            });
+        }
+        self.fx.add_shake(8.0);
+        self.fx.spawn_ring(pos, 120.0, EnemyKind::Nemesis.stats().color);
+        self.cue(Cue::ChargedShot);
+    }
+
     fn heal_enemies(&mut self, pos: Vec2) {
         self.fx.spawn_ring(pos, MENDER_RANGE, HEAL_COLOR);
         for enemy in &mut self.enemies {
             let near: bool = (enemy.pos - pos).length() < MENDER_RANGE;
-            if near && enemy.kind != EnemyKind::Mender && enemy.health > 0.0 && enemy.health < enemy.max_health {
-                enemy.health = (enemy.health + MENDER_HEAL).min(enemy.max_health);
+            let patient: bool = enemy.kind != EnemyKind::Mender && !enemy.kind.is_boss();
+            if near && patient && enemy.health > 0.0 && enemy.health < enemy.max_health {
+                enemy.mend(MENDER_HEAL);
                 self.fx.spawn_popup(enemy.pos, "+".into(), HEAL_COLOR);
             }
         }
@@ -1131,8 +1332,9 @@ impl World {
             let reach: f32 = blast.radius + enemy.kind.stats().size / 2.0;
             let gap: Vec2 = enemy.pos - blast.pos;
             if gap.length() < reach {
-                enemy.health -= blast.enemy_damage;
-                enemy.flash = 0.08;
+                if enemy.hurt(blast.enemy_damage, blast.pos) {
+                    enemy.flash = 0.08;
+                }
                 if !enemy.kind.is_boss() {
                     enemy.vel += gap.normalise() * 400.0;
                 }
@@ -1160,9 +1362,27 @@ impl World {
             self.freeze = self.freeze.max(0.25);
             self.fx.add_shake(25.0);
             self.fx.spawn_ring(enemy.pos, 400.0, stats.color);
+            self.heal(self.loadout.max_health() * BOSS_REPAIR);
+            for ward in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.kind.is_rooted()) {
+                ward.fuse = None;
+                ward.health = 0.0;
+            }
         }
 
         match enemy.kind {
+            EnemyKind::Egg if enemy.detonated() => {
+                for _ in 0..EGG_BROOD {
+                    self.spawn(EnemyKind::Spore, enemy.pos);
+                }
+                for hive in self
+                    .enemies
+                    .iter_mut()
+                    .filter(|e: &&mut Enemy| e.kind == EnemyKind::Hive)
+                {
+                    hive.mend(hive.max_health * EGG_HEAL);
+                    self.fx.spawn_beam(enemy.pos, hive.pos, HEAL_COLOR);
+                }
+            }
             EnemyKind::Burster => self.blasts.push(Blast {
                 pos:           enemy.pos,
                 radius:        BLAST_RADIUS,
@@ -1183,7 +1403,7 @@ impl World {
             _ if enemy.burn > 0.0 && self.loadout.has(Upgrade::ChainReaction) => self.blasts.push(Blast {
                 pos:           enemy.pos,
                 radius:        BLAST_RADIUS * 0.8,
-                enemy_damage:  CHAIN_DAMAGE * self.loadout.damage_multiplier(),
+                enemy_damage:  CHAIN_DAMAGE * self.damage_multiplier(),
                 player_damage: 0.0,
                 color:         EXHAUST_COLOR,
             }),
@@ -1199,7 +1419,10 @@ impl World {
         let worth: u32 = stats.score * if enemy.elite { ELITE_SCORE } else { 1 } * self.multiplier();
         self.score += worth;
         self.fx.spawn_popup(enemy.pos, format!("{worth}"), (255, 255, 255));
-        self.heal(self.loadout.health_per_kill());
+        if self.loadout.has(Upgrade::Salvage) {
+            self.heal(self.loadout.health_per_kill());
+            self.fx.spawn_wisp(enemy.pos, self.player.pos, HEAL_COLOR);
+        }
         self.siphon();
 
         if boss || self.rng.unit() < HEAL_DROP_CHANCE {
@@ -1221,11 +1444,22 @@ impl World {
         }
 
         self.player.charge += gain;
+        self.player.charge_kept += gain;
         if self.player.charge >= 1.0 {
             self.player.charge_spent = true;
             self.fill_charge();
         }
     }
+}
+
+/// Whether one of `enemy`'s beams is on `pos`.
+fn swept(enemy: &Enemy, pos: Vec2) -> bool {
+    let gap: Vec2 = pos - enemy.pos;
+    enemy.beams().iter().any(|beam: &f32| {
+        let dir: Vec2 = from_angle(enemy.turn + beam);
+        let (along, across): (f32, f32) = (gap.dot(dir), gap.dot(Vec2::new(-dir.y, dir.x)));
+        (0.0..BEAM_LENGTH).contains(&along) && across.abs() < (BEAM_WIDTH + PLAYER_SIZE) / 2.0
+    })
 }
 
 #[cfg(test)]
@@ -1249,6 +1483,23 @@ pub mod tests {
 
     pub fn add_enemy(world: &mut World, kind: EnemyKind, pos: Vec2) {
         world.spawn(kind, pos);
+    }
+
+    fn reward(world: &mut World, likes: impl Fn(&Card) -> bool) {
+        if world.earns_cards() {
+            let cards: Vec<Card> = world.deal();
+            let card: Option<&Card> = cards.iter().find(|c: &&Card| likes(c)).or(cards.first());
+            world.play(*card.unwrap_or(&Card::Repair));
+        }
+        let upgrades: Vec<Upgrade> = Upgrade::tree(world.loadout.ship).collect();
+        while world.loadout.points > 0 {
+            let start: usize = world.rng.index(upgrades.len());
+            let open: Option<Upgrade> = (0..upgrades.len())
+                .map(|i: usize| upgrades[(start + i) % upgrades.len()])
+                .find(|u: &Upgrade| world.loadout.obstacle(*u).is_none());
+            let Some(upgrade) = open else { break };
+            world.take_upgrade(upgrade);
+        }
     }
 
     fn assert_sane(world: &World) {
@@ -1286,11 +1537,11 @@ pub mod tests {
             world.demo = true;
             let mut armed: usize = 0;
 
-            for dt in [DT, 1.0 / 30.0, 1.0 / 144.0].into_iter().cycle().take(120_000) {
+            for dt in [DT, 1.0 / 30.0, 1.0 / 144.0].into_iter().cycle().take(400_000) {
                 world.step(dt, &world.autopilot());
                 world.cues.clear();
                 assert_sane(&world);
-                assert!(world.wave_time < 240.0, "{ship:?} stuck on wave {}", world.wave);
+                assert!(world.wave_time < 360.0, "{ship:?} stuck on wave {}", world.wave);
 
                 if world.player.special.is_none() {
                     armed += 1;
@@ -1300,9 +1551,7 @@ pub mod tests {
                 }
                 if world.wave_cleared() {
                     world.finish_wave();
-                    for upgrade in Upgrade::ALL.into_iter().rev() {
-                        world.take_upgrade(upgrade);
-                    }
+                    reward(&mut world, |_: &Card| true);
                     world.start_wave(world.wave + 1);
                 }
                 if world.wave > FINAL_WAVE + 1 {
@@ -1494,10 +1743,12 @@ pub mod tests {
     fn a_failsafe_survives_once_per_wave() {
         let mut world: World = empty_world();
         world.loadout.grant(Upgrade::Failsafe);
+        world.player.health = 1.0;
         world.hurt_player(9999.0);
         assert!(!world.player_dead());
 
         world.player.invulnerable = 0.0;
+        world.player.health = 1.0;
         world.hurt_player(9999.0);
         assert!(world.player_dead());
     }
@@ -1538,7 +1789,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_wave_clears_only_after_its_last_enemy_and_pays_points() {
+    fn a_wave_clears_only_after_its_last_enemy_and_pays_a_point() {
         let mut world: World = empty_world();
         add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(60.0, 60.0));
         for _ in 0..90 {
@@ -1553,9 +1804,238 @@ pub mod tests {
         assert!(world.wave_cleared());
 
         world.finish_wave();
-        assert_eq!(world.loadout.points, WAVE_POINTS);
+        assert_eq!(world.loadout.points, 1);
         assert!(world.take_upgrade(Upgrade::PowerCore));
         assert!(!world.take_upgrade(Upgrade::PowerCore));
+    }
+
+    #[test]
+    fn cards_come_with_bosses_and_halfway_to_them() {
+        let earned: Vec<u32> = (1..=FINAL_WAVE)
+            .filter(|wave: &u32| World::new(1, Ship::Vanguard, *wave).earns_cards())
+            .collect();
+        assert_eq!(earned, [3, 5, 8, 10, 13, 15, 18, 20, 23, 25]);
+    }
+
+    #[test]
+    fn no_single_hit_takes_too_much() {
+        for wave in [1, 25, 90] {
+            for ship in Ship::ALL {
+                let mut world: World = world_with(ship);
+                world.wave = wave;
+                world.hurt_player(9999.0);
+                let left: f32 = world.player.health / world.loadout.max_health();
+                assert!((left - (1.0 - WORST_HIT)).abs() < 0.001, "{ship:?} kept {left} in wave {wave}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_boss_takes_its_wards_along_and_patches_up_the_ship() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Overlord, Vec2::new(900.0, 300.0));
+        assert_eq!(world.enemies.len(), 1 + PYLONS);
+        assert!(!world.enemies[0].hurt(50.0, Vec2::ZERO));
+
+        world.player.health = 10.0;
+        world.enemies[0].health = 0.0;
+        world.resolve_deaths();
+        assert!(world.enemies.is_empty());
+        assert!(world.player.health >= 10.0 + world.loadout.max_health() * BOSS_REPAIR);
+    }
+
+    #[test]
+    fn an_overlord_puts_its_pylons_back_up_in_every_phase() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Overlord, Vec2::new(900.0, 300.0));
+        world.enemies.truncate(1);
+        world.count_wards();
+        assert!(world.enemies[0].hurt(1e9, Vec2::ZERO));
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.enemies[0].phase, 2);
+        assert_eq!(
+            world
+                .enemies
+                .iter()
+                .filter(|e: &&Enemy| e.kind == EnemyKind::Pylon)
+                .count(),
+            PYLONS
+        );
+    }
+
+    #[test]
+    fn eggs_hatch_into_spores_and_heal_the_hive_unless_broken() {
+        for broken in [false, true] {
+            let mut world: World = empty_world();
+            add_enemy(&mut world, EnemyKind::Hive, Vec2::new(900.0, 300.0));
+            world.enemies[0].hurt(200.0, Vec2::ZERO);
+            let before: f32 = world.enemies[0].health;
+            add_enemy(&mut world, EnemyKind::Egg, Vec2::new(900.0, 500.0));
+            if broken {
+                world.enemies[1].health = 0.0;
+            } else {
+                world.enemies[1].fuse = Some(0.0);
+                world.enemies[1].health = 0.0;
+            }
+            world.resolve_deaths();
+            let spores: usize = world
+                .enemies
+                .iter()
+                .filter(|e: &&Enemy| e.kind == EnemyKind::Spore)
+                .count();
+            assert_eq!(spores, if broken { 0 } else { EGG_BROOD });
+            assert_eq!(world.enemies[0].health > before, !broken);
+        }
+    }
+
+    #[test]
+    fn a_wardens_beam_hurts_on_its_line_and_leaves_the_gap_alone() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Warden, Vec2::new(900.0, 700.0));
+        let boss: &Enemy = &world.enemies[0];
+        let at = |angle: f32| -> Vec2 { boss.pos + from_angle(boss.turn + angle) * 400.0 };
+        assert!(swept(boss, at(std::f32::consts::PI)));
+        assert!(!swept(boss, at(0.0)) && !swept(boss, at(1.5)));
+    }
+
+    #[test]
+    fn cooling_down_takes_as_long_at_any_frame_rate_and_nothing_charges_meanwhile() {
+        let hold: PlayerInput = PlayerInput {
+            charge: true,
+            ..PlayerInput::default()
+        };
+        let cooling = |rate: u32| -> f32 {
+            let dt: f32 = 1.0 / rate as f32;
+            let mut world: World = empty_world();
+            world.player.charge = 1.0;
+            world.step(dt, &hold);
+            assert!(world.player.charge_rest > 1.0);
+            world.step(dt, &PlayerInput::default());
+
+            let mut steps: u32 = 0;
+            while world.player.charge_rest > 0.0 {
+                world.step(dt, &hold);
+                steps += 1;
+                assert!(world.player.charge_rest <= 0.0 || world.player.charge <= 0.0);
+            }
+            steps as f32 / rate as f32
+        };
+        let (slow, fast): (f32, f32) = (cooling(60), cooling(3000));
+        assert!((slow - fast).abs() < 0.05, "{slow} {fast}");
+    }
+
+    #[test]
+    fn a_stored_shot_waits_for_the_cooldown() {
+        let mut world: World = empty_world();
+        world.player.charge = 1.0;
+        world.player.charge_rest = 1.0;
+        let hold: PlayerInput = PlayerInput {
+            charge: true,
+            ..PlayerInput::default()
+        };
+        world.step(DT, &hold);
+        assert!(world.bullets.is_empty());
+    }
+
+    #[test]
+    fn a_tap_never_fires_what_kills_charged() {
+        let mut world: World = empty_world();
+        world.player.charge = 0.5;
+        for charge in [true, false] {
+            let input: PlayerInput = PlayerInput {
+                charge,
+                ..PlayerInput::default()
+            };
+            world.step(DT, &input);
+        }
+        assert!(world.bullets.is_empty());
+        assert_eq!(world.player.charge, 0.5);
+    }
+
+    #[test]
+    fn even_the_strongest_build_takes_a_while_to_beat_a_boss() {
+        for ship in Ship::ALL {
+            for wave in (1..=5).map(|i: u32| i * BOSS_EVERY) {
+                let mut world: World = World::new(9, ship, wave);
+                world.demo = true;
+                for past in 1..wave {
+                    world.wave = past;
+                    world.event = if past % BOSS_EVERY == 0 {
+                        WaveEvent::Boss
+                    } else {
+                        WaveEvent::None
+                    };
+                    world.loadout.points += 1;
+                    for upgrade in [
+                        Upgrade::PowerCore,
+                        Upgrade::Overclock,
+                        Upgrade::Targeting,
+                        Upgrade::Drone,
+                    ] {
+                        world.take_upgrade(upgrade);
+                    }
+                    let own: WeaponType = ship.weapon();
+                    reward(&mut world, |c: &Card| {
+                        matches!(c, Card::Mastery(w) | Card::Tune(w, _) if *w == own)
+                            || matches!(c, Card::Fusion(u) if u.weapon() == Some(own))
+                    });
+                }
+                world.wave = wave;
+                world.event = WaveEvent::Boss;
+                let mut fought: f32 = 0.0;
+                while !world.wave_clearing() && fought < 300.0 {
+                    let fighting: bool = world.enemies.iter().any(|e: &Enemy| e.kind.is_boss());
+                    fought += if fighting { DT } else { 0.0 };
+                    world.step(DT, &world.autopilot());
+                }
+                assert!(fought > 15.0, "{ship:?} beat wave {wave} in {fought}");
+                assert!(world.wave_clearing(), "{ship:?} never beat wave {wave}");
+            }
+        }
+    }
+
+    #[test]
+    fn weapons_do_as_much_at_any_frame_rate() {
+        for ship in Ship::ALL {
+            let dealt = |rate: u32| -> f32 {
+                let mut world: World = world_with(ship);
+                let pos: Vec2 = world.player.pos + Vec2::X * 120.0;
+                add_enemy(&mut world, EnemyKind::Behemoth, pos);
+                world.enemies[0].health = 100_000.0;
+                let input: PlayerInput = PlayerInput {
+                    aim: Some(pos),
+                    shoot: true,
+                    ..PlayerInput::default()
+                };
+                for _ in 0..rate * 3 {
+                    world.player.pos = pos - Vec2::X * 120.0;
+                    world.enemies[0].pos = pos;
+                    world.player.invulnerable = 1.0;
+                    world.bullets.retain(|b: &Bullet| b.friendly);
+                    world.step(1.0 / rate as f32, &input);
+                }
+                100_000.0 - world.enemies[0].health
+            };
+            let (slow, fast): (f32, f32) = (dealt(60), dealt(2000));
+            assert!(slow > 50.0 && (slow - fast).abs() < fast * 0.15, "{ship:?}: {slow} {fast}");
+        }
+    }
+
+    #[test]
+    fn every_ship_fires_its_own_weapon_and_charged_shot() {
+        let mut shots: Vec<(WeaponType, &str)> = Vec::new();
+        for ship in Ship::ALL {
+            let mut world: World = world_with(ship);
+            world.shoot();
+            assert!(world.bullets.iter().all(|b: &Bullet| b.weapon == ship.weapon()));
+            world.player.equip(WeaponType::Railgun);
+            world.player.ammo = 0.0;
+            world.player.spend_ammo(1.0);
+            assert_eq!(world.player.weapon(), ship.weapon());
+            let shot: (WeaponType, &str) = (ship.weapon(), ship.weapon().charged_name());
+            assert!(!shots.contains(&shot));
+            shots.push(shot);
+        }
     }
 
     #[test]
@@ -1693,7 +2173,7 @@ pub mod tests {
         world.player.health = 50.0;
         world.loadout.points = 1;
         assert!(world.take_upgrade(Upgrade::Bulkheads));
-        assert_eq!(world.player.health, 70.0);
-        assert_eq!(world.loadout.max_health(), 120.0);
+        assert_eq!(world.player.health, 75.0);
+        assert_eq!(world.loadout.max_health(), 125.0);
     }
 }

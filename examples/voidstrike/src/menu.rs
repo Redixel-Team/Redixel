@@ -2,12 +2,13 @@ use redixel::prelude::{Color, GameContext, Vec2};
 
 use crate::{
     art::Art,
+    cards,
     common::{PIXEL, Rgb, opaque},
     enemy::EnemyKind,
     font::Style,
     game::Action,
     headline::{self, Headline},
-    hud::{DIM, GOLD, GREEN, MID, RED, draw_overlay},
+    hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
     world::World,
@@ -15,15 +16,15 @@ use crate::{
 
 pub const BLUE: Rgb = (122, 202, 255);
 
-const PANEL: Color = Color::rgba(0.008, 0.008, 0.02, 0.92);
+const PANEL: Color = Color::rgba(0.008, 0.008, 0.02, 0.98);
 const EDGE: Color = Color::rgb(0.05, 0.055, 0.08);
 
 const ITEM_SIZE: Vec2 = Vec2::new(480.0, 36.0);
-const ITEM_SPACING: f32 = 42.0;
+const ITEM_SPACING: f32 = 39.0;
 
-const CARD_SIZE: Vec2 = Vec2::new(360.0, 396.0);
-const CARD_SPACING: f32 = 396.0;
-const CARD_TOP: f32 = 165.0;
+const CARD_SIZE: Vec2 = Vec2::new(300.0, 387.0);
+const CARD_SPACING: f32 = 336.0;
+const CARD_TOP: f32 = 171.0;
 
 /// Where the cursor is on the interface, if it is inside the window.
 pub fn ui_cursor(ctx: &dyn GameContext<Action>) -> Option<Vec2> {
@@ -74,6 +75,25 @@ impl Menu {
         let turn: i32 =
             i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
         self.run(ctx, dt, Ship::ALL.len(), hovered, turn, 0)
+    }
+
+    /// Runs a row of `count` cards.
+    pub fn cards(&mut self, ctx: &dyn GameContext<Action>, dt: f32, count: usize) -> Option<Pick> {
+        let hovered: Option<usize> = ui_cursor(ctx).and_then(|pos: Vec2| cards::card_at(pos, count));
+        let turn: i32 =
+            i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
+        let keyed: Option<usize> = [Action::First, Action::Second, Action::Third]
+            .into_iter()
+            .take(count)
+            .position(|action: Action| ctx.input().just_pressed(action));
+        let pick: Option<Pick> = self.run(ctx, dt, count, hovered, turn, 0);
+        keyed
+            .map(|item: usize| Pick {
+                item,
+                pressed: true,
+                step: 1,
+            })
+            .or(pick)
     }
 
     fn run(
@@ -149,15 +169,15 @@ fn draw_list(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize) {
 }
 
 pub const TITLE_ITEMS: [&str; 3] = ["START", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 348.0;
+pub const TITLE_TOP: f32 = 369.0;
 
 pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, time: f32) {
     draw_overlay(canvas, bounds, 0.65);
-    Headline::new("VOIDSTRIKE", 120.0, Style::Huge, BLUE).draw(canvas, time - 0.3, time);
+    Headline::new("VOIDSTRIKE", 150.0, Style::Huge, BLUE).draw(canvas, time - 0.3, time);
 
     let kinds: [EnemyKind; 9] = std::array::from_fn(|i: usize| EnemyKind::ALL[i]);
     for (i, kind) in kinds.into_iter().enumerate() {
-        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 66.0, 285.0);
+        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 63.0, 300.0);
         let stepping: bool = ((time * 4.0) as usize + i).is_multiple_of(2);
         canvas.image(art.enemy(kind, stepping), pos, 1.0, Color::WHITE);
     }
@@ -172,21 +192,21 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, t
     .enumerate()
     {
         let color: Color = DIM.lerp(Color::WHITE, 0.3);
-        canvas.text_centered(hint, MID, 558.0 + line as f32 * 27.0, Style::Tiny, color);
+        canvas.text_centered(hint, MID, 576.0 + line as f32 * 21.0, Style::Fine, color);
     }
 }
 
 pub const PAUSE_ITEMS: [&str; 3] = ["RESUME", "OPTIONS", "QUIT TO TITLE"];
-pub const PAUSE_TOP: f32 = 360.0;
+pub const PAUSE_TOP: f32 = 342.0;
 
 pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, time: f32) {
     draw_overlay(canvas, bounds, 0.6);
-    Headline::new("PAUSED", 234.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    Headline::new("PAUSED", 240.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     draw_list(canvas, &PAUSE_ITEMS, PAUSE_TOP, menu.selected);
 }
 
 pub const OPTIONS_COUNT: usize = 5;
-pub const OPTIONS_TOP: f32 = 300.0;
+pub const OPTIONS_TOP: f32 = 288.0;
 
 /// What the options menu shows: volumes from 0 to 1, and what is turned on.
 pub struct OptionsView {
@@ -208,16 +228,16 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
     ];
 
     draw_overlay(canvas, bounds, 0.88);
-    Headline::new("OPTIONS", 174.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    Headline::new("OPTIONS", 186.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     let labels: [&str; OPTIONS_COUNT] = std::array::from_fn(|i: usize| items[i].as_str());
     draw_list(canvas, &labels, OPTIONS_TOP, menu.selected);
-    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 558.0, Style::Tiny, DIM);
+    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 531.0, Style::Fine, DIM);
 }
 
 /// Draws the ships to choose from, side by side.
 pub fn draw_hangar(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, time: f32) {
-    draw_overlay(canvas, bounds, 0.82);
-    Headline::new("CHOOSE YOUR SHIP", 72.0, Style::Medium, BLUE).draw(canvas, f32::MAX, time);
+    draw_overlay(canvas, bounds, MENU_SHADE);
+    Headline::new("CHOOSE YOUR SHIP", 78.0, Style::Medium, BLUE).draw(canvas, f32::MAX, time);
 
     for (i, ship) in Ship::ALL.into_iter().enumerate() {
         let stats: ShipStats = ship.stats();
@@ -229,28 +249,35 @@ pub fn draw_hangar(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, 
 
         canvas.rect(pos, CARD_SIZE, PANEL);
         canvas.frame(pos, CARD_SIZE, if lit { Color::WHITE } else { EDGE });
-        canvas.image(art.ship(ship, facing), Vec2::new(middle, pos.y + 105.0), 2.0, Color::WHITE);
-        canvas.text_centered(ship.name(), middle, pos.y + 198.0, Style::Medium, shade);
-        canvas.text_centered(ship.summary(), middle, pos.y + 252.0, Style::Tiny, DIM.lerp(Color::WHITE, 0.3));
+        canvas.image(art.ship(ship, facing), Vec2::new(middle, pos.y + 87.0), 2.0, Color::WHITE);
+        canvas.text_centered(ship.name(), middle, pos.y + 165.0, Style::Medium, shade);
+        canvas.text_centered(ship.summary(), middle, pos.y + 213.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
 
-        for (row, (label, fraction)) in [("HULL", stats.health / 150.0), ("SPEED", stats.speed / 390.0)]
+        for (row, (label, fraction)) in [("HULL", stats.health / 160.0), ("SPEED", stats.speed / 375.0)]
             .into_iter()
             .enumerate()
         {
-            let y: f32 = pos.y + 285.0 + row as f32 * 27.0;
-            canvas.text(label, Vec2::new(pos.x + 48.0, y), Style::Tiny, DIM);
-            canvas.bar(Vec2::new(pos.x + 141.0, y + PIXEL), Vec2::new(171.0, 9.0), fraction, shade);
+            let y: f32 = pos.y + 252.0 + row as f32 * 24.0;
+            canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
+            canvas.bar(Vec2::new(pos.x + 102.0, y + PIXEL), Vec2::new(165.0, 6.0), fraction, shade);
         }
-        let ability: String = format!("SPACE: {}", ship.ability());
-        canvas.text_centered(&ability, middle, pos.y + 351.0, Style::Tiny, Color::WHITE);
+        canvas.rect(pos + Vec2::new(33.0, 306.0), Vec2::new(CARD_SIZE.x - 66.0, PIXEL), EDGE);
+        for (row, (label, what)) in [("WEAPON", ship.weapon().name()), ("SPACE", ship.ability())]
+            .into_iter()
+            .enumerate()
+        {
+            let y: f32 = pos.y + 327.0 + row as f32 * 24.0;
+            canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
+            canvas.text_right(what, Vec2::new(pos.x + CARD_SIZE.x - 33.0, y), Style::Fine, Color::WHITE);
+        }
     }
 
-    canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 600.0, Style::Tiny, DIM);
+    canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 597.0, Style::Fine, DIM);
 }
 
 pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
 pub const WIN_ITEMS: [&str; 2] = ["KEEP GOING", "TITLE"];
-pub const END_TOP: f32 = 474.0;
+pub const END_TOP: f32 = 468.0;
 
 /// What a run came to.
 pub struct Result {
@@ -270,21 +297,21 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
     let age: f32 = result.age;
 
     draw_overlay(canvas, bounds, 0.6);
-    Headline::new(title, 180.0, Style::Large, color).draw(canvas, age, time);
-    headline::draw_rule(canvas, 270.0, color, 1.0, (age - 0.4).max(0.0));
+    Headline::new(title, 186.0, Style::Large, color).draw(canvas, age, time);
+    headline::draw_rule(canvas, 264.0, color, 1.0, (age - 0.4).max(0.0));
     if result.won {
-        canvas.text_centered("THE GALAXY IS SAFE", MID, 285.0, Style::Tiny, Color::WHITE);
+        canvas.text_centered("THE GALAXY IS SAFE", MID, 282.0, Style::Fine, Color::WHITE);
     }
     canvas.text_centered(&format!("SCORE {}", world.score), MID, 315.0, Style::Medium, Color::WHITE);
     let summary: String = format!("{} - WAVE {}", world.loadout.ship.name(), world.wave);
-    canvas.text_centered(&summary, MID, 375.0, Style::Small, DIM);
+    canvas.text_centered(&summary, MID, 372.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
 
     let record: String = if result.record {
         "NEW BEST!".into()
     } else {
         format!("BEST {}", result.best)
     };
-    canvas.text_centered(&record, MID, 408.0, Style::Small, opaque(GOLD));
+    canvas.text_centered(&record, MID, 402.0, Style::Small, opaque(GOLD));
     draw_list(canvas, items, END_TOP, menu.selected);
 }
 

@@ -4,7 +4,8 @@ use redixel::prelude::{Color, GameContext, TextureId, Vec2};
 
 use crate::{
     common::{PIXEL, VIEW_SIZE},
-    enemy::EnemyKind,
+    deck::Tuning,
+    enemy::{Ailment, EnemyKind},
     game::Action,
     ship::Ship,
     upgrade::Upgrade,
@@ -94,12 +95,17 @@ const ENEMIES: [[&[u8]; 3]; EnemyKind::ALL.len()] = [
     [png!("gorer_0"), png!("gorer_1"), png!("gorer_hit")],
     [png!("gazer_0"), png!("gazer_1"), png!("gazer_hit")],
     [png!("mender_0"), png!("mender_1"), png!("mender_hit")],
+    [png!("pylon_0"), png!("pylon_1"), png!("pylon_hit")],
+    [png!("egg_0"), png!("egg_1"), png!("egg_hit")],
     [png!("overlord_0"), png!("overlord_1"), png!("overlord_hit")],
     [png!("hive_0"), png!("hive_1"), png!("hive_hit")],
     [png!("reaper_0"), png!("reaper_1"), png!("reaper_hit")],
     [png!("warden_0"), png!("warden_1"), png!("warden_hit")],
     [png!("nemesis_0"), png!("nemesis_1"), png!("nemesis_hit")],
 ];
+
+/// How many pixels across an icon is, at most.
+pub const ICON_PIXELS: usize = 9;
 
 /// An icon for each [`Upgrade`].
 const ICONS: [&[u8]; Upgrade::ALL.len()] = [
@@ -134,6 +140,10 @@ const ICONS: [&[u8]; Upgrade::ALL.len()] = [
     png!("icon_overdrive"),
     png!("icon_tracker"),
     png!("icon_rebound"),
+    png!("icon_quake"),
+    png!("icon_concussion"),
+    png!("icon_venom"),
+    png!("icon_skewer"),
     png!("icon_mass_driver"),
     png!("icon_molten"),
     png!("icon_cryo"),
@@ -148,15 +158,40 @@ const ICONS: [&[u8]; Upgrade::ALL.len()] = [
     png!("icon_relay"),
 ];
 
-const PORTAL: [&[u8]; 8] = [
-    png!("portal_0"),
-    png!("portal_1"),
-    png!("portal_2"),
-    png!("portal_3"),
-    png!("portal_4"),
-    png!("portal_5"),
-    png!("portal_6"),
-    png!("portal_7"),
+/// A portal, as it spins, at each of its sizes.
+const PORTAL: [[&[u8]; 3]; 8] = [
+    [png!("portal_small_0"), png!("portal_medium_0"), png!("portal_0")],
+    [png!("portal_small_1"), png!("portal_medium_1"), png!("portal_1")],
+    [png!("portal_small_2"), png!("portal_medium_2"), png!("portal_2")],
+    [png!("portal_small_3"), png!("portal_medium_3"), png!("portal_3")],
+    [png!("portal_small_4"), png!("portal_medium_4"), png!("portal_4")],
+    [png!("portal_small_5"), png!("portal_medium_5"), png!("portal_5")],
+    [png!("portal_small_6"), png!("portal_medium_6"), png!("portal_6")],
+    [png!("portal_small_7"), png!("portal_medium_7"), png!("portal_7")],
+];
+
+/// A glow, at each of its sizes.
+const GLOW: [&[u8]; 9] = [
+    png!("glow_7"),
+    png!("glow_11"),
+    png!("glow_15"),
+    png!("glow_19"),
+    png!("glow_23"),
+    png!("glow_27"),
+    png!("glow"),
+    png!("glow_39"),
+    png!("glow_47"),
+];
+
+/// A ball of energy, at each of its sizes.
+const ORB: [&[u8]; 7] = [
+    png!("orb_3"),
+    png!("orb_5"),
+    png!("orb_7"),
+    png!("orb"),
+    png!("orb_11"),
+    png!("orb_13"),
+    png!("orb_17"),
 ];
 
 /// An asteroid, tumbling.
@@ -226,10 +261,31 @@ const SLUG: [&[u8]; DIRECTIONS] = [
 ];
 
 /// Flames that freeze, going out.
-const CRYO: [&[u8]; 4] = [png!("cryo_0"), png!("cryo_1"), png!("cryo_2"), png!("cryo_3")];
+const CRYO: [[&[u8]; 3]; 4] = [
+    [png!("cryo_0"), png!("cryo_medium_0"), png!("cryo_large_0")],
+    [png!("cryo_1"), png!("cryo_medium_1"), png!("cryo_large_1")],
+    [png!("cryo_2"), png!("cryo_medium_2"), png!("cryo_large_2")],
+    [png!("cryo_3"), png!("cryo_medium_3"), png!("cryo_large_3")],
+];
 
-/// A lick of fire, burning out.
-const FIRE: [&[u8]; 4] = [png!("fire_0"), png!("fire_1"), png!("fire_2"), png!("fire_3")];
+/// A lick of fire, burning out, at each of its sizes.
+const FIRE: [[&[u8]; 3]; 4] = [
+    [png!("fire_0"), png!("fire_medium_0"), png!("fire_large_0")],
+    [png!("fire_1"), png!("fire_medium_1"), png!("fire_large_1")],
+    [png!("fire_2"), png!("fire_medium_2"), png!("fire_large_2")],
+    [png!("fire_3"), png!("fire_medium_3"), png!("fire_large_3")],
+];
+
+/// What stands for each [`Ailment`].
+const AILMENTS: [&[u8]; Ailment::ALL.len()] = [
+    png!("ailment_burn"),
+    png!("ailment_chill"),
+    png!("ailment_stun"),
+    png!("ailment_venom"),
+];
+
+/// What stands for each ship's own weapon.
+const OWN_WEAPONS: [&[u8]; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
 
 /// The capsule each of [`WeaponType::PICKUPS`] comes in.
 const WEAPONS: [&[u8]; WeaponType::PICKUPS.len()] = [
@@ -340,23 +396,27 @@ struct Sector {
 pub struct Art {
     pub stars_far:  Sprite,
     pub stars_near: Sprite,
-    pub glow:       Sprite,
+    pub glow:       Vec<Sprite>,
     pub drone:      Sprite,
     pub debris:     Sprite,
-    pub orb:        Sprite,
+    pub orb:        Vec<Sprite>,
     pub shield:     Sprite,
+    pub repair:     Sprite,
+    ammo:           Sprite,
     heal:           Sprite,
     missile:        Vec<Sprite>,
-    fire:           Vec<Sprite>,
+    fire:           Vec<Vec<Sprite>>,
     weapons:        Vec<Sprite>,
+    own_weapons:    Vec<Sprite>,
+    ailments:       Vec<Sprite>,
     asteroid:       Vec<Sprite>,
     ships:          Vec<Vec<Sprite>>,
     mini_missile:   Vec<Sprite>,
     slug:           Vec<Sprite>,
-    cryo:           Vec<Sprite>,
+    cryo:           Vec<Vec<Sprite>>,
     enemies:        Vec<Vec<Sprite>>,
     icons:          Vec<Sprite>,
-    portal:         Vec<Sprite>,
+    portal:         Vec<Vec<Sprite>>,
     sectors:        Vec<Sector>,
 }
 
@@ -377,22 +437,26 @@ impl Art {
             ships: SHIPS.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             mini_missile: MINI_MISSILE.map(&mut one).into(),
             slug: SLUG.map(&mut one).into(),
-            cryo: CRYO.map(&mut one).into(),
+            cryo: CRYO.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
             shield: one(png!("shield")),
+            repair: one(png!("icon_repair")),
+            ammo: one(png!("icon_ammo")),
             enemies: ENEMIES.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
             icons: ICONS.map(&mut one).into(),
-            portal: PORTAL.map(&mut one).into(),
+            portal: PORTAL.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
             sectors,
             stars_far: one(png!("stars_far")),
             stars_near: one(png!("stars_near")),
-            glow: one(png!("glow")),
+            glow: GLOW.map(&mut one).into(),
             drone: one(png!("drone")),
             debris: one(png!("debris")),
-            orb: one(png!("orb")),
+            orb: ORB.map(&mut one).into(),
             missile: MISSILE.map(&mut one).into(),
-            fire: FIRE.map(&mut one).into(),
+            fire: FIRE.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
             heal: one(png!("pickup_heal")),
             weapons: WEAPONS.map(&mut one).into(),
+            own_weapons: OWN_WEAPONS.map(&mut one).into(),
+            ailments: AILMENTS.map(&mut one).into(),
             asteroid: ASTEROID.map(&mut one).into(),
         }
     }
@@ -416,9 +480,9 @@ impl Art {
         &self.slug[direction(angle)]
     }
 
-    /// Fire, from just lit at 0 to burnt out at 1.
-    pub fn fire(&self, spent: f32, frozen: bool) -> &Sprite {
-        let frames: &[Sprite] = if frozen { &self.cryo } else { &self.fire };
+    /// Fire, from just lit at 0 to burnt out at 1, at each of its sizes.
+    pub fn fire(&self, spent: f32, frozen: bool) -> &[Sprite] {
+        let frames: &[Vec<Sprite>] = if frozen { &self.cryo } else { &self.fire };
         &frames[(spent.clamp(0.0, 0.99) * frames.len() as f32) as usize]
     }
 
@@ -436,8 +500,29 @@ impl Art {
         &self.icons[upgrade as usize]
     }
 
-    /// A portal, as it spins with `time`.
-    pub fn portal(&self, time: f32) -> &Sprite {
+    pub fn ailment(&self, ailment: Ailment) -> &Sprite {
+        &self.ailments[ailment as usize]
+    }
+
+    /// What stands for a weapon.
+    pub fn weapon(&self, weapon: WeaponType) -> &Sprite {
+        match Ship::ALL.into_iter().position(|ship: Ship| ship.weapon() == weapon) {
+            Some(ship) => &self.own_weapons[ship],
+            None => self.pickup(PickupKind::Weapon(weapon)),
+        }
+    }
+
+    /// What stands for tuning `weapon` a certain way.
+    pub fn tuning(&self, weapon: WeaponType, tuning: Tuning) -> &Sprite {
+        match tuning {
+            Tuning::Damage => self.icon(Upgrade::PowerCore),
+            Tuning::Supply if weapon.stats().ammo.is_infinite() => self.icon(Upgrade::Overclock),
+            Tuning::Supply => &self.ammo,
+        }
+    }
+
+    /// A portal, as it spins with `time`, at each of its sizes.
+    pub fn portal(&self, time: f32) -> &[Sprite] {
         &self.portal[(time.max(0.0) * 16.0) as usize % PORTAL.len()]
     }
 
@@ -500,6 +585,17 @@ mod tests {
                 (drawn - kind.stats().size).abs() <= 3.0 * PIXEL,
                 "{kind:?} is drawn {drawn} wide"
             );
+        }
+    }
+
+    #[test]
+    fn no_icon_is_too_big_for_its_place() {
+        for icon in ICONS
+            .into_iter()
+            .chain([png!("icon_repair") as &[u8], png!("icon_ammo")])
+        {
+            let size: Vec2 = png_size(icon);
+            assert!(size.x.max(size.y) <= ICON_PIXELS as f32, "{size:?}");
         }
     }
 

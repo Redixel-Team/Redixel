@@ -1,12 +1,12 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use redixel::prelude::Vec2;
 
 use crate::{
     arena::{Arena, FlowField, Slide},
     common::{
-        ARENA_SIZE, BOSS_EVERY, ENEMY_FIRE_RANGE, MAX_ALIVE, MAX_ALIVE_SWARM, Rgb, Rng, STUN_REST, STUN_TIME,
-        from_angle,
+        ARENA_SIZE, BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE,
+        PACE_GROWTH, PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
     },
 };
 
@@ -21,6 +21,37 @@ const GAZER_LOCK: f32 = 0.3;
 const ELITE_HEALTH: f32 = 2.2;
 pub const ELITE_SCORE: u32 = 3;
 
+/// The wave elites start to mix in with the others, how much likelier each
+/// wave makes them, and the likeliest they get.
+const ELITE_WAVE: u32 = 6;
+const ELITE_CHANCE: f32 = 0.0125;
+const ELITE_LIMIT: f32 = 0.25;
+
+/// How long a boss is untouchable for between two phases.
+pub const SHIFT_TIME: f32 = 2.0;
+
+/// How long an egg takes to hatch, how much of a hive's damage each one soaks
+/// up, and the least that gets through.
+const HATCH_TIME: f32 = 8.0;
+const EGG_COVER: f32 = 0.18;
+const EGG_LIMIT: f32 = 0.25;
+
+/// How many eggs a hive lays at once, and looks after at a time.
+const CLUTCH: u32 = 2;
+pub const MAX_EGGS: u32 = 4;
+
+/// How long a reaper rams for, how long it reels from hitting a rock, and how
+/// much of a hit it takes while flying and while reeling.
+const REAPER_RUSH: f32 = 1.0;
+const DIZZY_TIME: f32 = 3.0;
+const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
+
+/// How far to each side the gap in a warden's armor opens, how fast it goes
+/// around, both in radians, and how long until its beams come on.
+pub const ARMOR_GAP: f32 = 1.1;
+const ARMOR_SPIN: f32 = 0.36;
+pub const BEAM_WARNING: f32 = 1.5;
+
 /// - `Skitter`: runs straight at the player.
 /// - `Spitter`: keeps its distance, strafes, and shoots.
 /// - `Burster`: runs in and blows up, hurting other enemies too.
@@ -28,7 +59,9 @@ pub const ELITE_SCORE: u32 = 3;
 /// - `Amoeba`: breaks into three `Spore`s.
 /// - `Gorer`: winds up, then rams.
 /// - `Gazer`: takes aim from afar, then fires a single fast shot.
-/// - `Mender`: stays back and heals the others.
+/// - `Mender`: stays back and heals the others, bosses aside.
+/// - `Pylon`: stays put, making a boss untouchable.
+/// - `Egg`: stays put, shielding a hive, and heals it as it hatches.
 /// - `Overlord`, `Hive`, `Reaper`, `Warden`, `Nemesis`: bosses, which hover over
 ///   walls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +75,8 @@ pub enum EnemyKind {
     Gorer,
     Gazer,
     Mender,
+    Pylon,
+    Egg,
     Overlord,
     Hive,
     Reaper,
@@ -78,7 +113,7 @@ const SKITTER: EnemyStats = EnemyStats {
 };
 
 impl EnemyKind {
-    pub const ALL: [EnemyKind; 14] = [
+    pub const ALL: [EnemyKind; 16] = [
         EnemyKind::Skitter,
         EnemyKind::Spitter,
         EnemyKind::Burster,
@@ -88,6 +123,8 @@ impl EnemyKind {
         EnemyKind::Gorer,
         EnemyKind::Gazer,
         EnemyKind::Mender,
+        EnemyKind::Pylon,
+        EnemyKind::Egg,
         EnemyKind::Overlord,
         EnemyKind::Hive,
         EnemyKind::Reaper,
@@ -178,8 +215,28 @@ impl EnemyKind {
                 color: (190, 245, 210),
                 ..SKITTER
             },
+            EnemyKind::Pylon => EnemyStats {
+                health: 80.0,
+                speed: 0.0,
+                size: 36.0,
+                contact: 8.0,
+                score: 40,
+                cost: 0,
+                color: (90, 220, 255),
+                ..SKITTER
+            },
+            EnemyKind::Egg => EnemyStats {
+                health: 30.0,
+                speed: 0.0,
+                size: 27.0,
+                contact: 0.0,
+                score: 15,
+                cost: 0,
+                color: (225, 240, 120),
+                ..SKITTER
+            },
             EnemyKind::Overlord => EnemyStats {
-                health:        1200.0,
+                health:        1050.0,
                 speed:         130.0,
                 size:          76.0,
                 contact:       25.0,
@@ -190,7 +247,7 @@ impl EnemyKind {
                 color:         (255, 80, 140),
             },
             EnemyKind::Hive => EnemyStats {
-                health:        1400.0,
+                health:        1350.0,
                 speed:         90.0,
                 size:          84.0,
                 contact:       25.0,
@@ -201,7 +258,7 @@ impl EnemyKind {
                 color:         (190, 220, 60),
             },
             EnemyKind::Reaper => EnemyStats {
-                health:        1300.0,
+                health:        1500.0,
                 speed:         150.0,
                 size:          72.0,
                 contact:       28.0,
@@ -212,10 +269,10 @@ impl EnemyKind {
                 color:         (150, 130, 255),
             },
             EnemyKind::Warden => EnemyStats {
-                health:        1700.0,
-                speed:         70.0,
+                health:        1200.0,
+                speed:         35.0,
                 size:          78.0,
-                contact:       25.0,
+                contact:       14.0,
                 shot_damage:   10.0,
                 fire_interval: 0.42,
                 score:         1200,
@@ -223,10 +280,10 @@ impl EnemyKind {
                 color:         (255, 200, 70),
             },
             EnemyKind::Nemesis => EnemyStats {
-                health:        2600.0,
+                health:        1600.0,
                 speed:         140.0,
                 size:          84.0,
-                contact:       30.0,
+                contact:       18.0,
                 shot_damage:   12.0,
                 fire_interval: 0.9,
                 score:         3000,
@@ -238,6 +295,20 @@ impl EnemyKind {
 
     pub fn is_boss(self) -> bool {
         self as usize >= EnemyKind::Overlord as usize
+    }
+
+    /// Whether it stays wherever it is put.
+    pub fn is_rooted(self) -> bool {
+        matches!(self, EnemyKind::Pylon | EnemyKind::Egg)
+    }
+
+    /// How many phases it fights in.
+    pub fn phases(self) -> u32 {
+        match self {
+            EnemyKind::Overlord | EnemyKind::Hive => 2,
+            EnemyKind::Reaper | EnemyKind::Warden | EnemyKind::Nemesis => 3,
+            _ => 1,
+        }
     }
 
     /// The boss that ends `wave`, if one does.
@@ -268,43 +339,108 @@ pub enum Mode {
 }
 
 /// What an enemy did this step beyond moving: the velocities of the bullets it
-/// fired, what it called in, and whether it healed the others.
+/// fired, what it called in, whether it healed the others, how many eggs it
+/// laid, and whether it crashed or fired the player's own charged shot.
 #[derive(Default)]
 pub struct Intent {
     pub shots:   Vec<Vec2>,
     pub summons: Vec<EnemyKind>,
     pub heals:   bool,
+    pub eggs:    u32,
+    pub crashed: bool,
+    pub mimics:  bool,
 }
 
+/// How much tougher, or stronger, than in the first wave enemies are in `wave`.
+fn grown(wave: u32, (early, late, beyond): (f32, f32, f32)) -> f32 {
+    let early_waves: f32 = wave.clamp(1, BOSS_EVERY) as f32 - 1.0;
+    let late_waves: f32 = wave.clamp(BOSS_EVERY, FINAL_WAVE) as f32 - BOSS_EVERY as f32;
+    let extra_waves: i32 = wave.saturating_sub(FINAL_WAVE) as i32;
+    (1.0 + early * early_waves + late * late_waves) * beyond.powi(extra_waves)
+}
+
+/// What enemy health is multiplied by in `wave`.
+pub fn toughness(wave: u32) -> f32 {
+    grown(wave, HEALTH_GROWTH)
+}
+
+/// What enemy damage is multiplied by in `wave`.
+pub fn ferocity(wave: u32) -> f32 {
+    grown(wave, DAMAGE_GROWTH)
+}
+
+/// How much quicker to move and shoot enemies are in `wave`.
+fn pace(wave: u32) -> f32 {
+    (1.0 + PACE_GROWTH * wave.saturating_sub(BOSS_EVERY) as f32).min(PACE_LIMIT)
+}
+
+/// How likely an enemy of an ordinary `wave` is to be an elite.
+pub fn elite_chance(wave: u32) -> f32 {
+    ((wave + 1).saturating_sub(ELITE_WAVE) as f32 * ELITE_CHANCE).min(ELITE_LIMIT)
+}
+
+/// What a weapon can leave an enemy suffering from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ailment {
+    Burn,
+    Chill,
+    Stun,
+    Venom,
+}
+
+impl Ailment {
+    pub const ALL: [Ailment; 4] = [Ailment::Burn, Ailment::Chill, Ailment::Stun, Ailment::Venom];
+}
+
+/// - `venom`, `venom_time`: the damage venom does each second, and for how long.
+/// - `phase`: how far into the fight a boss is, from 1, and `shifting` how much
+///   longer it is untouchable for, having just moved on to another. `broke` is
+///   set as it does.
+/// - `wards`: how many pylons or eggs protect it.
+/// - `dizzy`: how much longer a reaper reels for.
+/// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
+///   how long until its beams come on.
+/// - `deflect_rest`: how long until its armor sends another shot back.
 pub struct Enemy {
-    pub id:         u32,
-    pub kind:       EnemyKind,
-    pub pos:        Vec2,
-    pub vel:        Vec2,
-    pub health:     f32,
-    pub max_health: f32,
-    pub flash:      f32,
-    pub burn:       f32,
-    pub chill:      f32,
-    pub stun:       f32,
-    pub fuse:       Option<f32>,
-    pub elite:      bool,
-    pub mode:       Mode,
-    pub aim:        Vec2,
-    strafe:         f32,
-    fire_timer:     f32,
-    special_timer:  f32,
-    summon_timer:   f32,
-    stun_rest:      f32,
-    volley:         u32,
-    summoned:       bool,
+    pub id:           u32,
+    pub kind:         EnemyKind,
+    pub pos:          Vec2,
+    pub vel:          Vec2,
+    pub health:       f32,
+    pub max_health:   f32,
+    pub flash:        f32,
+    pub burn:         f32,
+    pub chill:        f32,
+    pub stun:         f32,
+    pub venom:        f32,
+    pub venom_time:   f32,
+    pub fuse:         Option<f32>,
+    pub elite:        bool,
+    pub mode:         Mode,
+    pub aim:          Vec2,
+    pub phase:        u32,
+    pub shifting:     f32,
+    pub broke:        bool,
+    pub wards:        u32,
+    pub dizzy:        f32,
+    pub turn:         f32,
+    pub beam_rest:    f32,
+    pub deflect_rest: f32,
+    pace:             f32,
+    strafe:           f32,
+    fire_timer:       f32,
+    special_timer:    f32,
+    summon_timer:     f32,
+    stun_rest:        f32,
+    volley:           u32,
+    summoned:         bool,
 }
 
 impl Enemy {
     /// Spawns an enemy with its health scaled for `wave`.
     pub fn new(id: u32, kind: EnemyKind, pos: Vec2, wave: u32, rng: &mut Rng) -> Self {
         let stats: EnemyStats = kind.stats();
-        let health: f32 = stats.health * (1.0 + 0.1 * wave.saturating_sub(1) as f32);
+        let health: f32 = stats.health * toughness(wave);
 
         Self {
             id,
@@ -317,10 +453,21 @@ impl Enemy {
             burn: 0.0,
             chill: 0.0,
             stun: 0.0,
-            fuse: None,
+            venom: 0.0,
+            venom_time: 0.0,
+            fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
             mode: Mode::Roam,
             aim: Vec2::X,
+            phase: 1,
+            shifting: 0.0,
+            broke: false,
+            wards: 0,
+            dizzy: 0.0,
+            turn: rng.unit() * TAU,
+            beam_rest: 2.0 * BEAM_WARNING,
+            deflect_rest: 0.0,
+            pace: if kind.is_boss() { 1.0 } else { pace(wave) },
             strafe: if rng.unit() < 0.5 { 1.0 } else { -1.0 },
             fire_timer: stats.fire_interval * (0.5 + rng.unit() * 0.5),
             special_timer: 1.0 + rng.unit(),
@@ -346,12 +493,109 @@ impl Enemy {
         }
     }
 
-    /// How far into the fight the final boss is, from 1 to 3.
-    fn phase(&self) -> u32 {
-        3 - ((self.health / self.max_health * 3.0) as u32).min(2)
+    /// The most and the least health it can have in its current phase.
+    fn phase_span(&self) -> (f32, f32) {
+        let phases: u32 = self.kind.phases();
+        let share = |left: u32| -> f32 { self.max_health * left as f32 / phases as f32 };
+        (share(phases + 1 - self.phase), share(phases - self.phase))
     }
 
-    /// Whether a burster's fuse has burned out.
+    /// Takes `damage` from something at `from`, or however much of it gets
+    /// through, and reports whether any did. A boss never loses more than is
+    /// left of its current phase.
+    pub fn hurt(&mut self, damage: f32, from: Vec2) -> bool {
+        let damage: f32 = damage * self.exposure(from);
+        if damage <= 0.0 {
+            return false;
+        }
+
+        self.health -= damage;
+        let (_, floor): (f32, f32) = self.phase_span();
+        if self.phase < self.kind.phases() && self.health <= floor {
+            self.health = floor;
+            self.phase += 1;
+            self.shifting = SHIFT_TIME;
+            self.broke = true;
+            self.dizzy = 0.0;
+            self.mode = Mode::Roam;
+            self.beam_rest = SHIFT_TIME + BEAM_WARNING;
+        }
+        true
+    }
+
+    /// Gets `amount` of health back, short of undoing a phase.
+    pub fn mend(&mut self, amount: f32) {
+        let (ceiling, _): (f32, f32) = self.phase_span();
+        self.health = (self.health + amount).min(ceiling).max(self.health);
+    }
+
+    /// Whether pylons protect it, if there are any.
+    pub fn needs_pylons(&self) -> bool {
+        self.kind == EnemyKind::Overlord || (self.kind == EnemyKind::Nemesis && self.phase == 1)
+    }
+
+    /// Whether it wears armor with a single gap in it.
+    pub fn armored(&self) -> bool {
+        self.kind == EnemyKind::Warden || (self.kind == EnemyKind::Nemesis && self.phase == 2)
+    }
+
+    /// Whether `from` faces the gap in its armor.
+    fn faces_gap(&self, from: Vec2) -> bool {
+        let gap: Vec2 = from - self.pos;
+        let off: f32 = (gap.y.atan2(gap.x) - self.turn + PI).rem_euclid(TAU) - PI;
+        gap.length_sq() < 1.0 || off.abs() < ARMOR_GAP
+    }
+
+    /// Whether its armor stops whatever comes from `from`.
+    pub fn deflects(&self, from: Vec2) -> bool {
+        self.armored() && !self.faces_gap(from)
+    }
+
+    /// The share of the damage coming from `from` that gets through.
+    fn exposure(&self, from: Vec2) -> f32 {
+        match self.kind {
+            _ if self.shifting > 0.0 || self.deflects(from) => 0.0,
+            _ if self.needs_pylons() && self.wards > 0 => 0.0,
+            EnemyKind::Hive => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
+            EnemyKind::Reaper if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
+            EnemyKind::Reaper => REAPER_EXPOSURE.0,
+            _ => 1.0,
+        }
+    }
+
+    /// What it is suffering from, and for how many more seconds.
+    pub fn ailments(&self) -> impl Iterator<Item = (Ailment, f32)> {
+        [self.burn, self.chill, self.stun, self.venom_time]
+            .into_iter()
+            .zip(Ailment::ALL)
+            .filter(|(left, _): &(f32, Ailment)| *left > 0.0)
+            .map(|(left, ailment): (f32, Ailment)| (ailment, left))
+    }
+
+    /// What it takes to hurt it, for a boss that will not be hurt just so.
+    pub fn hint(&self) -> Option<&'static str> {
+        match self.kind {
+            _ if self.shifting > 0.0 => None,
+            _ if self.needs_pylons() && self.wards > 0 => Some("DESTROY THE GENERATORS"),
+            EnemyKind::Hive if self.wards > 0 => Some("BREAK ITS EGGS"),
+            EnemyKind::Reaper if self.dizzy > 0.0 => Some("NOW! HIT IT!"),
+            EnemyKind::Reaper => Some("BAIT IT INTO A ROCK"),
+            _ if self.armored() => Some("SHOOT THROUGH THE GAP"),
+            _ => None,
+        }
+    }
+
+    /// The angles its beams sweep the map at.
+    pub fn beams(&self) -> &'static [f32] {
+        match (self.kind, self.phase) {
+            _ if !self.armored() || self.shifting > 0.0 => &[],
+            (EnemyKind::Warden, 2) => &[PI - FRAC_PI_2 * 0.6, PI + FRAC_PI_2 * 0.6],
+            (EnemyKind::Warden, 3) => &[PI, PI - FRAC_PI_2 * 0.9, PI + FRAC_PI_2 * 0.9],
+            _ => &[PI],
+        }
+    }
+
+    /// Whether a burster's fuse has burned out, or an egg has hatched.
     pub fn detonated(&self) -> bool {
         self.fuse.is_some_and(|fuse: f32| fuse <= 0.0)
     }
@@ -382,14 +626,26 @@ impl Enemy {
         self.flash = (self.flash - dt).max(0.0);
         self.burn = (self.burn - dt).max(0.0);
         self.chill = (self.chill - dt).max(0.0);
+        self.venom_time = (self.venom_time - dt).max(0.0);
         self.stun_rest = (self.stun_rest - dt).max(0.0);
-        if self.stun > 0.0 {
-            self.stun -= dt;
+        self.deflect_rest = (self.deflect_rest - dt).max(0.0);
+        self.beam_rest = (self.beam_rest - dt).max(0.0);
+        if self.stun > 0.0 || self.shifting > 0.0 || self.dizzy > 0.0 {
+            self.stun = (self.stun - dt).max(0.0);
+            self.shifting = (self.shifting - dt).max(0.0);
+            self.dizzy = (self.dizzy - dt).max(0.0);
             self.vel = Vec2::ZERO;
             return intent;
         }
 
         self.step_fuse(dt, clear && distance < FUSE_RANGE);
+        if self.kind.is_rooted() {
+            self.vel = Vec2::ZERO;
+            return intent;
+        }
+        if self.armored() {
+            self.turn += self.strafe * ARMOR_SPIN * (0.75 + 0.25 * self.phase as f32) * dt;
+        }
         self.step_special(dt, toward, clear, distance, &mut intent);
 
         let heading: Vec2 = match self.kind {
@@ -411,10 +667,12 @@ impl Enemy {
                     true => 0.45,
                     false => 1.0,
                 };
-                let speed: f32 = stats.speed * lit * chilled;
+                let quick: f32 = 1.0 + (self.pace - 1.0) * 0.5;
+                let speed: f32 = stats.speed * quick * lit * chilled;
                 self.vel.lerp(heading * speed, (dt * 8.0).min(1.0))
             }
         };
+        self.crash(dt, arena, &stats, &mut intent);
         self.shift(arena, self.vel * dt);
 
         if self.mode == Mode::Roam {
@@ -424,12 +682,23 @@ impl Enemy {
         intent
     }
 
-    fn step_fuse(&mut self, dt: f32, in_reach: bool) {
-        if self.kind != EnemyKind::Burster {
+    /// Has a reaper that rams a rock, or the edge of the map, reel from it.
+    fn crash(&mut self, dt: f32, arena: &Arena, stats: &EnemyStats, intent: &mut Intent) {
+        if self.kind != EnemyKind::Reaper || !matches!(self.mode, Mode::Rush(_)) {
             return;
         }
 
-        if self.fuse.is_none() && in_reach {
+        let nose: Vec2 = self.pos + self.aim * (stats.size / 2.0);
+        if arena.solid_at(nose + self.vel * dt) && !arena.solid_at(nose) {
+            self.mode = Mode::Roam;
+            self.dizzy = DIZZY_TIME;
+            self.vel = Vec2::ZERO;
+            intent.crashed = true;
+        }
+    }
+
+    fn step_fuse(&mut self, dt: f32, in_reach: bool) {
+        if self.kind == EnemyKind::Burster && self.fuse.is_none() && in_reach {
             self.fuse = Some(FUSE_TIME);
         }
         if let Some(fuse) = &mut self.fuse {
@@ -442,13 +711,13 @@ impl Enemy {
         let Some((range, windup, rest)) = self.kind.special() else {
             return;
         };
-        if self.kind == EnemyKind::Nemesis && self.phase() == 1 {
+        if self.kind == EnemyKind::Nemesis && self.phase < 3 {
             return;
         }
 
         self.mode = match self.mode {
             Mode::Roam => {
-                self.special_timer -= dt;
+                self.special_timer -= dt * self.pace;
                 if self.special_timer <= 0.0 && clear && distance < range {
                     self.aim = toward;
                     Mode::Windup(windup)
@@ -463,12 +732,23 @@ impl Enemy {
                 Mode::Windup(left - dt)
             }
             Mode::Windup(_) => {
-                self.special_timer = rest;
-                if self.kind == EnemyKind::Gazer {
-                    intent.shots.push(self.aim * 1100.0);
-                    Mode::Roam
-                } else {
-                    Mode::Rush(0.5)
+                self.special_timer = rest
+                    * if self.kind == EnemyKind::Reaper {
+                        self.haste()
+                    } else {
+                        1.0
+                    };
+                match self.kind {
+                    EnemyKind::Gazer => {
+                        intent.shots.push(self.aim * 1100.0);
+                        Mode::Roam
+                    }
+                    EnemyKind::Nemesis if self.phase == 3 => {
+                        intent.mimics = true;
+                        Mode::Roam
+                    }
+                    EnemyKind::Reaper => Mode::Rush(REAPER_RUSH),
+                    _ => Mode::Rush(0.5),
                 }
             }
             Mode::Rush(left) if left > dt => Mode::Rush(left - dt),
@@ -493,7 +773,12 @@ impl Enemy {
     }
 
     fn enraged(&self) -> bool {
-        self.kind.is_boss() && self.health < self.max_health * 0.5
+        self.phase > 1
+    }
+
+    /// What the time it takes between attacks is multiplied by.
+    fn haste(&self) -> f32 {
+        if self.enraged() { 0.7 } else { 1.0 }
     }
 
     /// `count` shots all around, the first along `angle`.
@@ -508,7 +793,7 @@ impl Enemy {
 
     /// Shoots once reloaded, provided the player is in range and in sight.
     fn fire(&mut self, dt: f32, target: Vec2, arena: &Arena, stats: &EnemyStats, intent: &mut Intent) {
-        self.fire_timer -= dt;
+        self.fire_timer -= dt * self.pace;
 
         let in_range: bool = (target - self.pos).length() < ENEMY_FIRE_RANGE;
         let ready: bool = in_range && stats.fire_interval > 0.0 && self.fire_timer <= 0.0;
@@ -518,9 +803,8 @@ impl Enemy {
         }
 
         self.fire_timer = match self.kind {
-            EnemyKind::Nemesis if self.phase() == 3 => 0.16,
-            _ if self.enraged() => stats.fire_interval * 0.7,
-            _ => stats.fire_interval,
+            EnemyKind::Nemesis if self.phase == 3 => 0.16,
+            _ => stats.fire_interval * self.haste(),
         };
         self.volley += 1;
         if self.kind == EnemyKind::Spitter && self.volley.is_multiple_of(3) {
@@ -543,7 +827,7 @@ impl Enemy {
                 intent.shots.extend(Self::fan(3, aim, 0.15, 420.0));
             }
             EnemyKind::Warden => intent.shots.extend(Self::radial(4, self.volley as f32 * 0.2, 250.0)),
-            EnemyKind::Nemesis if self.phase() == 3 => {
+            EnemyKind::Nemesis if self.phase == 3 => {
                 intent.shots.extend(Self::radial(3, self.volley as f32 * 0.23, 250.0));
             }
             EnemyKind::Nemesis if self.volley.is_multiple_of(2) => {
@@ -567,16 +851,18 @@ impl Enemy {
                     return;
                 }
 
-                let hurried: f32 = if self.enraged() { 0.7 } else { 1.0 };
                 let (rest, called): (f32, Vec<EnemyKind>) = match self.kind {
-                    EnemyKind::Hive => (5.0, vec![EnemyKind::Spore; 3]),
-                    EnemyKind::Warden => (9.0, vec![EnemyKind::Spitter, EnemyKind::Mender]),
-                    EnemyKind::Nemesis if self.phase() == 3 => (7.0, vec![EnemyKind::Spore; 4]),
+                    EnemyKind::Hive => (10.0, Vec::new()),
+                    EnemyKind::Warden => (11.0, vec![EnemyKind::Spitter, EnemyKind::Skitter]),
+                    EnemyKind::Nemesis if self.phase == 3 => (7.0, vec![EnemyKind::Spore; 4]),
                     EnemyKind::Nemesis => (9.0, vec![EnemyKind::Skitter; 2]),
                     _ => (2.0, Vec::new()),
                 };
-                self.summon_timer = rest * hurried;
+                self.summon_timer = rest * self.haste();
                 intent.heals = self.kind == EnemyKind::Mender;
+                if self.kind == EnemyKind::Hive {
+                    intent.eggs = CLUTCH;
+                }
                 intent.summons = called;
             }
             _ => {}
@@ -609,13 +895,12 @@ impl WaveEvent {
         }
     }
 
-    /// How many enemies may be around at once.
-    pub fn max_alive(self) -> usize {
-        if self == WaveEvent::Swarm {
-            MAX_ALIVE_SWARM
-        } else {
-            MAX_ALIVE
-        }
+    /// How many enemies may be around at once in `wave`.
+    pub fn max_alive(self, wave: u32) -> usize {
+        let grown: usize = wave.clamp(BOSS_EVERY, FINAL_WAVE).abs_diff(BOSS_EVERY) as usize;
+        let late: usize = LATE_EXTRA * grown / (FINAL_WAVE - BOSS_EVERY) as usize;
+        let swarm: usize = if self == WaveEvent::Swarm { SWARM_EXTRA } else { 0 };
+        MAX_ALIVE + late + swarm
     }
 
     fn roll(wave: u32, rng: &mut Rng) -> Self {
@@ -630,11 +915,12 @@ impl WaveEvent {
     }
 
     fn budget(self, wave: u32) -> u32 {
-        let usual: u32 = 4 + 2 * wave;
+        let usual: u32 = 4 + 2 * wave + wave.saturating_sub(BOSS_EVERY);
         match self {
             WaveEvent::None => usual,
             WaveEvent::Swarm => usual * 8 / 5,
-            WaveEvent::Elite | WaveEvent::Boss => usual / 2,
+            WaveEvent::Elite => usual / 2,
+            WaveEvent::Boss => usual / 3,
             WaveEvent::Asteroids => usual * 4 / 5,
         }
     }
@@ -716,6 +1002,17 @@ mod tests {
     }
 
     #[test]
+    fn an_enemy_shows_what_it_suffers_from_until_it_wears_off() {
+        let mut enemy: Enemy = Enemy::new(0, EnemyKind::Spitter, Vec2::ZERO, 1, &mut Rng::new(1));
+        assert_eq!(enemy.ailments().count(), 0);
+
+        enemy.chill = 2.0;
+        enemy.venom_time = 1.0;
+        let shown: Vec<(Ailment, f32)> = enemy.ailments().collect();
+        assert_eq!(shown, vec![(Ailment::Chill, 2.0), (Ailment::Venom, 1.0)]);
+    }
+
+    #[test]
     fn a_stunned_enemy_neither_moves_nor_fires_and_cannot_be_stunlocked() {
         let arena: Arena = Arena::open();
         let target: Vec2 = Vec2::new(300.0, 300.0);
@@ -736,13 +1033,125 @@ mod tests {
         assert!((100..300).contains(&still), "still for {still} steps");
     }
 
+    fn boss(kind: EnemyKind) -> Enemy {
+        Enemy::new(0, kind, Vec2::new(500.0, 500.0), 25, &mut Rng::new(1))
+    }
+
+    fn expose(enemy: &mut Enemy) -> Vec2 {
+        enemy.shifting = 0.0;
+        enemy.wards = 0;
+        enemy.dizzy = 1.0;
+        enemy.pos + from_angle(enemy.turn) * 200.0
+    }
+
     #[test]
-    fn the_final_boss_fights_in_three_phases() {
-        let mut boss: Enemy = Enemy::new(0, EnemyKind::Nemesis, Vec2::ZERO, 25, &mut Rng::new(1));
-        for (left, phase) in [(1.0, 1), (0.7, 1), (0.5, 2), (0.2, 3), (0.01, 3)] {
-            boss.health = boss.max_health * left;
-            assert_eq!(boss.phase(), phase, "at {left}");
+    fn no_hit_ever_skips_a_phase() {
+        for kind in EnemyKind::ALL.into_iter().filter(|k: &EnemyKind| k.is_boss()) {
+            let mut boss: Enemy = boss(kind);
+            for phase in 1..=kind.phases() {
+                assert_eq!(boss.phase, phase, "{kind:?}");
+                assert!(boss.health > 0.0);
+                let from: Vec2 = expose(&mut boss);
+                assert!(boss.hurt(1e9, from));
+                if phase < kind.phases() {
+                    assert!(boss.broke && !boss.hurt(1e9, from), "{kind:?} can be hurt between phases");
+                }
+            }
+            assert!(boss.health <= 0.0);
         }
+    }
+
+    #[test]
+    fn each_boss_is_only_hurt_its_own_way() {
+        let shot = |boss: &mut Enemy, from: Vec2| -> f32 {
+            let before: f32 = boss.health;
+            boss.hurt(10.0, from);
+            before - boss.health
+        };
+        let front = |boss: &Enemy| -> Vec2 { boss.pos + from_angle(boss.turn) * 200.0 };
+        let back = |boss: &Enemy| -> Vec2 { boss.pos - from_angle(boss.turn) * 200.0 };
+
+        for (kind, phase) in [(EnemyKind::Overlord, 2), (EnemyKind::Nemesis, 1)] {
+            let mut guarded: Enemy = boss(kind);
+            guarded.phase = phase;
+            guarded.wards = 1;
+            let from: Vec2 = front(&guarded);
+            assert_eq!(shot(&mut guarded, from), 0.0, "{kind:?}");
+            guarded.wards = 0;
+            assert_eq!(shot(&mut guarded, from), 10.0, "{kind:?}");
+        }
+
+        let mut hive: Enemy = boss(EnemyKind::Hive);
+        let mut last: f32 = f32::MAX;
+        for eggs in 0..=MAX_EGGS {
+            hive.wards = eggs;
+            let from: Vec2 = front(&hive);
+            let dealt: f32 = shot(&mut hive, from);
+            assert!(dealt > 0.0 && dealt < last, "{eggs} eggs let {dealt} through");
+            last = dealt;
+        }
+
+        let mut reaper: Enemy = boss(EnemyKind::Reaper);
+        let from: Vec2 = front(&reaper);
+        assert!(shot(&mut reaper, from) < 5.0);
+        reaper.dizzy = 1.0;
+        assert!(shot(&mut reaper, from) > 15.0);
+
+        for (kind, phase) in [(EnemyKind::Warden, 1), (EnemyKind::Nemesis, 2)] {
+            let mut armored: Enemy = boss(kind);
+            armored.phase = phase;
+            let (gap, plate): (Vec2, Vec2) = (front(&armored), back(&armored));
+            assert_eq!(shot(&mut armored, gap), 10.0, "{kind:?}");
+            assert_eq!(shot(&mut armored, plate), 0.0, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_hive_heals_but_never_back_into_an_earlier_phase() {
+        let mut hive: Enemy = boss(EnemyKind::Hive);
+        let from: Vec2 = expose(&mut hive);
+        hive.hurt(1e9, from);
+        assert_eq!(hive.phase, 2);
+        hive.mend(1e9);
+        assert_eq!(hive.health, hive.max_health / 2.0);
+    }
+
+    #[test]
+    fn a_reaper_reels_only_after_ramming_a_rock() {
+        for (wall, reels) in [(true, true), (false, false)] {
+            let arena: Arena = if wall {
+                Arena::with_walls(&[(16, 10)])
+            } else {
+                Arena::open()
+            };
+            let target: Vec2 = Vec2::new(760.0, 500.0);
+            let flow: FlowField = FlowField::new(&arena, target);
+            let mut reaper: Enemy = boss(EnemyKind::Reaper);
+            reaper.special_timer = 0.0;
+            let mut dizzy: bool = false;
+            for _ in 0..120 {
+                reaper.step(1.0 / 60.0, target, &arena, &flow);
+                dizzy |= reaper.dizzy > 0.0;
+            }
+            assert_eq!(dizzy, reels, "wall: {wall}");
+        }
+    }
+
+    #[test]
+    fn the_first_waves_stay_gentle_and_then_every_one_is_harder() {
+        for wave in 1..=BOSS_EVERY {
+            assert!((toughness(wave) - (1.0 + 0.1 * (wave - 1) as f32)).abs() < 0.001);
+            assert!((ferocity(wave) - (1.0 + 0.05 * (wave - 1) as f32)).abs() < 0.001);
+            assert_eq!(elite_chance(wave), 0.0);
+            assert_eq!(WaveEvent::None.max_alive(wave), MAX_ALIVE);
+        }
+        for wave in 1..80 {
+            assert!(toughness(wave + 1) > toughness(wave) && ferocity(wave + 1) > ferocity(wave));
+            assert!(elite_chance(wave + 1) >= elite_chance(wave));
+            assert!(WaveEvent::None.max_alive(wave + 1) >= WaveEvent::None.max_alive(wave));
+        }
+        assert!(toughness(FINAL_WAVE + 10) > toughness(FINAL_WAVE) * 2.5);
+        assert_eq!(WaveEvent::None.max_alive(FINAL_WAVE), MAX_ALIVE + LATE_EXTRA);
     }
 
     #[test]
@@ -755,7 +1164,7 @@ mod tests {
     #[test]
     fn every_kind_and_event_turns_up_in_a_long_run() {
         let mut rng: Rng = Rng::new(5);
-        let mut kinds: Vec<EnemyKind> = vec![EnemyKind::Spore];
+        let mut kinds: Vec<EnemyKind> = vec![EnemyKind::Spore, EnemyKind::Pylon, EnemyKind::Egg];
         let mut events: Vec<WaveEvent> = Vec::new();
         for wave in 1..=60 {
             let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut rng);

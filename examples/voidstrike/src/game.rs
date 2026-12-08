@@ -3,7 +3,9 @@ use redixel::prelude::{AudioChannel, Bloom, Camera2d, Color, Game, GameContext, 
 use crate::{
     art::Art,
     audio::{Audio, Sfx, Track},
-    common::BOSS_EVERY,
+    cards::{self, PICK_TIME, Table},
+    common::{BOSS_EVERY, Rgb},
+    deck::{Card, Tier},
     enemy::WaveEvent,
     hud::{self, Crosshair},
     menu::{self, Menu, OptionsView, Pick, ui_cursor},
@@ -23,6 +25,7 @@ const MAX_STEP: f32 = 1.0 / 30.0;
 
 /// How long menus ignore input, so that a click meant as a shot does nothing.
 const MENU_LOCK: f32 = 0.25;
+const CARD_LOCK: f32 = 0.4;
 const TREE_LOCK: f32 = 0.4;
 const END_LOCK: f32 = 0.8;
 
@@ -59,12 +62,16 @@ pub enum Action {
     Swap,
     Confirm,
     Upgrades,
+    First,
+    Second,
+    Third,
     Pause,
     Back,
 }
 
 /// The screen being shown. Those that open over another keep it to go back to.
 ///
+/// - `Cards`: picking one leads to the upgrades.
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
@@ -72,6 +79,10 @@ enum Phase {
     Title(Menu),
     Hangar(Menu),
     Playing,
+    Cards {
+        menu:  Menu,
+        table: Table,
+    },
     Upgrades {
         age:           f32,
         between_waves: bool,
@@ -108,6 +119,14 @@ impl Phase {
         Phase::Options {
             menu: Menu::new(0.0),
             back: Box::new(back),
+        }
+    }
+
+    /// The upgrades, on the way to the next wave.
+    fn between_waves() -> Self {
+        Phase::Upgrades {
+            age:           0.0,
+            between_waves: true,
         }
     }
 
@@ -219,6 +238,7 @@ impl Voidstrike {
         match self.phase.root() {
             Phase::Title(_) | Phase::Hangar(_) => Some(Track::Title),
             Phase::Ended { .. } => None,
+            Phase::Cards { table, .. } if table.hushed() => None,
             _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
             _ if (self.world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2) => Some(Track::BattleA),
             _ => Some(Track::BattleB),
@@ -233,6 +253,7 @@ impl Voidstrike {
             Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
             Phase::Hangar(menu) => self.run_hangar(menu, ctx, dt, back),
             Phase::Playing => self.run_battle(ctx, dt, back),
+            Phase::Cards { menu, table } => self.run_cards(menu, table, ctx, dt, back),
             Phase::Upgrades { age, between_waves } => self.run_upgrades(age, between_waves, ctx, dt, back),
             Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
@@ -317,14 +338,13 @@ impl Voidstrike {
             return self.end_run(true);
         }
 
-        let between_waves: bool = self.world.wave_cleared();
-        if between_waves {
-            self.world.finish_wave();
+        if self.world.wave_cleared() {
+            return self.reward(ctx);
         }
-        if between_waves || ctx.input().just_pressed(Action::Upgrades) {
+        if ctx.input().just_pressed(Action::Upgrades) {
             return Phase::Upgrades {
-                age: 0.0,
-                between_waves,
+                age:           0.0,
+                between_waves: false,
             };
         }
 
@@ -333,6 +353,104 @@ impl Voidstrike {
         } else {
             Phase::Playing
         }
+    }
+
+    /// Rewards the wave just cleared: with cards, every so often, and then with
+    /// a point to spend.
+    fn reward(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
+        self.world.finish_wave();
+        if !self.world.earns_cards() {
+            return Phase::between_waves();
+        }
+
+        self.sound(ctx, Sfx::Deal, 0.6);
+        Phase::Cards {
+            menu:  Menu::new(0.0),
+            table: Table::new(self.world.deal()),
+        }
+    }
+
+    fn run_cards(
+        &mut self,
+        mut menu: Menu,
+        mut table: Table,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let revealed: Vec<bool> = table.revealed();
+        let was_open: bool = table.is_open();
+        table.step(dt);
+
+        if let Some((index, since)) = table.picked {
+            if since < PICK_TIME {
+                return Phase::Cards { menu, table };
+            }
+            self.play_card(table.cards[index]);
+            return Phase::between_waves();
+        }
+        if back {
+            return Phase::paused(Phase::Cards { menu, table });
+        }
+
+        let click: bool = ctx.input().just_pressed(Action::Shoot) || ctx.input().just_pressed(Action::Confirm);
+        if !was_open && click && table.age > CARD_LOCK {
+            table.skip();
+        }
+        self.reveal(&table, &revealed, ctx);
+        if !was_open {
+            return Phase::Cards { menu, table };
+        }
+
+        let before: (usize, Option<usize>) = (menu.selected, table.pointed);
+        let count: usize = table.cards.len();
+        let pick: Option<Pick> = menu.cards(ctx, dt, count);
+        let confirmed: bool = ctx.input().just_pressed(Action::Confirm);
+        let turned: bool = menu.selected != before.0
+            && ui_cursor(ctx).and_then(|pos: Vec2| cards::card_at(pos, count)) != Some(menu.selected);
+        let keyed: bool = turned || (confirmed && before.1.is_none());
+        table.point(ui_cursor(ctx), keyed.then_some(menu.selected));
+
+        match pick {
+            Some(pick) if !(confirmed && before.1.is_none()) => {
+                table.picked = Some((pick.item, 0.0));
+                self.sound(ctx, Sfx::Upgrade, 0.7);
+            }
+            _ if table.pointed.is_some() && table.pointed != before.1 => self.sound(ctx, Sfx::Move, 0.4),
+            _ => {}
+        }
+        Phase::Cards { menu, table }
+    }
+
+    /// Makes the noise of cards turning over, other than the ones that already
+    /// had.
+    fn reveal(&mut self, table: &Table, before: &[bool], ctx: &mut dyn GameContext<Action>) {
+        let after: Vec<bool> = table.revealed();
+        let turned: f32 = after.iter().filter(|up: &&bool| **up).count() as f32;
+        let tier: Option<Tier> = (0..after.len())
+            .filter(|&i: &usize| after[i] && !before[i])
+            .map(|i: usize| table.cards[i].tier())
+            .max();
+
+        let (sound, volume, pitch): (Sfx, f32, f32) = match tier {
+            None => return,
+            Some(Tier::Steel) => (Sfx::Flip, 0.55, 0.88 + 0.12 * turned),
+            Some(Tier::Solar) => (Sfx::Flip, 0.8, 0.88 + 0.12 * turned),
+            Some(Tier::Void) => (Sfx::Reveal, 0.9, 1.0),
+        };
+        if tier == Some(Tier::Void) {
+            self.world.fx.add_shake(22.0);
+        }
+        if let Some(audio) = &self.audio {
+            audio.play(ctx, sound, volume, pitch);
+        }
+    }
+
+    fn play_card(&mut self, card: Card) {
+        self.world.play(card);
+        let (pos, color): (Vec2, Rgb) = (self.world.player.pos, self.world.ship_color());
+        self.world.fx.spawn_ring(pos, 120.0, color);
     }
 
     fn run_upgrades(
@@ -440,13 +558,7 @@ impl Voidstrike {
         let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::END_ITEMS.len(), menu::END_TOP);
 
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
-            Some(0) if won => {
-                self.world.finish_wave();
-                Phase::Upgrades {
-                    age:           0.0,
-                    between_waves: true,
-                }
-            }
+            Some(0) if won => self.reward(ctx),
             Some(0) => Phase::Hangar(Menu::new(MENU_LOCK)),
             Some(_) => self.leave_run(),
             None if back => self.leave_run(),
@@ -498,6 +610,12 @@ impl Voidstrike {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
                 hud::draw_hud(canvas, art, world, bounds);
+            }
+            Phase::Cards { table, .. } => {
+                let view: Camera2d = self.camera.view(frame.surface);
+                let ship: Vec2 = ui_camera(frame.surface)
+                    .screen_to_world(view.world_to_screen(world.player.pos, frame.surface), frame.surface);
+                cards::draw_table(canvas, art, bounds, &world.loadout, table, ship, time);
             }
             Phase::Upgrades { age, .. } => {
                 tree::draw_tree(canvas, art, bounds, &world.loadout, frame.cursor, (*age, time));
@@ -554,6 +672,9 @@ impl Game for Voidstrike {
             (Action::Swap, KeyCode::KeyQ),
             (Action::Confirm, KeyCode::Enter),
             (Action::Upgrades, KeyCode::Tab),
+            (Action::First, KeyCode::Digit1),
+            (Action::Second, KeyCode::Digit2),
+            (Action::Third, KeyCode::Digit3),
             (Action::Pause, KeyCode::KeyP),
             (Action::Back, KeyCode::Escape),
         ] {
@@ -576,6 +697,7 @@ impl Game for Voidstrike {
         let phase: Phase = std::mem::replace(&mut self.phase, Phase::Playing);
         self.hit_mark = (self.hit_mark - dt).max(0.0);
         self.kill_mark = (self.kill_mark - dt).max(0.0);
+        self.world.player.charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
         self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
 
@@ -626,7 +748,8 @@ impl Game for Voidstrike {
         if let Some(cursor) = frame.cursor.filter(|_: &Vec2| matches!(self.phase, Phase::Playing)) {
             let player: &Player = &world.player;
             let weapon: WeaponType = player.weapon();
-            hud::draw_lock(&mut canvas, cursor, player.charge, weapon.color(), time);
+            let rest: f32 = player.charge_rest / world.loadout.charge_rest();
+            hud::draw_lock(&mut canvas, cursor, (player.charge, rest), weapon.color(), time);
             Crosshair {
                 weapon,
                 kick: (player.shoot_cooldown / weapon.stats().cooldown).clamp(0.0, 1.0),

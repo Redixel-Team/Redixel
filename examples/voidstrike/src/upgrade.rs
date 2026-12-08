@@ -1,11 +1,12 @@
 use crate::{
-    common::{BOOST_DRAIN, BOOST_REGEN, CHARGE_TIME},
+    common::{BOOST_DRAIN, BOOST_REGEN, CHARGE_REST, CHARGE_TIME, Rgb},
+    deck::{Card, TUNING_CAP, Tuning},
     ship::Ship,
     weapon::WeaponType,
 };
 
-/// Which part of the tree an upgrade is on. Those of other ships than the one
-/// being flown are out of reach.
+/// What an upgrade is about. Those of other ships than the one being flown are
+/// out of reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Ship(Ship),
@@ -15,16 +16,39 @@ pub enum Group {
     Arsenal(WeaponType),
 }
 
-/// What an upgrade is: what it says, how many ranks it has and what each costs,
-/// the upgrade that has to be taken before it, and the one it rules out.
+impl Group {
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Ship(ship) => ship.name(),
+            Group::Attack => "ATTACK",
+            Group::Hull => "HULL",
+            Group::Charge => "CHARGE",
+            Group::Arsenal(weapon) => weapon.name(),
+        }
+    }
+
+    pub fn color(self) -> Rgb {
+        match self {
+            Group::Ship(ship) => ship.stats().color,
+            Group::Attack => (255, 120, 100),
+            Group::Hull => (110, 240, 140),
+            Group::Charge => (255, 205, 90),
+            Group::Arsenal(weapon) => weapon.color(),
+        }
+    }
+}
+
+/// What an upgrade is: what it says, how many ranks it has, the upgrade that has
+/// to be taken before it, and the one it rules out. `gain` is the figure each
+/// rank adds to, what it is a figure of, and its unit.
 pub struct Info {
     pub name:        &'static str,
     pub description: &'static str,
     pub cap:         u32,
-    pub cost:        u32,
     pub group:       Group,
     pub parent:      Option<Upgrade>,
     pub rival:       Option<Upgrade>,
+    pub gain:        Option<(&'static str, u32, &'static str)>,
 }
 
 impl Info {
@@ -33,10 +57,10 @@ impl Info {
             name,
             description,
             cap,
-            cost: 1,
             group,
             parent: None,
             rival: None,
+            gain: None,
         }
     }
 
@@ -54,12 +78,16 @@ impl Info {
         }
     }
 
-    fn costing(self, cost: u32) -> Self {
-        Self { cost, ..self }
+    fn gaining(self, what: &'static str, each: u32, unit: &'static str) -> Self {
+        Self {
+            gain: Some((what, each, unit)),
+            ..self
+        }
     }
 }
 
-/// A permanent bonus bought with points between waves, in ranks.
+/// A permanent bonus, in ranks: bought from the tree with points, or for a
+/// weapon's fusions played as a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upgrade {
     FuelCell,
@@ -93,6 +121,10 @@ pub enum Upgrade {
     Overdrive,
     Tracker,
     Rebound,
+    Quake,
+    Concussion,
+    Venom,
+    Skewer,
     MassDriver,
     Molten,
     Cryo,
@@ -107,19 +139,9 @@ pub enum Upgrade {
     Relay,
 }
 
-/// Why an upgrade cannot be taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Obstacle {
-    WrongShip,
-    Parent(Upgrade),
-    Rival(Upgrade),
-    Maxed,
-    Points,
-}
-
 impl Upgrade {
-    /// Every upgrade, each group together and from its root down.
-    pub const ALL: [Upgrade; 43] = [
+    /// Every upgrade, each group together.
+    pub const ALL: [Upgrade; 47] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -151,6 +173,10 @@ impl Upgrade {
         Upgrade::Overdrive,
         Upgrade::Tracker,
         Upgrade::Rebound,
+        Upgrade::Quake,
+        Upgrade::Concussion,
+        Upgrade::Venom,
+        Upgrade::Skewer,
         Upgrade::MassDriver,
         Upgrade::Molten,
         Upgrade::Cryo,
@@ -165,31 +191,40 @@ impl Upgrade {
         Upgrade::Relay,
     ];
 
-    /// The whole tree.
+    /// What each upgrade is.
     pub fn info(self) -> Info {
         match self {
-            Upgrade::FuelCell => Info::new("FUEL CELL", "BOOST LASTS 25% LONGER", 3, Group::Ship(Ship::Vanguard)),
-            Upgrade::Reactor => Info::new("REACTOR", "ENERGY RETURNS 30% FASTER", 3, Group::Ship(Ship::Vanguard))
-                .after(Upgrade::FuelCell),
+            Upgrade::FuelCell => {
+                Info::new("FUEL CELL", "BOOST LASTS LONGER", 3, Group::Ship(Ship::Vanguard)).gaining("FUEL", 25, "%")
+            }
+            Upgrade::Reactor => Info::new("REACTOR", "ENERGY RETURNS FASTER", 3, Group::Ship(Ship::Vanguard))
+                .after(Upgrade::FuelCell)
+                .gaining("RECOVERY", 30, "%"),
             Upgrade::Nova => Info::new("NOVA", "BOOSTING BLASTS NEARBY ENEMIES", 2, Group::Ship(Ship::Vanguard))
-                .after(Upgrade::Reactor),
+                .after(Upgrade::Reactor)
+                .gaining("BLAST", 30, ""),
             Upgrade::Afterburner => {
                 Info::new("AFTERBURNER", "FIRE 40% FASTER WHILE BOOSTING", 1, Group::Ship(Ship::Vanguard))
                     .after(Upgrade::Nova)
             }
-            Upgrade::Plating => Info::new("PLATING", "+25 HULL, AND REPAIRS 25", 3, Group::Ship(Ship::Bulwark)),
-            Upgrade::Prow => Info::new("RAMMING PROW", "RAMMING DEALS 50% MORE DAMAGE", 3, Group::Ship(Ship::Bulwark))
-                .after(Upgrade::Plating),
+            Upgrade::Plating => Info::new("PLATING", "MORE HULL, AND REPAIRS AS MUCH", 3, Group::Ship(Ship::Bulwark))
+                .gaining("HULL", 25, ""),
+            Upgrade::Prow => Info::new("RAMMING PROW", "RAMMING HITS HARDER", 3, Group::Ship(Ship::Bulwark))
+                .after(Upgrade::Plating)
+                .gaining("RAMMING", 50, "%"),
             Upgrade::Aegis => {
                 Info::new("AEGIS", "BLOCKS A HIT NOW AND THEN", 2, Group::Ship(Ship::Bulwark)).after(Upgrade::Prow)
             }
             Upgrade::Mirror => Info::new("MIRROR FIELD", "YOUR SHIELD SENDS SHOTS BACK", 1, Group::Ship(Ship::Bulwark))
                 .after(Upgrade::Aegis),
-            Upgrade::PhaseCoil => Info::new("PHASE COIL", "WARPING COSTS 15% LESS", 3, Group::Ship(Ship::Phantom)),
-            Upgrade::Ambush => Info::new("AMBUSH", "+25% DAMAGE RIGHT AFTER WARPING", 3, Group::Ship(Ship::Phantom))
-                .after(Upgrade::PhaseCoil),
+            Upgrade::PhaseCoil => Info::new("PHASE COIL", "WARPING COSTS LESS ENERGY", 3, Group::Ship(Ship::Phantom))
+                .gaining("SAVING", 15, "%"),
+            Upgrade::Ambush => Info::new("AMBUSH", "HIT HARDER RIGHT AFTER WARPING", 3, Group::Ship(Ship::Phantom))
+                .after(Upgrade::PhaseCoil)
+                .gaining("DAMAGE", 25, "%"),
             Upgrade::Decoy => Info::new("DECOY", "LEAVES BEHIND A DECOY THAT EXPLODES", 2, Group::Ship(Ship::Phantom))
-                .after(Upgrade::Ambush),
+                .after(Upgrade::Ambush)
+                .gaining("BLAST", 50, ""),
             Upgrade::PhaseShift => Info::new(
                 "PHASE SHIFT",
                 "UNTOUCHABLE FOR A SECOND AFTER WARPING",
@@ -197,29 +232,37 @@ impl Upgrade {
                 Group::Ship(Ship::Phantom),
             )
             .after(Upgrade::Decoy),
-            Upgrade::PowerCore => Info::new("POWER CORE", "+15% DAMAGE", 5, Group::Attack),
-            Upgrade::Overclock => Info::new("OVERCLOCK", "+12% FIRE RATE", 5, Group::Attack).after(Upgrade::PowerCore),
+            Upgrade::PowerCore => {
+                Info::new("POWER CORE", "BIGGER, BRIGHTER, STRONGER SHOTS", 5, Group::Attack).gaining("DAMAGE", 20, "%")
+            }
+            Upgrade::Overclock => Info::new("OVERCLOCK", "FIRE FASTER, AND DOUBLE UP ON SOME SHOTS", 5, Group::Attack)
+                .after(Upgrade::PowerCore)
+                .gaining("FIRE RATE", 10, "%"),
             Upgrade::Targeting => {
-                Info::new("TARGETING", "+8% CHANCE OF DOUBLE DAMAGE", 3, Group::Attack).after(Upgrade::Overclock)
+                Info::new("TARGETING", "CRITICALS DOUBLE THE DAMAGE AND HURT NEIGHBORS", 3, Group::Attack)
+                    .after(Upgrade::Overclock)
+                    .gaining("CRITICAL", 8, "%")
             }
-            Upgrade::Drone => {
-                Info::new("DRONE", "+1 DRONE FIGHTING BY YOUR SIDE", 2, Group::Attack).after(Upgrade::Targeting)
-            }
+            Upgrade::Drone => Info::new("DRONE", "ANOTHER DRONE FIGHTS BY YOUR SIDE", 2, Group::Attack)
+                .after(Upgrade::Targeting)
+                .gaining("DRONES", 1, ""),
             Upgrade::Hypercycle => Info::new("HYPERCYCLE", "+60% FIRE RATE, -25% DAMAGE", 1, Group::Attack)
                 .after(Upgrade::Drone)
                 .or(Upgrade::Pinpoint),
             Upgrade::Pinpoint => {
-                Info::new("PINPOINT", "CRITICALS HIT 4X, +10% CHANCE, -20% FIRE RATE", 1, Group::Attack)
+                Info::new("PINPOINT", "CRITICALS HIT 3X, +10% CHANCE, -20% FIRE RATE", 1, Group::Attack)
                     .after(Upgrade::Drone)
                     .or(Upgrade::Hypercycle)
             }
-            Upgrade::Bulkheads => Info::new("BULKHEADS", "+20 HULL, AND REPAIRS 20", 5, Group::Hull),
-            Upgrade::Nanobots => {
-                Info::new("NANOBOTS", "REPAIR 8 HULL AFTER EVERY WAVE", 3, Group::Hull).after(Upgrade::Bulkheads)
+            Upgrade::Bulkheads => {
+                Info::new("BULKHEADS", "MORE HULL, AND REPAIRS AS MUCH", 5, Group::Hull).gaining("HULL", 25, "")
             }
-            Upgrade::Salvage => {
-                Info::new("SALVAGE", "REPAIRS 1 HULL PER KILL", 3, Group::Hull).after(Upgrade::Nanobots)
-            }
+            Upgrade::Nanobots => Info::new("NANOBOTS", "REPAIRS HULL AFTER EVERY WAVE", 3, Group::Hull)
+                .after(Upgrade::Bulkheads)
+                .gaining("REPAIR", 10, ""),
+            Upgrade::Salvage => Info::new("SALVAGE", "KILLS SEND YOU THEIR SCRAP, REPAIRING HULL", 3, Group::Hull)
+                .after(Upgrade::Nanobots)
+                .gaining("PER KILL", 1, ""),
             Upgrade::Tractor => {
                 Info::new("TRACTOR BEAM", "PULLS IN SUPPLIES FROM FARTHER AWAY", 2, Group::Hull).after(Upgrade::Salvage)
             }
@@ -229,104 +272,153 @@ impl Upgrade {
             Upgrade::Meltdown => Info::new("MELTDOWN", "+60% DAMAGE BELOW 40% HULL", 1, Group::Hull)
                 .after(Upgrade::Tractor)
                 .or(Upgrade::Failsafe),
-            Upgrade::Capacitor => Info::new("CAPACITOR", "CHARGES SHOTS 25% FASTER", 3, Group::Charge),
-            Upgrade::Overload => {
-                Info::new("OVERLOAD", "+30% CHARGED SHOT DAMAGE", 3, Group::Charge).after(Upgrade::Capacitor)
-            }
-            Upgrade::Siphon => {
-                Info::new("SIPHON", "EVERY KILL CHARGES YOUR SHOT BY 5%", 3, Group::Charge).after(Upgrade::Overload)
-            }
+            Upgrade::Capacitor => Info::new("CAPACITOR", "CHARGES SHOTS FASTER, AND COOLS FASTER", 3, Group::Charge)
+                .gaining("SPEED", 25, "%"),
+            Upgrade::Overload => Info::new("OVERLOAD", "STRONGER CHARGED SHOTS", 3, Group::Charge)
+                .after(Upgrade::Capacitor)
+                .gaining("CHARGED", 30, "%"),
+            Upgrade::Siphon => Info::new("SIPHON", "EVERY KILL CHARGES YOUR SHOT", 3, Group::Charge)
+                .after(Upgrade::Overload)
+                .gaining("PER KILL", 5, "%"),
             Upgrade::TwinCell => Info::new("TWIN CELL", "A FULL CHARGE FIRES TWICE", 1, Group::Charge)
                 .after(Upgrade::Siphon)
                 .or(Upgrade::Overdrive),
             Upgrade::Overdrive => Info::new("OVERDRIVE", "+40% DAMAGE WHILE A FULL CHARGE IS STORED", 1, Group::Charge)
                 .after(Upgrade::Siphon)
                 .or(Upgrade::TwinCell),
-            Upgrade::Tracker => {
-                Info::new("TRACKER", "BOLTS CURVE TOWARDS ENEMIES", 1, Group::Arsenal(WeaponType::Pulse))
-                    .or(Upgrade::Rebound)
-                    .costing(2)
+            Upgrade::Tracker => Info::new(
+                "TRACKER",
+                "BOLTS AND COMETS CURVE TOWARDS ENEMIES",
+                1,
+                Group::Arsenal(WeaponType::Pulse),
+            )
+            .or(Upgrade::Rebound),
+            Upgrade::Rebound => {
+                Info::new("REBOUND", "BOLTS AND COMETS BOUNCE TWICE", 1, Group::Arsenal(WeaponType::Pulse))
+                    .or(Upgrade::Tracker)
             }
-            Upgrade::Rebound => Info::new("REBOUND", "BOLTS BOUNCE TWICE", 1, Group::Arsenal(WeaponType::Pulse))
-                .or(Upgrade::Tracker)
-                .costing(2),
+            Upgrade::Quake => {
+                Info::new("QUAKE", "SHELLS AND SHOCKWAVES EXPLODE", 1, Group::Arsenal(WeaponType::Hammer))
+                    .or(Upgrade::Concussion)
+            }
+            Upgrade::Concussion => Info::new(
+                "CONCUSSION",
+                "SHELLS AND SHOCKWAVES STUN",
+                1,
+                Group::Arsenal(WeaponType::Hammer),
+            )
+            .or(Upgrade::Quake),
+            Upgrade::Venom => Info::new(
+                "VENOM",
+                "NEEDLES AND BLADES POISON, MORE AND MORE",
+                1,
+                Group::Arsenal(WeaponType::Needle),
+            )
+            .or(Upgrade::Skewer),
+            Upgrade::Skewer => Info::new(
+                "SKEWER",
+                "NEEDLES PIERCE, AND TWO MORE BLADES",
+                1,
+                Group::Arsenal(WeaponType::Needle),
+            )
+            .or(Upgrade::Venom),
             Upgrade::MassDriver => Info::new(
                 "MASS DRIVER",
-                "FIRES ONE HEAVY, LONG-RANGE SLUG",
+                "FIRES ONE HEAVY SLUG, OR A BURST OF THEM",
                 1,
                 Group::Arsenal(WeaponType::Scatter),
             )
-            .or(Upgrade::Molten)
-            .costing(2),
+            .or(Upgrade::Molten),
             Upgrade::Molten => Info::new(
                 "MOLTEN SHARDS",
                 "SHARDS SET ENEMIES ON FIRE",
                 1,
                 Group::Arsenal(WeaponType::Scatter),
             )
-            .or(Upgrade::MassDriver)
-            .costing(2),
+            .or(Upgrade::MassDriver),
             Upgrade::Cryo => Info::new("CRYO JET", "FREEZING JETS SLOW ENEMIES", 1, Group::Arsenal(WeaponType::Flare))
-                .or(Upgrade::ChainReaction)
-                .costing(2),
+                .or(Upgrade::ChainReaction),
             Upgrade::ChainReaction => Info::new(
                 "CHAIN REACTION",
                 "BURNING ENEMIES EXPLODE AS THEY DIE",
                 1,
                 Group::Arsenal(WeaponType::Flare),
             )
-            .or(Upgrade::Cryo)
-            .costing(2),
+            .or(Upgrade::Cryo),
             Upgrade::Cluster => {
                 Info::new("CLUSTER", "MISSILES SPLIT INTO THREE", 1, Group::Arsenal(WeaponType::Missiles))
                     .or(Upgrade::Warhead)
-                    .costing(2)
             }
-            Upgrade::Warhead => Info::new("WARHEAD", "MISSILES EXPLODE", 1, Group::Arsenal(WeaponType::Missiles))
-                .or(Upgrade::Cluster)
-                .costing(2),
+            Upgrade::Warhead => {
+                Info::new("WARHEAD", "MISSILES EXPLODE", 1, Group::Arsenal(WeaponType::Missiles)).or(Upgrade::Cluster)
+            }
             Upgrade::Conductor => Info::new(
                 "CONDUCTOR",
                 "HITS ARC TO NEARBY ENEMIES",
                 1,
                 Group::Arsenal(WeaponType::Railgun),
             )
-            .or(Upgrade::Recycler)
-            .costing(2),
+            .or(Upgrade::Recycler),
             Upgrade::Recycler => Info::new("RECYCLER", "KILLS GIVE AMMO BACK", 1, Group::Arsenal(WeaponType::Railgun))
-                .or(Upgrade::Conductor)
-                .costing(2),
-            Upgrade::Fission => Info::new("FISSION", "BOLTS SPLIT INTO THREE", 1, Group::Arsenal(WeaponType::Plasma))
-                .or(Upgrade::Gravity)
-                .costing(2),
-            Upgrade::Gravity => Info::new("GRAVITY", "BOLTS DRAG ENEMIES ALONG", 1, Group::Arsenal(WeaponType::Plasma))
-                .or(Upgrade::Fission)
-                .costing(2),
+                .or(Upgrade::Conductor),
+            Upgrade::Fission => Info::new(
+                "FISSION",
+                "BOLTS AND SINGULARITIES SPLIT INTO THREE",
+                1,
+                Group::Arsenal(WeaponType::Plasma),
+            )
+            .or(Upgrade::Gravity),
+            Upgrade::Gravity => Info::new(
+                "GRAVITY",
+                "BOLTS DRAG ENEMIES, SINGULARITIES REACH FARTHER",
+                1,
+                Group::Arsenal(WeaponType::Plasma),
+            )
+            .or(Upgrade::Fission),
             Upgrade::Stasis => {
                 Info::new("STASIS", "LIGHTNING FREEZES FOR A MOMENT", 1, Group::Arsenal(WeaponType::Ion))
                     .or(Upgrade::Relay)
-                    .costing(2)
             }
             Upgrade::Relay => Info::new("RELAY", "LIGHTNING JUMPS 3 MORE TIMES", 1, Group::Arsenal(WeaponType::Ion))
-                .or(Upgrade::Stasis)
-                .costing(2),
+                .or(Upgrade::Stasis),
         }
     }
 
-    /// The upgrades `ship` can ever take.
-    pub fn available(ship: Ship) -> impl Iterator<Item = Upgrade> {
-        Self::ALL
-            .into_iter()
-            .filter(move |t: &Upgrade| !matches!(t.info().group, Group::Ship(other) if other != ship))
+    /// The weapon it is about, for a fusion.
+    pub fn weapon(self) -> Option<WeaponType> {
+        match self.info().group {
+            Group::Arsenal(weapon) => Some(weapon),
+            _ => None,
+        }
+    }
+
+    /// The upgrades on `ship`'s tree.
+    pub fn tree(ship: Ship) -> impl Iterator<Item = Upgrade> {
+        Self::ALL.into_iter().filter(move |u: &Upgrade| match u.info().group {
+            Group::Ship(other) => other == ship,
+            Group::Arsenal(_) => false,
+            _ => true,
+        })
     }
 }
 
-/// The ship being flown, the upgrades taken so far, the points left to spend on
-/// more, and the player stats it all adds up to.
+/// Why an upgrade cannot be taken from the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obstacle {
+    ElsewhereOnly,
+    Parent(Upgrade),
+    Rival(Upgrade),
+    Maxed,
+    Points,
+}
+
+/// The ship being flown, the upgrades taken and cards played so far, the points
+/// left to spend on the tree, and the player stats it all adds up to.
 pub struct Loadout {
     pub points: u32,
     pub ship:   Ship,
     ranks:      [u32; Upgrade::ALL.len()],
+    tunings:    [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
 }
 
 impl Loadout {
@@ -335,6 +427,7 @@ impl Loadout {
             points: 0,
             ship,
             ranks: [0; Upgrade::ALL.len()],
+            tunings: [[0; Tuning::ALL.len()]; WeaponType::ALL.len()],
         }
     }
 
@@ -347,18 +440,14 @@ impl Loadout {
         self.rank(upgrade) > 0
     }
 
-    pub fn maxed(&self, upgrade: Upgrade) -> bool {
-        self.rank(upgrade) >= upgrade.info().cap
-    }
-
-    /// What stands in the way of taking `upgrade`, if anything.
+    /// What stands in the way of taking `upgrade` from the tree, if anything.
     pub fn obstacle(&self, upgrade: Upgrade) -> Option<Obstacle> {
         let info: Info = upgrade.info();
 
-        if matches!(info.group, Group::Ship(ship) if ship != self.ship) {
-            return Some(Obstacle::WrongShip);
+        if !Upgrade::tree(self.ship).any(|u: Upgrade| u == upgrade) {
+            return Some(Obstacle::ElsewhereOnly);
         }
-        if self.maxed(upgrade) {
+        if self.rank(upgrade) >= info.cap {
             return Some(Obstacle::Maxed);
         }
         if let Some(rival) = info.rival.filter(|r: &Upgrade| self.has(*r)) {
@@ -368,25 +457,87 @@ impl Loadout {
             return Some(Obstacle::Parent(parent));
         }
 
-        (self.points < info.cost).then_some(Obstacle::Points)
+        (self.points == 0).then_some(Obstacle::Points)
     }
 
-    /// Spends points on `upgrade`, and reports whether that was possible.
+    /// Spends a point on `upgrade`, and reports whether that was possible.
     pub fn take(&mut self, upgrade: Upgrade) -> bool {
         if self.obstacle(upgrade).is_some() {
             return false;
         }
 
-        self.points -= upgrade.info().cost;
+        self.points -= 1;
         self.ranks[upgrade as usize] += 1;
         true
     }
 
-    /// Whether any of `weapon`'s fusions has been taken.
+    /// What taking one more of `upgrade` does to the figure it is about.
+    pub fn gain(&self, upgrade: Upgrade) -> Option<String> {
+        let (what, each, unit): (&str, u32, &str) = upgrade.info().gain?;
+        Some(growth(what, self.rank(upgrade), each, unit))
+    }
+
+    /// How many times over `weapon` has been tuned a certain way.
+    pub fn tuned(&self, weapon: WeaponType, tuning: Tuning) -> u32 {
+        self.tunings[weapon as usize][tuning as usize]
+    }
+
+    fn can_use(&self, weapon: WeaponType) -> bool {
+        weapon == self.ship.weapon() || WeaponType::PICKUPS.contains(&weapon)
+    }
+
+    /// Whether there is any point in playing `card`.
+    pub fn can_play(&self, card: Card) -> bool {
+        let fused =
+            |weapon: WeaponType| -> usize { weapon.fusions().into_iter().filter(|u: &Upgrade| self.has(*u)).count() };
+        match card {
+            Card::Repair => true,
+            Card::Tune(weapon, tuning) => self.can_use(weapon) && self.tuned(weapon, tuning) < TUNING_CAP,
+            Card::Fusion(upgrade) => upgrade
+                .weapon()
+                .is_some_and(|weapon: WeaponType| self.can_use(weapon) && fused(weapon) == 0),
+            Card::Mastery(weapon) => self.can_use(weapon) && fused(weapon) < 2,
+        }
+    }
+
+    /// Plays `card`, for what it does to the ship's weapons.
+    pub fn play(&mut self, card: Card) {
+        match card {
+            Card::Repair => {}
+            Card::Tune(weapon, tuning) => self.tunings[weapon as usize][tuning as usize] += 1,
+            Card::Fusion(upgrade) => self.ranks[upgrade as usize] = 1,
+            Card::Mastery(weapon) => {
+                for upgrade in weapon.fusions() {
+                    self.ranks[upgrade as usize] = 1;
+                }
+            }
+        }
+    }
+
+    /// Whether any card has been played for `weapon`.
     pub fn invested_in(&self, weapon: WeaponType) -> bool {
-        Upgrade::ALL
-            .into_iter()
-            .any(|t: Upgrade| t.info().group == Group::Arsenal(weapon) && self.has(t))
+        self.tunings[weapon as usize].iter().any(|t: &u32| *t > 0)
+            || weapon.fusions().into_iter().any(|u: Upgrade| self.has(u))
+    }
+
+    /// What is added to the damage of `weapon`, as a fraction of it.
+    pub fn weapon_bonus(&self, weapon: WeaponType) -> f32 {
+        self.tuned(weapon, Tuning::Damage) as f32 * TUNED_DAMAGE as f32 / 100.0
+    }
+
+    /// How many shots of `weapon` a pickup holds.
+    pub fn ammo(&self, weapon: WeaponType) -> f32 {
+        weapon.stats().ammo * (1.0 + self.tuned(weapon, Tuning::Supply) as f32 * TUNED_AMMO as f32 / 100.0)
+    }
+
+    /// Seconds between two shots of `weapon`.
+    pub fn cooldown(&self, weapon: WeaponType) -> f32 {
+        let tuned: u32 = if weapon.stats().ammo.is_infinite() {
+            self.tuned(weapon, Tuning::Supply)
+        } else {
+            0
+        };
+        weapon.stats().cooldown / (self.fire_rate_multiplier() * (1.0 + tuned as f32 * TUNED_RATE as f32 / 100.0))
     }
 
     fn scaled(&self, upgrade: Upgrade, per_rank: f32) -> f32 {
@@ -397,12 +548,14 @@ impl Loadout {
         if self.has(upgrade) { factor } else { 1.0 }
     }
 
-    pub fn damage_multiplier(&self) -> f32 {
-        self.scaled(Upgrade::PowerCore, 0.15) * self.if_has(Upgrade::Hypercycle, 0.75)
+    /// What is added to the damage of everything, as a fraction of it.
+    pub fn damage_bonus(&self) -> f32 {
+        let hypercycle: f32 = if self.has(Upgrade::Hypercycle) { 0.25 } else { 0.0 };
+        self.rank(Upgrade::PowerCore) as f32 * 0.2 - hypercycle
     }
 
     pub fn fire_rate_multiplier(&self) -> f32 {
-        self.scaled(Upgrade::Overclock, 0.12)
+        self.scaled(Upgrade::Overclock, 0.1)
             * self.if_has(Upgrade::Hypercycle, HYPERCYCLE_RATE)
             * self.if_has(Upgrade::Pinpoint, 0.8)
     }
@@ -417,15 +570,21 @@ impl Loadout {
     }
 
     pub fn crit_multiplier(&self) -> f32 {
-        if self.has(Upgrade::Pinpoint) { 4.0 } else { 2.0 }
+        if self.has(Upgrade::Pinpoint) { 3.0 } else { 2.0 }
     }
 
     pub fn charge_time(&self) -> f32 {
         CHARGE_TIME / self.scaled(Upgrade::Capacitor, 0.25)
     }
 
-    pub fn charged_multiplier(&self) -> f32 {
-        self.damage_multiplier() * self.scaled(Upgrade::Overload, 0.3)
+    /// Seconds before another shot can be charged, after a full one.
+    pub fn charge_rest(&self) -> f32 {
+        CHARGE_REST / (self.scaled(Upgrade::Capacitor, 0.25) * self.scaled(Upgrade::Overclock, 0.1))
+    }
+
+    /// What is added to the damage of charged shots besides.
+    pub fn charged_bonus(&self) -> f32 {
+        self.rank(Upgrade::Overload) as f32 * 0.3
     }
 
     pub fn charge_per_kill(&self) -> f32 {
@@ -434,11 +593,11 @@ impl Loadout {
 
     pub fn max_health(&self) -> f32 {
         let plating: f32 = self.rank(Upgrade::Plating) as f32 * 25.0;
-        self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 20.0 + plating
+        self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 25.0 + plating
     }
 
     pub fn repair(&self) -> f32 {
-        self.rank(Upgrade::Nanobots) as f32 * 8.0
+        self.rank(Upgrade::Nanobots) as f32 * 10.0
     }
 
     pub fn health_per_kill(&self) -> f32 {
@@ -459,12 +618,20 @@ impl Loadout {
         BOOST_REGEN * self.scaled(Upgrade::Reactor, 0.3)
     }
 
-    pub fn ram_multiplier(&self) -> f32 {
-        self.scaled(Upgrade::Prow, 0.5)
+    /// What is added to the damage of ramming.
+    pub fn ram_bonus(&self) -> f32 {
+        self.rank(Upgrade::Prow) as f32 * 0.5
     }
 
-    pub fn ambush_multiplier(&self) -> f32 {
-        self.scaled(Upgrade::Ambush, 0.25)
+    /// What is added to the damage of everything right after a warp.
+    pub fn ambush_bonus(&self) -> f32 {
+        self.rank(Upgrade::Ambush) as f32 * 0.25
+    }
+
+    /// How many shots it takes for one to come out double, once overclocked.
+    pub fn double_every(&self) -> Option<u32> {
+        let rank: u32 = self.rank(Upgrade::Overclock);
+        (rank > 0).then(|| 9 - rank)
     }
 
     /// The fraction of the energy bar a warp takes.
@@ -477,10 +644,25 @@ impl Loadout {
     }
 }
 
+/// How a figure grows as something worth `each` is taken again.
+pub fn growth(what: &str, rank: u32, each: u32, unit: &str) -> String {
+    let next: u32 = (rank + 1) * each;
+    if rank == 0 {
+        format!("{what} +{next}{unit}")
+    } else {
+        format!("{what} +{}{unit} > +{next}{unit}", rank * each)
+    }
+}
+
 /// How much faster a hypercycled gun fires.
 const HYPERCYCLE_RATE: f32 = 1.6;
 
 const WARP_COST: f32 = 0.4;
+
+/// What each tuning adds to a weapon's damage, ammo, or rate of fire, in percent.
+pub const TUNED_DAMAGE: u32 = 25;
+pub const TUNED_AMMO: u32 = 40;
+pub const TUNED_RATE: u32 = 15;
 
 #[cfg(test)]
 impl Loadout {
@@ -498,7 +680,7 @@ mod tests {
         for (index, upgrade) in Upgrade::ALL.into_iter().enumerate() {
             let info: Info = upgrade.info();
             assert_eq!(upgrade as usize, index);
-            assert!(info.cap > 0 && info.cost > 0);
+            assert!(info.cap > 0);
 
             if let Some(parent) = info.parent {
                 assert_eq!(parent.info().group, info.group, "{upgrade:?}");
@@ -510,29 +692,30 @@ mod tests {
             }
         }
         for ship in Ship::ALL {
-            assert_eq!(Upgrade::available(ship).count(), 35);
+            assert_eq!(Upgrade::tree(ship).count(), 21);
+        }
+        for weapon in WeaponType::ALL {
+            for fusion in weapon.fusions() {
+                assert_eq!(fusion.weapon(), Some(weapon));
+            }
         }
     }
 
     #[test]
-    fn points_parents_caps_and_ships_all_gate_a_upgrade() {
+    fn points_parents_caps_rivals_and_ships_all_gate_an_upgrade() {
         let mut loadout: Loadout = Loadout::new(Ship::Vanguard);
         assert_eq!(loadout.obstacle(Upgrade::PowerCore), Some(Obstacle::Points));
 
-        loadout.points = 1;
-        assert_eq!(loadout.obstacle(Upgrade::MassDriver), Some(Obstacle::Points));
-        assert_eq!(loadout.obstacle(Upgrade::Overclock), Some(Obstacle::Parent(Upgrade::PowerCore)));
-        assert_eq!(loadout.obstacle(Upgrade::Plating), Some(Obstacle::WrongShip));
-
         loadout.points = 100;
+        assert_eq!(loadout.obstacle(Upgrade::Overclock), Some(Obstacle::Parent(Upgrade::PowerCore)));
+        for elsewhere in [Upgrade::Plating, Upgrade::Tracker] {
+            assert_eq!(loadout.obstacle(elsewhere), Some(Obstacle::ElsewhereOnly));
+        }
         while loadout.take(Upgrade::PowerCore) {}
         assert_eq!(loadout.obstacle(Upgrade::PowerCore), Some(Obstacle::Maxed));
         assert_eq!(loadout.points, 100 - Upgrade::PowerCore.info().cap);
-    }
 
-    #[test]
-    fn rivals_shut_each_other_out() {
-        for upgrade in Upgrade::ALL {
+        for upgrade in Upgrade::tree(Ship::Vanguard) {
             let Some(rival) = upgrade.info().rival else { continue };
             let mut loadout: Loadout = Loadout::new(Ship::Vanguard);
             loadout.points = 100;
@@ -545,17 +728,32 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_run_cannot_afford_the_whole_tree() {
+    fn a_whole_campaign_cannot_afford_the_whole_tree() {
         for ship in Ship::ALL {
             let mut loadout: Loadout = Loadout::new(ship);
             loadout.points = 1000;
             for _ in 0..5 {
-                for upgrade in Upgrade::available(ship) {
+                for upgrade in Upgrade::tree(ship) {
                     while loadout.take(upgrade) {}
                 }
             }
-            assert!(1000 - loadout.points > 55, "{ship:?} costs {}", 1000 - loadout.points);
+            assert!(1000 - loadout.points > 40, "{ship:?} costs {}", 1000 - loadout.points);
             assert!(loadout.warp_cost() > 0.0 && loadout.energy_drain() > 0.0);
         }
+    }
+
+    #[test]
+    fn tuning_a_weapon_makes_only_that_weapon_better() {
+        let mut loadout: Loadout = Loadout::new(Ship::Vanguard);
+        for tuning in Tuning::ALL {
+            loadout.play(Card::Tune(WeaponType::Railgun, tuning));
+            loadout.play(Card::Tune(WeaponType::Pulse, tuning));
+        }
+        assert!(loadout.weapon_bonus(WeaponType::Railgun) > 0.0 && loadout.weapon_bonus(WeaponType::Plasma) == 0.0);
+        assert!(loadout.ammo(WeaponType::Railgun) > WeaponType::Railgun.stats().ammo);
+        assert_eq!(loadout.ammo(WeaponType::Plasma), WeaponType::Plasma.stats().ammo);
+        assert!(loadout.cooldown(WeaponType::Pulse) < WeaponType::Pulse.stats().cooldown);
+        assert_eq!(loadout.cooldown(WeaponType::Railgun), WeaponType::Railgun.stats().cooldown);
+        assert!(loadout.invested_in(WeaponType::Railgun) && !loadout.invested_in(WeaponType::Plasma));
     }
 }

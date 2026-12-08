@@ -3,7 +3,7 @@ use redixel::prelude::{Color, Layer, Vec2};
 use crate::{
     common::{PIXEL, Rgb, VIEW_SIZE, opaque},
     font::Style,
-    view::{Canvas, snapped},
+    view::{Canvas, NUDGE, snapped},
 };
 
 /// Where headlines are drawn: under the interface, so that unlike it they glow.
@@ -15,8 +15,8 @@ const DROP_TIME: f32 = 0.28;
 const DROP_STAGGER: f32 = 0.05;
 const DROP_HEIGHT: f32 = 90.0;
 
-/// How many pixels deep the letters are.
-const DEPTH: usize = 3;
+/// How tall the rows letters are drawn in are.
+const ROW: f32 = PIXEL / 2.0;
 
 /// How fast the gleam crosses the letters, and how far before it comes back.
 const GLEAM_SPEED: f32 = 700.0;
@@ -54,6 +54,7 @@ impl<'a> Headline<'a> {
     pub fn draw(&self, canvas: &mut Canvas, age: f32, time: f32) {
         let letters: Vec<(char, Vec2)> = self.letters(age, time);
         let dot: f32 = self.style.dot();
+        let depth: f32 = (dot * 0.6 / ROW).round() * ROW;
         let dark: Color = opaque(self.color).lerp(Color::BLACK, 0.88).with_alpha(self.alpha);
         let outline: Color = Color::rgba(0.0, 0.0, 0.0, self.alpha);
 
@@ -61,14 +62,14 @@ impl<'a> Headline<'a> {
         for &(c, corner) in &letters {
             for cell in self.style.dots(c) {
                 let pos: Vec2 = corner + cell - Vec2::splat(PIXEL);
-                let size: Vec2 = Vec2::splat(dot + 2.0 * PIXEL) + Vec2::Y * (DEPTH as f32 * PIXEL);
+                let size: Vec2 = Vec2::splat(dot + 2.0 * PIXEL) + Vec2::Y * depth;
                 canvas.rect(pos, size, outline);
             }
         }
         for &(c, corner) in &letters {
             for cell in self.style.dots(c) {
                 let pos: Vec2 = corner + cell + Vec2::Y * dot;
-                canvas.rect(pos, Vec2::new(dot, DEPTH as f32 * PIXEL), dark);
+                canvas.rect(pos, Vec2::new(dot, depth), dark);
             }
         }
         for &(c, corner) in &letters {
@@ -96,13 +97,13 @@ impl<'a> Headline<'a> {
             .collect()
     }
 
-    /// Draws a dot of a letter one row of pixels at a time, `top` units below
+    /// Draws a dot of a letter one row at a time, `top` units below
     /// the top of the letter.
     fn draw_dot(&self, canvas: &mut Canvas, pos: Vec2, top: f32, time: f32) {
-        let rows: usize = (self.style.dot() / PIXEL) as usize;
+        let rows: usize = (self.style.dot() / ROW) as usize;
 
         for row in 0..rows {
-            let below: f32 = row as f32 * PIXEL;
+            let below: f32 = row as f32 * ROW;
             let corner: Vec2 = pos + Vec2::Y * below;
             let sweep: f32 = (time * GLEAM_SPEED) % GLEAM_PERIOD;
             let gleams: bool = (corner.x + corner.y * 0.6 - sweep).abs() < GLEAM_WIDTH;
@@ -111,7 +112,27 @@ impl<'a> Headline<'a> {
             } else {
                 chrome(opaque(self.color), (top + below) / self.style.height())
             };
-            canvas.rect(corner, Vec2::new(self.style.dot(), PIXEL), color.with_alpha(self.alpha));
+            canvas.rect(corner, Vec2::new(self.style.dot(), ROW), color.with_alpha(self.alpha));
+        }
+    }
+}
+
+/// Draws a line of shiny letters that stay put, from its top-left corner.
+pub fn draw_shiny(canvas: &mut Canvas, text: &str, pos: Vec2, style: Style, color: Rgb) {
+    let dot: f32 = style.dot();
+    let start: Vec2 = snapped(pos) + Vec2::splat(NUDGE);
+
+    for (i, c) in text.chars().enumerate() {
+        let corner: Vec2 = start + Vec2::X * (i as f32 * style.advance());
+        for cell in style.dots(c) {
+            canvas.rect(corner + cell + Vec2::splat(ROW), Vec2::splat(dot), Color::BLACK);
+        }
+        for cell in style.dots(c) {
+            for row in 0..(dot / ROW) as usize {
+                let below: f32 = cell.y + row as f32 * ROW;
+                let shade: Color = chrome(opaque(color), below / style.height());
+                canvas.rect(corner + Vec2::new(cell.x, below), Vec2::new(dot, ROW), shade);
+            }
         }
     }
 }
@@ -136,7 +157,7 @@ fn overshoot(t: f32) -> f32 {
 
 /// Draws a pair of lines shooting out sideways from under a headline.
 pub fn draw_rule(canvas: &mut Canvas, y: f32, color: Rgb, alpha: f32, age: f32) {
-    let reach: f32 = (age * 1500.0).min(360.0);
+    let reach: f32 = (age * 1200.0).min(240.0);
     let mid: f32 = VIEW_SIZE.x / 2.0;
     let color: Color = opaque(color).with_alpha(alpha);
     canvas.rect(Vec2::new(mid - reach, y), Vec2::new(2.0 * reach, PIXEL), color);

@@ -9,6 +9,7 @@ const ROWS: usize = 7;
 /// of it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
+    Fine,
     Tiny,
     Small,
     Medium,
@@ -21,10 +22,11 @@ impl Style {
     pub fn dot(self) -> f32 {
         PIXEL
             * match self {
+                Style::Fine => 0.5,
                 Style::Tiny | Style::Small => 1.0,
-                Style::Medium => 2.0,
-                Style::Large => 3.0,
-                Style::Huge => 5.0,
+                Style::Medium => 1.5,
+                Style::Large => 2.5,
+                Style::Huge => 4.0,
             }
     }
 
@@ -47,6 +49,21 @@ impl Style {
     /// How wide `text` is, in arena units.
     pub fn width(self, text: &str) -> f32 {
         (text.chars().count() as f32 * self.advance() - self.dot()).max(0.0)
+    }
+
+    /// Breaks `text` into lines no wider than `width`, between words.
+    pub fn wrap(self, text: &str, width: f32) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        for word in text.split(' ') {
+            match lines.last_mut() {
+                Some(line) if self.width(line) + self.width(word) + 2.0 * self.advance() <= width => {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+                _ => lines.push(word.into()),
+            }
+        }
+        lines
     }
 
     /// Where each lit dot of `c` is, from the letter's top-left corner, in arena
@@ -208,7 +225,7 @@ mod tests {
             text.push_str(ship.summary());
             text.push_str(ship.ability());
         }
-        for weapon in WeaponType::PICKUPS {
+        for weapon in WeaponType::ALL {
             text.push_str(weapon.name());
             text.push_str(weapon.charged_name());
         }
@@ -227,6 +244,16 @@ mod tests {
         for c in text.chars() {
             assert!(Style::Tiny.glyph(c).is_some(), "no tiny glyph for {c:?}");
             assert!(Style::Small.glyph(c).is_some(), "no large glyph for {c:?}");
+        }
+    }
+
+    #[test]
+    fn wrapping_keeps_every_word_and_the_width() {
+        let text: &str = "CRITICALS DOUBLE THE DAMAGE AND HURT NEIGHBORS";
+        for width in [150.0, 200.0, 400.0, 900.0] {
+            let lines: Vec<String> = Style::Tiny.wrap(text, width);
+            assert_eq!(lines.join(" "), text);
+            assert!(lines.iter().all(|l: &String| Style::Tiny.width(l) <= width));
         }
     }
 

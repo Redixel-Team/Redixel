@@ -1,0 +1,302 @@
+use crate::{
+    common::Rng,
+    upgrade::{Loadout, TUNED_AMMO, TUNED_DAMAGE, TUNED_RATE, Upgrade},
+    weapon::WeaponType,
+};
+
+/// How many cards are dealt at a time.
+pub const HAND_SIZE: usize = 3;
+
+/// How many times over a weapon can be tuned each way.
+pub const TUNING_CAP: u32 = 3;
+
+/// How much likelier than any other weapon the ship's own and the one carried
+/// besides it are to turn up.
+const FAVOR: usize = 3;
+
+/// The chances of a void card and of a solar one, in the middle of a sector and
+/// after its boss.
+const ODDS: (f32, f32) = (0.08, 0.37);
+const BOSS_ODDS: (f32, f32) = (0.3, 0.5);
+
+/// How rare a card is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    Steel,
+    Solar,
+    Void,
+}
+
+impl Tier {
+    pub const ALL: [Tier; 3] = [Tier::Steel, Tier::Solar, Tier::Void];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tier::Steel => "STEEL",
+            Tier::Solar => "SOLAR",
+            Tier::Void => "VOID",
+        }
+    }
+}
+
+/// What about a weapon gets better: how hard it hits, or how long it lasts. For
+/// the ships' own, which last forever, that is how fast they fire instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tuning {
+    Damage,
+    Supply,
+}
+
+impl Tuning {
+    /// What tuning `weapon` this way is called and does, what that raises, and by
+    /// how much each time, in percent.
+    pub fn about(self, weapon: WeaponType) -> (&'static str, &'static str, &'static str, u32) {
+        let endless: bool = weapon.stats().ammo.is_infinite();
+        match self {
+            Tuning::Damage => ("HIGH CALIBER", "HITS HARDER, CHARGED OR NOT", "DAMAGE", TUNED_DAMAGE),
+            Tuning::Supply if endless => ("RAPID CYCLE", "FIRES FASTER", "FIRE RATE", TUNED_RATE),
+            Tuning::Supply => ("DEEP MAGAZINE", "PICKUPS HOLD MORE AMMO", "AMMO", TUNED_AMMO),
+        }
+    }
+
+    pub const ALL: [Tuning; 2] = [Tuning::Damage, Tuning::Supply];
+}
+
+/// Something to be picked for a weapon.
+///
+/// - `Tune`: makes it a little better.
+/// - `Fusion`: changes how it works.
+/// - `Mastery`: fuses it both ways at once, which otherwise rule each other out.
+/// - `Repair`: for when there is nothing left to pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    Tune(WeaponType, Tuning),
+    Fusion(Upgrade),
+    Mastery(WeaponType),
+    Repair,
+}
+
+impl Card {
+    pub fn tier(self) -> Tier {
+        match self {
+            Card::Tune(..) | Card::Repair => Tier::Steel,
+            Card::Fusion(_) => Tier::Solar,
+            Card::Mastery(_) => Tier::Void,
+        }
+    }
+
+    /// A number that tells it apart from any other.
+    pub fn id(self) -> usize {
+        match self {
+            Card::Repair => 0,
+            Card::Tune(weapon, tuning) => 1 + weapon as usize * 2 + tuning as usize,
+            Card::Fusion(upgrade) => 40 + upgrade as usize,
+            Card::Mastery(weapon) => 120 + weapon as usize,
+        }
+    }
+}
+
+/// The cards of `tier` there are for `weapon`.
+fn cards_for(loadout: &Loadout, weapon: WeaponType, tier: Tier) -> Vec<Card> {
+    let all: Vec<Card> = match tier {
+        Tier::Steel => Tuning::ALL.map(|t: Tuning| Card::Tune(weapon, t)).into(),
+        Tier::Solar => weapon.fusions().map(Card::Fusion).into(),
+        Tier::Void => vec![Card::Mastery(weapon)],
+    };
+    all.into_iter().filter(|card: &Card| loadout.can_play(*card)).collect()
+}
+
+/// Deals a hand of cards, each for a different weapon, one of them at least for
+/// the ship's own or the one `carried`. After a `boss`, one at least is a void
+/// card for as long as there are any.
+pub fn deal(loadout: &Loadout, carried: Option<WeaponType>, boss: bool, rng: &mut Rng) -> Vec<Card> {
+    let own: WeaponType = loadout.ship.weapon();
+    let favored = |weapon: &WeaponType| -> bool { *weapon == own || Some(*weapon) == carried };
+    let mut weapons: Vec<WeaponType> = std::iter::once(own)
+        .chain(WeaponType::PICKUPS)
+        .filter(|w: &WeaponType| {
+            Tier::ALL
+                .into_iter()
+                .any(|t: Tier| !cards_for(loadout, *w, t).is_empty())
+        })
+        .collect();
+
+    let mut hand: Vec<Card> = Vec::new();
+    while hand.len() < HAND_SIZE && !weapons.is_empty() {
+        let first: bool = hand.is_empty() && weapons.iter().any(favored);
+        let lots: Vec<usize> = (0..weapons.len())
+            .filter(|&i: &usize| !first || favored(&weapons[i]))
+            .flat_map(|i: usize| std::iter::repeat_n(i, if favored(&weapons[i]) { FAVOR } else { 1 }))
+            .collect();
+        let weapon: WeaponType = weapons.swap_remove(lots[rng.index(lots.len())]);
+        hand.extend(draw(loadout, weapon, roll(boss, rng), rng));
+    }
+
+    if boss && !hand.iter().any(|card: &Card| card.tier() == Tier::Void) {
+        promote(loadout, &mut hand, rng);
+    }
+    if hand.len() < HAND_SIZE {
+        hand.push(Card::Repair);
+    }
+    let cut: usize = rng.index(hand.len());
+    hand.rotate_left(cut);
+    hand
+}
+
+fn roll(boss: bool, rng: &mut Rng) -> Tier {
+    let (void, solar): (f32, f32) = if boss { BOSS_ODDS } else { ODDS };
+    match rng.unit() {
+        luck if luck < void => Tier::Void,
+        luck if luck < void + solar => Tier::Solar,
+        _ => Tier::Steel,
+    }
+}
+
+/// A card of `tier` for `weapon`, or else a lesser one, or else a better one.
+fn draw(loadout: &Loadout, weapon: WeaponType, tier: Tier, rng: &mut Rng) -> Option<Card> {
+    let lesser = Tier::ALL.into_iter().rev().filter(|t: &Tier| *t <= tier);
+    let better = Tier::ALL.into_iter().filter(|t: &Tier| *t > tier);
+    let cards: Vec<Card> = lesser
+        .chain(better)
+        .map(|t: Tier| cards_for(loadout, weapon, t))
+        .find(|cards: &Vec<Card>| !cards.is_empty())?;
+    Some(cards[rng.index(cards.len())])
+}
+
+/// Turns one of the cards in a hand into a void one, if that is possible.
+fn promote(loadout: &Loadout, hand: &mut [Card], rng: &mut Rng) {
+    let start: usize = rng.index(hand.len().max(1));
+    for i in 0..hand.len() {
+        let index: usize = (start + i) % hand.len();
+        let weapon: Option<WeaponType> = match hand[index] {
+            Card::Tune(weapon, _) | Card::Mastery(weapon) => Some(weapon),
+            Card::Fusion(upgrade) => upgrade.weapon(),
+            Card::Repair => None,
+        };
+        let better: Option<Card> = weapon.map(Card::Mastery).filter(|card: &Card| loadout.can_play(*card));
+        if let Some(card) = better {
+            hand[index] = card;
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ship::Ship;
+
+    fn weapon_of(card: Card) -> Option<WeaponType> {
+        match card {
+            Card::Tune(weapon, _) | Card::Mastery(weapon) => Some(weapon),
+            Card::Fusion(upgrade) => upgrade.weapon(),
+            Card::Repair => None,
+        }
+    }
+
+    #[test]
+    fn hands_are_playable_varied_and_useful_until_there_is_nothing_left() {
+        for ship in Ship::ALL {
+            for seed in 0..60 {
+                let mut rng: Rng = Rng::new(seed);
+                let mut loadout: Loadout = Loadout::new(ship);
+                let mut turns: usize = 0;
+                loop {
+                    let carried: WeaponType = WeaponType::PICKUPS[rng.index(6)];
+                    let boss: bool = rng.unit() < 0.5;
+                    let hand: Vec<Card> = deal(&loadout, Some(carried), boss, &mut rng);
+                    assert!((1..=HAND_SIZE).contains(&hand.len()));
+                    for (i, card) in hand.iter().enumerate() {
+                        assert!(loadout.can_play(*card), "{card:?}");
+                        for other in &hand[..i] {
+                            assert_ne!(weapon_of(*other), weapon_of(*card), "{hand:?}");
+                        }
+                    }
+
+                    let favored = |card: &Card| -> bool {
+                        weapon_of(*card).is_some_and(|w: WeaponType| w == ship.weapon() || w == carried)
+                    };
+                    let any_left: bool = [ship.weapon(), carried].into_iter().any(|w: WeaponType| {
+                        Tier::ALL
+                            .into_iter()
+                            .any(|t: Tier| !cards_for(&loadout, w, t).is_empty())
+                    });
+                    assert_eq!(hand.iter().any(favored), any_left, "{hand:?}");
+
+                    let card: Card = hand[rng.index(hand.len())];
+                    if card == Card::Repair {
+                        break;
+                    }
+                    loadout.play(card);
+                    turns += 1;
+                }
+                assert!(turns > 20, "{ship:?} ran out after {turns}");
+            }
+        }
+    }
+
+    #[test]
+    fn bosses_always_give_a_void_card_and_tiers_mix() {
+        let mut mixed: usize = 0;
+        let mut voids: usize = 0;
+        for seed in 0..300 {
+            let loadout: Loadout = Loadout::new(Ship::Vanguard);
+            let mut rng: Rng = Rng::new(seed);
+            let hand: Vec<Card> = deal(&loadout, None, true, &mut rng);
+            assert!(hand.iter().any(|c: &Card| c.tier() == Tier::Void), "{hand:?}");
+
+            let hand: Vec<Card> = deal(&loadout, None, false, &mut rng);
+            mixed += usize::from(hand.iter().any(|c: &Card| c.tier() != hand[0].tier()));
+            voids += usize::from(hand.iter().any(|c: &Card| c.tier() == Tier::Void));
+        }
+        assert!(mixed > 100, "{mixed} mixed hands");
+        assert!((20..150).contains(&voids), "{voids} hands with a void card");
+    }
+
+    #[test]
+    fn every_place_in_a_hand_gets_every_tier() {
+        let loadout: Loadout = Loadout::new(Ship::Phantom);
+        let mut seen: Vec<(usize, Tier)> = Vec::new();
+        for seed in 0..200 {
+            let hand: Vec<Card> = deal(&loadout, None, true, &mut Rng::new(seed));
+            seen.extend(hand.iter().enumerate().map(|(i, c): (usize, &Card)| (i, c.tier())));
+        }
+        for place in 0..HAND_SIZE {
+            for tier in Tier::ALL {
+                assert!(seen.contains(&(place, tier)), "{tier:?} never in place {place}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_card_has_its_own_number() {
+        let mut ids: Vec<usize> = vec![Card::Repair.id()];
+        for weapon in WeaponType::ALL {
+            ids.push(Card::Mastery(weapon).id());
+            ids.extend(Tuning::ALL.map(|t: Tuning| Card::Tune(weapon, t).id()));
+            ids.extend(weapon.fusions().map(|u: Upgrade| Card::Fusion(u).id()));
+        }
+        let count: usize = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
+    }
+
+    #[test]
+    fn mastering_a_weapon_takes_both_its_fusions() {
+        for weapon in WeaponType::ALL {
+            let ship: Ship = Ship::ALL
+                .into_iter()
+                .find(|s: &Ship| s.weapon() == weapon)
+                .unwrap_or_default();
+            let mut loadout: Loadout = Loadout::new(ship);
+            let [first, second]: [Upgrade; 2] = weapon.fusions();
+            loadout.play(Card::Fusion(first));
+            assert!(!loadout.can_play(Card::Fusion(second)));
+            assert!(loadout.can_play(Card::Mastery(weapon)));
+            loadout.play(Card::Mastery(weapon));
+            assert!(loadout.has(first) && loadout.has(second));
+            assert!(!loadout.can_play(Card::Mastery(weapon)));
+        }
+    }
+}

@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
 - **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
-- **Examples:** `voidstrike`, a roguelite space shooter with an arcade look and sound: three ships, nine kinds of enemy and five bosses, seven weapons with a charged shot and two fusions each, a tree of upgrades to spend points on between waves, maps made up on the spot, and 25 waves across five sectors to win. It shows off the engine's sprites, cameras, layers, internal resolution, additive blending, bloom and audio.
+- **Examples:** `voidstrike`, a roguelite space shooter with an arcade look and sound: three ships, each with its own weapon, nine kinds of enemy and five bosses fought in phases, weapons with a charged shot and two fusions each, a tree of upgrades to spend points on between waves, weapon cards of three tiers to choose from, maps made up on the spot, and 25 waves across five sectors to win. It shows off the engine's sprites, cameras, layers, internal resolution, additive blending, bloom and audio.
 
 ### Changed
 

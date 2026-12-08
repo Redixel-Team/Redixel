@@ -1,4 +1,4 @@
-use crate::common::Rgb;
+use crate::{common::Rgb, weapon::WeaponType};
 
 /// What the player flies, chosen before each run.
 ///
@@ -31,15 +31,24 @@ impl Ship {
                 color:  (122, 202, 255),
             },
             Ship::Bulwark => ShipStats {
-                health: 150.0,
+                health: 160.0,
                 speed:  280.0,
                 color:  (255, 190, 90),
             },
             Ship::Phantom => ShipStats {
-                health: 70.0,
-                speed:  390.0,
+                health: 60.0,
+                speed:  375.0,
                 color:  (210, 130, 255),
             },
+        }
+    }
+
+    /// The weapon it comes with, which never runs out.
+    pub fn weapon(self) -> WeaponType {
+        match self {
+            Ship::Vanguard => WeaponType::Pulse,
+            Ship::Bulwark => WeaponType::Hammer,
+            Ship::Phantom => WeaponType::Needle,
         }
     }
 

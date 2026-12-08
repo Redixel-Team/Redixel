@@ -31,6 +31,8 @@ const TRACKS: [&[u8]; 4] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sfx {
     Pulse,
+    Hammer,
+    Needle,
     Scatter,
     Flare,
     Missile,
@@ -61,10 +63,16 @@ pub enum Sfx {
     Clear,
     Victory,
     GameOver,
+    Deal,
+    Flip,
+    Reveal,
+    Crash,
 }
 
-const EFFECTS: [&[u8]; 31] = [
+const EFFECTS: [&[u8]; 37] = [
     clip!("pulse"),
+    clip!("hammer"),
+    clip!("needle"),
     clip!("scatter"),
     clip!("flare"),
     clip!("missile"),
@@ -95,6 +103,10 @@ const EFFECTS: [&[u8]; 31] = [
     clip!("clear"),
     clip!("victory"),
     clip!("game_over"),
+    clip!("deal"),
+    clip!("flip"),
+    clip!("reveal"),
+    clip!("crash"),
 ];
 
 /// Everything the game sounds like.
@@ -143,6 +155,8 @@ impl Audio {
     pub fn play_cue(&self, ctx: &mut dyn GameContext<Action>, cue: Cue, variety: f32) {
         let (effect, volume): (Sfx, f32) = match cue {
             Cue::Shoot(WeaponType::Pulse) => (Sfx::Pulse, 0.35),
+            Cue::Shoot(WeaponType::Hammer) => (Sfx::Hammer, 0.55),
+            Cue::Shoot(WeaponType::Needle) => (Sfx::Needle, 0.25),
             Cue::Shoot(WeaponType::Scatter) => (Sfx::Scatter, 0.55),
             Cue::Shoot(WeaponType::Flare) => (Sfx::Flare, 0.18),
             Cue::Shoot(WeaponType::Missiles) => (Sfx::Missile, 0.45),
@@ -163,6 +177,8 @@ impl Audio {
             Cue::Blocked => (Sfx::Block, 0.5),
             Cue::Explosion => (Sfx::Explosion, 0.65),
             Cue::BossDeath => (Sfx::BossDeath, 1.0),
+            Cue::BossBreak => (Sfx::BossDeath, 0.5),
+            Cue::Crash => (Sfx::Crash, 0.9),
             Cue::Portal => (Sfx::Portal, 0.2),
             Cue::Pickup => (Sfx::Pickup, 0.6),
             Cue::Heal => (Sfx::Heal, 0.6),

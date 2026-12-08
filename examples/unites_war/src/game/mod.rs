@@ -65,29 +65,29 @@ const HERO_ATTACK_ANIMATION: f32 = if character_sprites::HERO_ATTACK_SECONDS < H
 };
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Resolution {
-    width: u32,
+    width:  u32,
     height: u32,
 }
 
 const RESOLUTIONS: [Resolution; 5] = [
     Resolution {
-        width: 960,
+        width:  960,
         height: 540,
     },
     Resolution {
-        width: 1280,
+        width:  1280,
         height: 720,
     },
     Resolution {
-        width: 1366,
+        width:  1366,
         height: 768,
     },
     Resolution {
-        width: 1600,
+        width:  1600,
         height: 900,
     },
     Resolution {
-        width: 1920,
+        width:  1920,
         height: 1080,
     },
 ];
@@ -156,46 +156,46 @@ impl UnitKind {
     fn stats(self) -> UnitStats {
         match self {
             Self::Runner => UnitStats {
-                cost: 30.0,
-                bounty: 12.0,
-                health: 72.0,
-                damage: 10.0,
-                speed: 72.0,
-                range: 27.0,
+                cost:     30.0,
+                bounty:   12.0,
+                health:   72.0,
+                damage:   10.0,
+                speed:    72.0,
+                range:    27.0,
                 cooldown: 0.62,
-                size: Vec2::new(25.0, 38.0),
+                size:     Vec2::new(25.0, 38.0),
             },
             Self::Guard => UnitStats {
-                cost: 50.0,
-                bounty: 20.0,
-                health: 155.0,
-                damage: 21.0,
-                speed: 43.0,
-                range: 31.0,
+                cost:     50.0,
+                bounty:   20.0,
+                health:   155.0,
+                damage:   21.0,
+                speed:    43.0,
+                range:    31.0,
                 cooldown: 0.92,
-                size: Vec2::new(31.0, 48.0),
+                size:     Vec2::new(31.0, 48.0),
             },
             Self::Archer => UnitStats {
-                cost: 65.0,
-                bounty: 26.0,
-                health: 92.0,
-                damage: 17.0,
-                speed: 38.0,
-                range: 155.0,
+                cost:     65.0,
+                bounty:   26.0,
+                health:   92.0,
+                damage:   17.0,
+                speed:    38.0,
+                range:    155.0,
                 cooldown: 1.15,
-                size: Vec2::new(27.0, 43.0),
+                size:     Vec2::new(27.0, 43.0),
             },
             Self::Brute => UnitStats {
-                cost: 100.0,
-                bounty: 42.0,
+                cost:     100.0,
+                bounty:   42.0,
                 // Population is the binding limit late in a battle, so the
                 // three-slot ogre needs more value per slot than an archer.
-                health: 400.0,
-                damage: 50.0,
-                speed: 27.0,
-                range: 39.0,
+                health:   400.0,
+                damage:   50.0,
+                speed:    27.0,
+                range:    39.0,
                 cooldown: 1.42,
-                size: Vec2::new(45.0, 61.0),
+                size:     Vec2::new(45.0, 61.0),
             },
         }
     }
@@ -220,30 +220,30 @@ impl UnitKind {
 
 #[derive(Debug, Clone, Copy)]
 struct UnitStats {
-    cost: f32,
-    bounty: f32,
-    health: f32,
-    damage: f32,
-    speed: f32,
-    range: f32,
+    cost:     f32,
+    bounty:   f32,
+    health:   f32,
+    damage:   f32,
+    speed:    f32,
+    range:    f32,
     cooldown: f32,
-    size: Vec2,
+    size:     Vec2,
 }
 
 struct Unit {
-    id: u64,
-    kind: UnitKind,
-    faction: Faction,
-    pos: Vec2,
-    health: f32,
-    max_health: f32,
-    attack_cooldown: f32,
+    id:               u64,
+    kind:             UnitKind,
+    faction:          Faction,
+    pos:              Vec2,
+    health:           f32,
+    max_health:       f32,
+    attack_cooldown:  f32,
     attack_animation: f32,
-    attack_duration: f32,
-    pending_attack: Option<f32>,
-    animation_time: f32,
-    moving: bool,
-    hit_flash: f32,
+    attack_duration:  f32,
+    pending_attack:   Option<f32>,
+    animation_time:   f32,
+    moving:           bool,
+    hit_flash:        f32,
 }
 
 impl Unit {
@@ -288,48 +288,48 @@ impl Unit {
 
 #[derive(Debug, Clone, Copy)]
 struct Castle {
-    health: f32,
-    max_health: f32,
-    upgrades: [u8; 5],
-    cannon_angle: f32,
+    health:          f32,
+    max_health:      f32,
+    upgrades:        [u8; 5],
+    cannon_angle:    f32,
     attack_cooldown: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Hero {
-    pos: Vec2,
-    health: f32,
-    max_health: f32,
-    attack_cooldown: f32,
-    shot_pause: f32,
-    hit_flash: f32,
-    aim_style: u8,
-    summoned: bool,
-    in_castle: bool,
-    move_direction: f32,
+    pos:              Vec2,
+    health:           f32,
+    max_health:       f32,
+    attack_cooldown:  f32,
+    shot_pause:       f32,
+    hit_flash:        f32,
+    aim_style:        u8,
+    summoned:         bool,
+    in_castle:        bool,
+    move_direction:   f32,
     attack_animation: f32,
-    attack_pending: bool,
-    animation_time: f32,
-    moving: bool,
+    attack_pending:   bool,
+    animation_time:   f32,
+    moving:           bool,
 }
 
 impl Hero {
     fn new() -> Self {
         Self {
-            pos: Vec2::new(158.0, 400.0),
-            health: HERO_MAX_HEALTH,
-            max_health: HERO_MAX_HEALTH,
-            attack_cooldown: 0.0,
-            shot_pause: 0.0,
-            hit_flash: 0.0,
-            aim_style: 0,
-            summoned: false,
-            in_castle: false,
-            move_direction: 1.0,
+            pos:              Vec2::new(158.0, 400.0),
+            health:           HERO_MAX_HEALTH,
+            max_health:       HERO_MAX_HEALTH,
+            attack_cooldown:  0.0,
+            shot_pause:       0.0,
+            hit_flash:        0.0,
+            aim_style:        0,
+            summoned:         false,
+            in_castle:        false,
+            move_direction:   1.0,
             attack_animation: 0.0,
-            attack_pending: false,
-            animation_time: 0.0,
-            moving: false,
+            attack_pending:   false,
+            animation_time:   0.0,
+            moving:           false,
         }
     }
 
@@ -341,10 +341,10 @@ impl Hero {
 impl Castle {
     fn new() -> Self {
         Self {
-            health: CASTLE_MAX_HEALTH,
-            max_health: CASTLE_MAX_HEALTH,
-            upgrades: [0; 5],
-            cannon_angle: -10.0_f32.to_radians(),
+            health:          CASTLE_MAX_HEALTH,
+            max_health:      CASTLE_MAX_HEALTH,
+            upgrades:        [0; 5],
+            cannon_angle:    -10.0_f32.to_radians(),
             attack_cooldown: 0.0,
         }
     }
@@ -353,9 +353,9 @@ impl Castle {
 /// Everything one army owns. Both factions follow the same rules, so the
 /// state is stored once per side and addressed with `sides[faction]`.
 struct Side {
-    coins: f32,
-    castle: Castle,
-    research: [u8; 2],
+    coins:         f32,
+    castle:        Castle,
+    research:      [u8; 2],
     recruit_queue: VecDeque<UnitKind>,
     recruit_timer: f32,
 }
@@ -363,9 +363,9 @@ struct Side {
 impl Side {
     fn new() -> Self {
         Self {
-            coins: STARTING_COINS,
-            castle: Castle::new(),
-            research: [0; 2],
+            coins:         STARTING_COINS,
+            castle:        Castle::new(),
+            research:      [0; 2],
             recruit_queue: VecDeque::new(),
             recruit_timer: 0.0,
         }
@@ -420,12 +420,12 @@ enum AttackEffectKind {
 }
 
 struct AttackEffect {
-    start: Vec2,
-    end: Vec2,
-    life: f32,
+    start:    Vec2,
+    end:      Vec2,
+    life:     f32,
     max_life: f32,
-    color: Color,
-    kind: AttackEffectKind,
+    color:    Color,
+    kind:     AttackEffectKind,
 }
 
 #[derive(Clone, Copy)]
@@ -437,57 +437,57 @@ enum AttackTarget {
 
 struct AttackIntent {
     attacker: usize,
-    target: AttackTarget,
+    target:   AttackTarget,
 }
 
 pub(crate) struct UnitesWar {
-    forest_sprites: Option<ForestSprites>,
-    runner_sprites: Option<RunnerSprites>,
-    army_sprites: Option<ArmySprites>,
-    cannon_sprites: Option<CannonSprites>,
-    arrow_sprites: Option<ArrowSprites>,
-    ui_icons: Option<UiIcons>,
-    clan: ClanWar,
-    units: Vec<Unit>,
-    hero: Hero,
-    sides: Sides,
-    spell_cooldown: f32,
-    enemy_think_timer: f32,
+    forest_sprites:         Option<ForestSprites>,
+    runner_sprites:         Option<RunnerSprites>,
+    army_sprites:           Option<ArmySprites>,
+    cannon_sprites:         Option<CannonSprites>,
+    arrow_sprites:          Option<ArrowSprites>,
+    ui_icons:               Option<UiIcons>,
+    clan:                   ClanWar,
+    units:                  Vec<Unit>,
+    hero:                   Hero,
+    sides:                  Sides,
+    spell_cooldown:         f32,
+    enemy_think_timer:      f32,
     enemy_investment_timer: f32,
-    effects: Vec<AttackEffect>,
-    arrows: Vec<Arrow>,
-    cannonballs: Vec<Cannonball>,
-    next_unit_id: u64,
-    screen: ScreenState,
-    state: BattleState,
-    rng: u32,
-    selected_resolution: usize,
+    effects:                Vec<AttackEffect>,
+    arrows:                 Vec<Arrow>,
+    cannonballs:            Vec<Cannonball>,
+    next_unit_id:           u64,
+    screen:                 ScreenState,
+    state:                  BattleState,
+    rng:                    u32,
+    selected_resolution:    usize,
 }
 
 impl UnitesWar {
     pub(crate) fn new() -> Self {
         Self {
-            forest_sprites: None,
-            runner_sprites: None,
-            army_sprites: None,
-            cannon_sprites: None,
-            arrow_sprites: None,
-            ui_icons: None,
-            clan: ClanWar::default(),
-            units: Vec::new(),
-            hero: Hero::new(),
-            sides: Sides([Side::new(), Side::new()]),
-            spell_cooldown: 0.0,
-            enemy_think_timer: 1.2,
+            forest_sprites:         None,
+            runner_sprites:         None,
+            army_sprites:           None,
+            cannon_sprites:         None,
+            arrow_sprites:          None,
+            ui_icons:               None,
+            clan:                   ClanWar::default(),
+            units:                  Vec::new(),
+            hero:                   Hero::new(),
+            sides:                  Sides([Side::new(), Side::new()]),
+            spell_cooldown:         0.0,
+            enemy_think_timer:      1.2,
             enemy_investment_timer: 0.0,
-            effects: Vec::new(),
-            arrows: Vec::new(),
-            cannonballs: Vec::new(),
-            next_unit_id: 0,
-            screen: ScreenState::Menu,
-            state: BattleState::Playing,
-            rng: 0xC1A4_5EED,
-            selected_resolution: 1,
+            effects:                Vec::new(),
+            arrows:                 Vec::new(),
+            cannonballs:            Vec::new(),
+            next_unit_id:           0,
+            screen:                 ScreenState::Menu,
+            state:                  BattleState::Playing,
+            rng:                    0xC1A4_5EED,
+            selected_resolution:    1,
         }
     }
 
@@ -685,12 +685,12 @@ impl UnitesWar {
 
         for offset in [-24.0_f32, 0.0, 22.0] {
             self.effects.push(AttackEffect {
-                start: Vec2::new(target.x + offset * 0.3, 0.0),
-                end: Vec2::new(target.x + offset, target.y),
-                life: 0.38,
+                start:    Vec2::new(target.x + offset * 0.3, 0.0),
+                end:      Vec2::new(target.x + offset, target.y),
+                life:     0.38,
                 max_life: 0.38,
-                color: Color::from_rgba8(235, 238, 109, 255),
-                kind: AttackEffectKind::Lightning,
+                color:    Color::from_rgba8(235, 238, 109, 255),
+                kind:     AttackEffectKind::Lightning,
             });
         }
         true
@@ -1038,7 +1038,7 @@ impl UnitesWar {
                 if self.units[index].attack_cooldown <= 0.0 || self.units[index].pending_attack.is_some() {
                     attacks.push(AttackIntent {
                         attacker: index,
-                        target: AttackTarget::Castle(faction.opposite()),
+                        target:   AttackTarget::Castle(faction.opposite()),
                     });
                 }
                 continue;

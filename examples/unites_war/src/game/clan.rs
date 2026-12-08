@@ -89,41 +89,41 @@ impl Spell {
 }
 
 pub(super) struct ClanWar {
-    pub(super) experience: [f32; 2],
-    pub(super) reputation: u32,
-    pub(super) difficulty: Difficulty,
-    pub(super) camera: f32,
-    pub(super) elapsed: f32,
-    pub(super) tab: CommandTab,
-    pub(super) panel_open: bool,
-    pub(super) selected_spell: Option<Spell>,
+    pub(super) experience:      [f32; 2],
+    pub(super) reputation:      u32,
+    pub(super) difficulty:      Difficulty,
+    pub(super) camera:          f32,
+    pub(super) elapsed:         f32,
+    pub(super) tab:             CommandTab,
+    pub(super) panel_open:      bool,
+    pub(super) selected_spell:  Option<Spell>,
     pub(super) meteor_cooldown: f32,
-    pub(super) fury_cooldown: f32,
-    pub(super) fury_time: f32,
-    pub(super) hero_respawn: f32,
-    pub(super) paused: bool,
-    pub(super) notice: String,
-    pub(super) notice_time: f32,
+    pub(super) fury_cooldown:   f32,
+    pub(super) fury_time:       f32,
+    pub(super) hero_respawn:    f32,
+    pub(super) paused:          bool,
+    pub(super) notice:          String,
+    pub(super) notice_time:     f32,
 }
 
 impl Default for ClanWar {
     fn default() -> Self {
         Self {
-            experience: [0.0; 2],
-            reputation: 0,
-            difficulty: Difficulty::default(),
-            camera: 0.0,
-            elapsed: 0.0,
-            tab: CommandTab::Army,
-            panel_open: false,
-            selected_spell: None,
+            experience:      [0.0; 2],
+            reputation:      0,
+            difficulty:      Difficulty::default(),
+            camera:          0.0,
+            elapsed:         0.0,
+            tab:             CommandTab::Army,
+            panel_open:      false,
+            selected_spell:  None,
             meteor_cooldown: 0.0,
-            fury_cooldown: 0.0,
-            fury_time: 0.0,
-            hero_respawn: 0.0,
-            paused: false,
-            notice: "RECRUTE GOBLINS. DESTRUA A TORRE RIVAL.".into(),
-            notice_time: 8.0,
+            fury_cooldown:   0.0,
+            fury_time:       0.0,
+            hero_respawn:    0.0,
+            paused:          false,
+            notice:          "RECRUTE GOBLINS. DESTRUA A TORRE RIVAL.".into(),
+            notice_time:     8.0,
         }
     }
 }
@@ -292,12 +292,12 @@ impl UnitesWar {
                     self.sides[Faction::Enemy].castle.health -= METEOR_TOWER_DAMAGE;
                 }
                 self.effects.push(AttackEffect {
-                    start: target + Vec2::new(-180.0, -370.0),
-                    end: target,
-                    life: 0.65,
+                    start:    target + Vec2::new(-180.0, -370.0),
+                    end:      target,
+                    life:     0.65,
                     max_life: 0.65,
-                    color: Color::from_rgba8(255, 158, 53, 255),
-                    kind: AttackEffectKind::Meteor,
+                    color:    Color::from_rgba8(255, 158, 53, 255),
+                    kind:     AttackEffectKind::Meteor,
                 });
                 self.clan.meteor_cooldown = METEOR_COOLDOWN;
                 true

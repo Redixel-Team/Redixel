@@ -18,14 +18,14 @@ pub(super) enum ArrowLook {
 #[derive(Clone, Copy)]
 pub(super) struct ArrowSprites {
     troop: [TextureId; FLIGHT_FRAMES.len()],
-    hero: [TextureId; HERO_FLIGHT.1.len()],
+    hero:  [TextureId; HERO_FLIGHT.1.len()],
 }
 
 impl ArrowSprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
             troop: FLIGHT_FRAMES.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
-            hero: HERO_FLIGHT
+            hero:  HERO_FLIGHT
                 .1
                 .map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
         }
@@ -87,34 +87,34 @@ struct ArrowHit {
 /// A shot released at a fixed point: where the target was predicted to be
 /// on arrival. Whoever stands there is hit; an empty spot is a miss.
 struct AimedShot {
-    shooter: Faction,
-    target: ArrowTarget,
-    damage: f32,
-    start: Vec2,
+    shooter:  Faction,
+    target:   ArrowTarget,
+    damage:   f32,
+    start:    Vec2,
     velocity: Vec2,
-    aim: Vec2,
-    arrival: f32,
-    elapsed: f32,
-    missed: bool,
-    stuck: Option<f32>,
+    aim:      Vec2,
+    arrival:  f32,
+    elapsed:  f32,
+    missed:   bool,
+    stuck:    Option<f32>,
 }
 
 enum Flight {
     /// Troop arrows follow their target until they strike it.
     Homing {
         last_destination: Vec2,
-        hits: VecDeque<ArrowHit>,
+        hits:             VecDeque<ArrowHit>,
     },
     Aimed(AimedShot),
 }
 
 pub(super) struct Arrow {
-    pub(super) pos: Vec2,
+    pub(super) pos:       Vec2,
     pub(super) direction: Vec2,
-    pub(super) color: Color,
-    look: ArrowLook,
-    flight: Flight,
-    life: f32,
+    pub(super) color:     Color,
+    look:                 ArrowLook,
+    flight:               Flight,
+    life:                 f32,
 }
 
 impl Arrow {

@@ -20,15 +20,15 @@ fn settings_offer_common_resolutions_through_full_hd() {
     assert_eq!(
         RESOLUTIONS.first(),
         Some(&Resolution {
-            width: 960,
-            height: 540
+            width:  960,
+            height: 540,
         })
     );
     assert_eq!(
         RESOLUTIONS.last(),
         Some(&Resolution {
-            width: 1920,
-            height: 1080
+            width:  1920,
+            height: 1080,
         })
     );
     assert_eq!(UnitesWar::closest_resolution(1278, 718), 1);

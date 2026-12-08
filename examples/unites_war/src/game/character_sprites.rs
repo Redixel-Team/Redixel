@@ -1,18 +1,18 @@
 use super::*;
 
 struct SpriteData {
-    idle: &'static [&'static [u8]],
-    run: &'static [&'static [u8]],
-    attack: &'static [&'static [u8]],
-    attack_times: &'static [f32],
-    anchor: [f32; 2],
+    idle:                &'static [&'static [u8]],
+    run:                 &'static [&'static [u8]],
+    attack:              &'static [&'static [u8]],
+    attack_times:        &'static [f32],
+    anchor:              [f32; 2],
     canvas_height_ratio: f32,
     stride_height_ratio: f32,
-    run_seconds: f32,
-    attack_seconds: f32,
-    hit_fraction: f32,
-    idle_seconds: f32,
-    pixels: u32,
+    run_seconds:         f32,
+    attack_seconds:      f32,
+    hit_fraction:        f32,
+    idle_seconds:        f32,
+    pixels:              u32,
 }
 
 mod archer {
@@ -54,9 +54,9 @@ pub(super) fn hit_fraction(kind: UnitKind) -> f32 {
 
 #[derive(Clone)]
 struct CharacterSprites {
-    data: &'static SpriteData,
-    idle: Vec<TextureId>,
-    run: Vec<TextureId>,
+    data:   &'static SpriteData,
+    idle:   Vec<TextureId>,
+    run:    Vec<TextureId>,
     attack: Vec<TextureId>,
 }
 
@@ -134,18 +134,18 @@ impl CharacterSprites {
 #[derive(Clone)]
 pub(super) struct ArmySprites {
     archer: CharacterSprites,
-    guard: CharacterSprites,
-    ogre: CharacterSprites,
-    hero: CharacterSprites,
+    guard:  CharacterSprites,
+    ogre:   CharacterSprites,
+    hero:   CharacterSprites,
 }
 
 impl ArmySprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
             archer: CharacterSprites::load(ctx, &archer::DATA),
-            guard: CharacterSprites::load(ctx, &guard::DATA),
-            ogre: CharacterSprites::load(ctx, &ogre::DATA),
-            hero: CharacterSprites::load(ctx, &hero::DATA),
+            guard:  CharacterSprites::load(ctx, &guard::DATA),
+            ogre:   CharacterSprites::load(ctx, &ogre::DATA),
+            hero:   CharacterSprites::load(ctx, &hero::DATA),
         }
     }
 
@@ -347,9 +347,9 @@ mod tests {
         let mut game = UnitesWar::new();
         game.army_sprites = Some(ArmySprites {
             archer: sprites(&archer::DATA),
-            guard: sprites(&guard::DATA),
-            ogre: sprites(&ogre::DATA),
-            hero: sprites(&hero::DATA),
+            guard:  sprites(&guard::DATA),
+            ogre:   sprites(&ogre::DATA),
+            hero:   sprites(&hero::DATA),
         });
         game.start_army_test();
         assert!(game.hero.alive());

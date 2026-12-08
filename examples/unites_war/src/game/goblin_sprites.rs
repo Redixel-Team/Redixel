@@ -4,16 +4,16 @@ include!("../../assets/goblin_saqueador/frames.rs");
 
 #[derive(Clone, Copy)]
 pub(super) struct RunnerSprites {
-    idle: TextureId,
-    run: [TextureId; RUN_PNG.len()],
+    idle:   TextureId,
+    run:    [TextureId; RUN_PNG.len()],
     attack: [TextureId; ATTACK_PNG.len()],
 }
 
 impl RunnerSprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
-            idle: ctx.load_texture_filtered(IDLE_PNG, TextureFilter::Linear),
-            run: RUN_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
+            idle:   ctx.load_texture_filtered(IDLE_PNG, TextureFilter::Linear),
+            run:    RUN_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
             attack: ATTACK_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
         }
     }
@@ -144,8 +144,8 @@ mod tests {
 
     fn sprites() -> RunnerSprites {
         RunnerSprites {
-            idle: TextureId::new(0),
-            run: std::array::from_fn(|i| TextureId::new(i as u32 + 1)),
+            idle:   TextureId::new(0),
+            run:    std::array::from_fn(|i| TextureId::new(i as u32 + 1)),
             attack: std::array::from_fn(|i| TextureId::new(i as u32 + 100)),
         }
     }

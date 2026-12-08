@@ -9,24 +9,24 @@ const MULTISHOT_SPACING: f32 = 32.0;
 #[derive(Clone, Copy)]
 pub(super) struct CannonSprites {
     barrels: [TextureId; CANNON_PNG.len()],
-    ball: TextureId,
+    ball:    TextureId,
 }
 
 impl CannonSprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
             barrels: CANNON_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
-            ball: ctx.load_texture_filtered(include_bytes!("../../assets/cannon/ball.png"), TextureFilter::Linear),
+            ball:    ctx.load_texture_filtered(include_bytes!("../../assets/cannon/ball.png"), TextureFilter::Linear),
         }
     }
 }
 
 pub(super) struct Cannonball {
     pub(super) pos: Vec2,
-    destination: Vec2,
-    faction: Faction,
-    damage: f32,
-    radius: f32,
+    destination:    Vec2,
+    faction:        Faction,
+    damage:         f32,
+    radius:         f32,
 }
 
 impl UnitesWar {
@@ -131,12 +131,12 @@ impl UnitesWar {
                 self.apply_hero_damage(ball.damage, 0.18);
             }
             self.effects.push(AttackEffect {
-                start: ball.destination,
-                end: ball.destination,
-                life: 0.38,
+                start:    ball.destination,
+                end:      ball.destination,
+                life:     0.38,
                 max_life: 0.38,
-                color: Color::from_rgba8(244, 162, 66, 255),
-                kind: AttackEffectKind::CannonImpact { radius: ball.radius },
+                color:    Color::from_rgba8(244, 162, 66, 255),
+                kind:     AttackEffectKind::CannonImpact { radius: ball.radius },
             });
         }
     }

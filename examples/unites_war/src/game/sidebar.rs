@@ -2,18 +2,18 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) struct UiIcons {
-    sword: TextureId,
+    sword:  TextureId,
     shield: TextureId,
-    lock: TextureId,
+    lock:   TextureId,
 }
 
 impl UiIcons {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
-            sword: ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/sword.png"), TextureFilter::Linear),
+            sword:  ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/sword.png"), TextureFilter::Linear),
             shield: ctx
                 .load_texture_filtered(include_bytes!("../../assets/ui_icons/shield.png"), TextureFilter::Linear),
-            lock: ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/lock.png"), TextureFilter::Linear),
+            lock:   ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/lock.png"), TextureFilter::Linear),
         }
     }
 }
@@ -38,13 +38,13 @@ enum Command {
 }
 
 struct Card {
-    title: String,
-    status: String,
-    detail: String,
-    key: &'static str,
-    enabled: bool,
+    title:    String,
+    status:   String,
+    detail:   String,
+    key:      &'static str,
+    enabled:  bool,
     portrait: Option<(UnitKind, bool)>,
-    command: Command,
+    command:  Command,
 }
 
 fn gold() -> Color {
@@ -146,24 +146,24 @@ impl UnitesWar {
                 .map(|(i, kind)| {
                     let unlocked = self.unit_unlocked(kind, Faction::Player);
                     Card {
-                        title: kind.name().into(),
-                        status: if unlocked {
+                        title:    kind.name().into(),
+                        status:   if unlocked {
                             format!("{} OURO", kind.stats().cost as u32)
                         } else {
                             format!("{} XP", kind.unlock_xp() as u32)
                         },
-                        detail: format!(
+                        detail:   format!(
                             "{} VIDA   {} DANO   {} POPULACAO",
                             kind.stats().health as u32,
                             kind.stats().damage as u32,
                             kind.population()
                         ),
-                        key: ["1", "2", "3", "4"][i],
-                        enabled: unlocked
+                        key:      ["1", "2", "3", "4"][i],
+                        enabled:  unlocked
                             && self.sides[Faction::Player].coins >= kind.stats().cost
                             && self.population(Faction::Player) + kind.population() <= POPULATION_CAP,
                         portrait: Some((kind, false)),
-                        command: Command::Recruit(kind),
+                        command:  Command::Recruit(kind),
                     }
                 })
                 .collect(),
@@ -171,8 +171,8 @@ impl UnitesWar {
                 let cards: Vec<_> = Research::ALL
                     .into_iter()
                     .map(|research| Card {
-                        title: research.name().into(),
-                        status: if self.sides[Faction::Player].research[research.index()] >= 3 {
+                        title:    research.name().into(),
+                        status:   if self.sides[Faction::Player].research[research.index()] >= 3 {
                             "MAXIMO".into()
                         } else {
                             format!(
@@ -181,12 +181,12 @@ impl UnitesWar {
                                 self.sides[Faction::Player].research[research.index()] + 1
                             )
                         },
-                        detail: research.description().into(),
-                        key: ["I", "II", "+"][research.index()],
-                        enabled: self.sides[Faction::Player].research[research.index()] < 3
+                        detail:   research.description().into(),
+                        key:      ["I", "II", "+"][research.index()],
+                        enabled:  self.sides[Faction::Player].research[research.index()] < 3
                             && self.sides[Faction::Player].coins >= self.research_cost(research),
                         portrait: None,
-                        command: Command::Research(research),
+                        command:  Command::Research(research),
                     })
                     .collect();
                 cards
@@ -197,17 +197,17 @@ impl UnitesWar {
                     let level = self.tower_level(Faction::Player, upgrade);
                     let cost = self.tower_upgrade_cost(Faction::Player, upgrade);
                     Card {
-                        title: upgrade.name().into(),
-                        status: if level >= 3 {
+                        title:    upgrade.name().into(),
+                        status:   if level >= 3 {
                             "MAXIMO".into()
                         } else {
                             format!("{} OURO - NV {}", cost as u32, level + 1)
                         },
-                        detail: upgrade.description().into(),
-                        key: ["M", "V", "A", "R", "+"][upgrade.index()],
-                        enabled: level < 3 && self.sides[Faction::Player].coins >= cost,
+                        detail:   upgrade.description().into(),
+                        key:      ["M", "V", "A", "R", "+"][upgrade.index()],
+                        enabled:  level < 3 && self.sides[Faction::Player].coins >= cost,
                         portrait: None,
-                        command: Command::Tower(upgrade),
+                        command:  Command::Tower(upgrade),
                     }
                 })
                 .collect(),
@@ -253,8 +253,8 @@ impl UnitesWar {
             .collect(),
             CommandTab::Hero => vec![
                 Card {
-                    title: "CONVOCAR CHEFE".into(),
-                    status: if self.clan.experience[0] < HERO_UNLOCK_XP {
+                    title:    "CONVOCAR CHEFE".into(),
+                    status:   if self.clan.experience[0] < HERO_UNLOCK_XP {
                         format!("{} XP", HERO_UNLOCK_XP as u32)
                     } else if self.hero.alive() {
                         "EM CAMPO".into()
@@ -263,44 +263,44 @@ impl UnitesWar {
                     } else {
                         "PRONTO".into()
                     },
-                    detail: "O CHEFE NAO OCUPA POPULACAO.".into(),
-                    key: "5",
-                    enabled: self.clan.experience[0] >= HERO_UNLOCK_XP && !self.hero.summoned,
+                    detail:   "O CHEFE NAO OCUPA POPULACAO.".into(),
+                    key:      "5",
+                    enabled:  self.clan.experience[0] >= HERO_UNLOCK_XP && !self.hero.summoned,
                     portrait: Some((UnitKind::Archer, true)),
-                    command: Command::Summon,
+                    command:  Command::Summon,
                 },
                 Card {
-                    title: "AVANCAR".into(),
-                    status: "RUMO AO COMBATE".into(),
-                    detail: "O CHEFE AVANCA ATE ENCONTRAR UM ALVO.".into(),
-                    key: "",
-                    enabled: self.hero.alive(),
+                    title:    "AVANCAR".into(),
+                    status:   "RUMO AO COMBATE".into(),
+                    detail:   "O CHEFE AVANCA ATE ENCONTRAR UM ALVO.".into(),
+                    key:      "",
+                    enabled:  self.hero.alive(),
                     portrait: None,
-                    command: Command::Advance,
+                    command:  Command::Advance,
                 },
                 Card {
-                    title: "RECUAR".into(),
-                    status: "VOLTAR A BASE".into(),
-                    detail: "ENTRA NO CASTELO. NOVA CONVOCACAO EM 30 S.".into(),
-                    key: "",
-                    enabled: self.hero.alive(),
+                    title:    "RECUAR".into(),
+                    status:   "VOLTAR A BASE".into(),
+                    detail:   "ENTRA NO CASTELO. NOVA CONVOCACAO EM 30 S.".into(),
+                    key:      "",
+                    enabled:  self.hero.alive(),
                     portrait: None,
-                    command: Command::Retreat,
+                    command:  Command::Retreat,
                 },
                 Card {
-                    title: "FURIA".into(),
-                    status: if !self.hero.alive() {
+                    title:    "FURIA".into(),
+                    status:   if !self.hero.alive() {
                         "REQUER CHEFE".into()
                     } else if self.clan.fury_cooldown > 0.0 {
                         format!("{} S", self.clan.fury_cooldown.ceil() as u32)
                     } else {
                         "PRONTO".into()
                     },
-                    detail: "DOBRA O DANO DO CHEFE POR 8 SEGUNDOS.".into(),
-                    key: "W",
-                    enabled: self.hero.alive() && self.clan.fury_cooldown <= 0.0,
+                    detail:   "DOBRA O DANO DO CHEFE POR 8 SEGUNDOS.".into(),
+                    key:      "W",
+                    enabled:  self.hero.alive() && self.clan.fury_cooldown <= 0.0,
                     portrait: None,
-                    command: Command::Fury,
+                    command:  Command::Fury,
                 },
             ],
         }

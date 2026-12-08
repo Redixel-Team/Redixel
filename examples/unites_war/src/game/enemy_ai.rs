@@ -1,14 +1,14 @@
 use super::*;
 
 struct Battlefield {
-    own: [f32; 4],
-    opponent: [f32; 4],
-    own_power: f32,
+    own:            [f32; 4],
+    opponent:       [f32; 4],
+    own_power:      f32,
     opponent_power: f32,
-    home_pressure: f32,
-    home_defense: f32,
+    home_pressure:  f32,
+    home_defense:   f32,
     nearest_threat: f32,
-    hero_present: bool,
+    hero_present:   bool,
 }
 
 impl Battlefield {
@@ -39,14 +39,14 @@ impl UnitesWar {
     fn enemy_battlefield(&self, width: f32) -> Battlefield {
         let home = Self::castle_x(Faction::Enemy, width);
         let mut field = Battlefield {
-            own: [0.0; 4],
-            opponent: [0.0; 4],
-            own_power: 0.0,
+            own:            [0.0; 4],
+            opponent:       [0.0; 4],
+            own_power:      0.0,
             opponent_power: 0.0,
-            home_pressure: 0.0,
-            home_defense: 0.0,
+            home_pressure:  0.0,
+            home_defense:   0.0,
             nearest_threat: f32::INFINITY,
-            hero_present: self.hero.alive(),
+            hero_present:   self.hero.alive(),
         };
         // Units in training already answer the current threat; count them so
         // the composition logic does not order the same counter twice.

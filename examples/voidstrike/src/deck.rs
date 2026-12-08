@@ -14,8 +14,8 @@ pub const TUNING_CAP: u32 = 3;
 /// besides it are to turn up.
 const FAVOR: usize = 3;
 
-/// The chances of a void card and of a solar one, in the middle of a sector and
-/// after its boss.
+/// The chances of a void card and of a solar one, as a rule and when a void one is
+/// the prize.
 const ODDS: (f32, f32) = (0.08, 0.37);
 const BOSS_ODDS: (f32, f32) = (0.3, 0.5);
 
@@ -107,9 +107,9 @@ fn cards_for(loadout: &Loadout, weapon: WeaponType, tier: Tier) -> Vec<Card> {
 }
 
 /// Deals a hand of cards, each for a different weapon, one of them at least for
-/// the ship's own or the one `carried`. After a `boss`, one at least is a void
-/// card for as long as there are any.
-pub fn deal(loadout: &Loadout, carried: Option<WeaponType>, boss: bool, rng: &mut Rng) -> Vec<Card> {
+/// the ship's own or the one `carried`. If there is a `prize`, one at least is of
+/// that tier or better, for as long as there are any.
+pub fn deal(loadout: &Loadout, carried: Option<WeaponType>, prize: Option<Tier>, rng: &mut Rng) -> Vec<Card> {
     let own: WeaponType = loadout.ship.weapon();
     let favored = |weapon: &WeaponType| -> bool { *weapon == own || Some(*weapon) == carried };
     let mut weapons: Vec<WeaponType> = std::iter::once(own)
@@ -129,11 +129,11 @@ pub fn deal(loadout: &Loadout, carried: Option<WeaponType>, boss: bool, rng: &mu
             .flat_map(|i: usize| std::iter::repeat_n(i, if favored(&weapons[i]) { FAVOR } else { 1 }))
             .collect();
         let weapon: WeaponType = weapons.swap_remove(lots[rng.index(lots.len())]);
-        hand.extend(draw(loadout, weapon, roll(boss, rng), rng));
+        hand.extend(draw(loadout, weapon, roll(prize, rng), rng));
     }
 
-    if boss && !hand.iter().any(|card: &Card| card.tier() == Tier::Void) {
-        promote(loadout, &mut hand, rng);
+    if let Some(prize) = prize.filter(|p: &Tier| hand.iter().all(|card: &Card| card.tier() < *p)) {
+        promote(loadout, &mut hand, prize, rng);
     }
     if hand.len() < HAND_SIZE {
         hand.push(Card::Repair);
@@ -143,8 +143,8 @@ pub fn deal(loadout: &Loadout, carried: Option<WeaponType>, boss: bool, rng: &mu
     hand
 }
 
-fn roll(boss: bool, rng: &mut Rng) -> Tier {
-    let (void, solar): (f32, f32) = if boss { BOSS_ODDS } else { ODDS };
+fn roll(prize: Option<Tier>, rng: &mut Rng) -> Tier {
+    let (void, solar): (f32, f32) = if prize == Some(Tier::Void) { BOSS_ODDS } else { ODDS };
     match rng.unit() {
         luck if luck < void => Tier::Void,
         luck if luck < void + solar => Tier::Solar,
@@ -163,8 +163,8 @@ fn draw(loadout: &Loadout, weapon: WeaponType, tier: Tier, rng: &mut Rng) -> Opt
     Some(cards[rng.index(cards.len())])
 }
 
-/// Turns one of the cards in a hand into a void one, if that is possible.
-fn promote(loadout: &Loadout, hand: &mut [Card], rng: &mut Rng) {
+/// Turns one of the cards in a hand into one of `tier`, if that is possible.
+fn promote(loadout: &Loadout, hand: &mut [Card], tier: Tier, rng: &mut Rng) {
     let start: usize = rng.index(hand.len().max(1));
     for i in 0..hand.len() {
         let index: usize = (start + i) % hand.len();
@@ -173,9 +173,9 @@ fn promote(loadout: &Loadout, hand: &mut [Card], rng: &mut Rng) {
             Card::Fusion(upgrade) => upgrade.weapon(),
             Card::Repair => None,
         };
-        let better: Option<Card> = weapon.map(Card::Mastery).filter(|card: &Card| loadout.can_play(*card));
-        if let Some(card) = better {
-            hand[index] = card;
+        let better: Vec<Card> = weapon.map_or(Vec::new(), |w: WeaponType| cards_for(loadout, w, tier));
+        if !better.is_empty() {
+            hand[index] = better[rng.index(better.len())];
             return;
         }
     }
@@ -203,8 +203,8 @@ mod tests {
                 let mut turns: usize = 0;
                 loop {
                     let carried: WeaponType = WeaponType::PICKUPS[rng.index(6)];
-                    let boss: bool = rng.unit() < 0.5;
-                    let hand: Vec<Card> = deal(&loadout, Some(carried), boss, &mut rng);
+                    let prize: Option<Tier> = [None, Some(Tier::Solar), Some(Tier::Void)][rng.index(3)];
+                    let hand: Vec<Card> = deal(&loadout, Some(carried), prize, &mut rng);
                     assert!((1..=HAND_SIZE).contains(&hand.len()));
                     for (i, card) in hand.iter().enumerate() {
                         assert!(loadout.can_play(*card), "{card:?}");
@@ -236,16 +236,32 @@ mod tests {
     }
 
     #[test]
+    fn a_solar_prize_is_worth_less_than_a_void_one() {
+        let loadout: Loadout = Loadout::new(Ship::Vanguard);
+        let voids = |prize: Tier| -> usize {
+            (0..300)
+                .flat_map(|seed: u64| {
+                    let hand: Vec<Card> = deal(&loadout, None, Some(prize), &mut Rng::new(seed));
+                    assert!(hand.iter().any(|card: &Card| card.tier() >= prize));
+                    hand
+                })
+                .filter(|card: &Card| card.tier() == Tier::Void)
+                .count()
+        };
+        assert!(voids(Tier::Void) > 2 * voids(Tier::Solar));
+    }
+
+    #[test]
     fn bosses_always_give_a_void_card_and_tiers_mix() {
         let mut mixed: usize = 0;
         let mut voids: usize = 0;
         for seed in 0..300 {
             let loadout: Loadout = Loadout::new(Ship::Vanguard);
             let mut rng: Rng = Rng::new(seed);
-            let hand: Vec<Card> = deal(&loadout, None, true, &mut rng);
+            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &mut rng);
             assert!(hand.iter().any(|c: &Card| c.tier() == Tier::Void), "{hand:?}");
 
-            let hand: Vec<Card> = deal(&loadout, None, false, &mut rng);
+            let hand: Vec<Card> = deal(&loadout, None, None, &mut rng);
             mixed += usize::from(hand.iter().any(|c: &Card| c.tier() != hand[0].tier()));
             voids += usize::from(hand.iter().any(|c: &Card| c.tier() == Tier::Void));
         }
@@ -258,7 +274,7 @@ mod tests {
         let loadout: Loadout = Loadout::new(Ship::Phantom);
         let mut seen: Vec<(usize, Tier)> = Vec::new();
         for seed in 0..200 {
-            let hand: Vec<Card> = deal(&loadout, None, true, &mut Rng::new(seed));
+            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &mut Rng::new(seed));
             seen.extend(hand.iter().enumerate().map(|(i, c): (usize, &Card)| (i, c.tier())));
         }
         for place in 0..HAND_SIZE {

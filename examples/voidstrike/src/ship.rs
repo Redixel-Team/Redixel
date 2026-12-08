@@ -36,8 +36,8 @@ impl Ship {
                 color:  (255, 190, 90),
             },
             Ship::Phantom => ShipStats {
-                health: 60.0,
-                speed:  375.0,
+                health: 50.0,
+                speed:  365.0,
                 color:  (210, 130, 255),
             },
         }

@@ -42,6 +42,12 @@ const QUAKE_DAMAGE: f32 = 18.0;
 /// How many enemies a skewering needle goes through.
 const SKEWER_PIERCE: u32 = 2;
 
+/// How long a shot flies before it forks, how far apart its halves go, in radians,
+/// and the share of its damage each does.
+const FORK_TIME: f32 = 0.45;
+const FORK_SPREAD: f32 = 0.35;
+const FORK_DAMAGE: f32 = 0.75;
+
 /// How much bigger each power core makes shots.
 const CORE_SIZE: f32 = 0.1;
 
@@ -578,6 +584,27 @@ impl World {
 
         for (pos, color) in sparks {
             self.burst(pos, color, 4, 140.0, 0.25, 4.0);
+        }
+        self.fork_bullets();
+    }
+
+    /// Splits the shots that do so in flight, once they are well on their way.
+    fn fork_bullets(&mut self) {
+        let ripe = |b: &mut Bullet| -> bool { b.forks > 0 && b.max_life - b.life > FORK_TIME && !b.destroyed };
+        let forking: Vec<Bullet> = self.bullets.extract_if(.., ripe).collect();
+
+        for bullet in forking {
+            let angle: f32 = bullet.vel.y.atan2(bullet.vel.x);
+            let count: u32 = bullet.forks + 1;
+            for i in 0..count {
+                let turn: f32 = (i as f32 - (count - 1) as f32 / 2.0) * FORK_SPREAD;
+                self.bullets.push(Bullet {
+                    vel: from_angle(angle + turn) * bullet.vel.length(),
+                    damage: bullet.damage * FORK_DAMAGE,
+                    forks: 0,
+                    ..bullet.clone()
+                });
+            }
         }
     }
 
@@ -1362,7 +1389,7 @@ mod tests {
         world.player.charge = 1.0;
         assert!((world.damage_multiplier() - 2.0).abs() < 0.001);
         world.player.ambush = 1.0;
-        assert!((world.damage_multiplier() - 2.25).abs() < 0.001);
+        assert!((world.damage_multiplier() - 2.15).abs() < 0.001);
     }
 
     #[test]

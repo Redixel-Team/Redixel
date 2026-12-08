@@ -15,6 +15,52 @@ const SLIDE_STEP: f32 = 8.0;
 /// start in.
 const CLEARING: f32 = 4.0;
 
+/// How the rocks of a map are laid out.
+///
+/// - `Field`: many small asteroids.
+/// - `Islands`: a few big ones.
+/// - `Belts`: winding trails of them.
+/// - `Ring`: one ring, broken in places.
+/// - `Maze`: rooms with doors between them.
+/// - `Wreck`: what is left of a giant ship.
+/// - `Rings`: one ring inside another.
+/// - `Open`: next to nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Field,
+    Islands,
+    Belts,
+    Ring,
+    Maze,
+    Wreck,
+    Rings,
+    Open,
+}
+
+impl Shape {
+    pub const ALL: [Shape; 8] = [
+        Shape::Field,
+        Shape::Islands,
+        Shape::Belts,
+        Shape::Ring,
+        Shape::Maze,
+        Shape::Wreck,
+        Shape::Rings,
+        Shape::Open,
+    ];
+
+    /// How many of them, from the first, known space is made of.
+    const KNOWN: usize = 4;
+}
+
+/// How many cells across the rooms of a maze are, and which of those along a wall
+/// its door takes up.
+const ROOM: usize = 6;
+const DOOR: std::ops::Range<usize> = 2..5;
+
+/// How likely it is for two rooms of a maze to be joined without need.
+const SHORTCUT: f32 = 0.2;
+
 /// Where a body ended up after [`Arena::slide`], and which axes a wall stopped.
 pub struct Slide {
     pub pos:   Vec2,
@@ -43,24 +89,37 @@ impl Arena {
         Self::from_solid(vec![false; COLS * ROWS])
     }
 
-    /// Makes up a map: a field of asteroids, a few islands, winding belts or a
-    /// broken ring. Every open cell can be reached from every other.
+    /// Makes up a map like those of known space.
     pub fn random(rng: &mut Rng) -> Self {
+        let shape: Shape = Shape::ALL[rng.index(Shape::KNOWN)];
+        Self::shaped(shape, rng)
+    }
+
+    /// Makes up a map of a certain shape. Every open cell can be reached from
+    /// every other.
+    pub fn shaped(shape: Shape, rng: &mut Rng) -> Self {
         let mut solid: Vec<bool> = vec![false; COLS * ROWS];
 
-        match rng.index(4) {
-            0 => Self::scatter(&mut solid, rng, 24, 0.7, 1.1),
-            1 => Self::scatter(&mut solid, rng, 11, 1.4, 1.5),
-            2 => {
+        match shape {
+            Shape::Field => Self::scatter(&mut solid, rng, 24, 0.7, 1.1),
+            Shape::Islands => Self::scatter(&mut solid, rng, 11, 1.4, 1.5),
+            Shape::Belts => {
                 for _ in 0..4 {
                     Self::wind_belt(&mut solid, rng);
                 }
                 Self::scatter(&mut solid, rng, 6, 0.6, 0.8);
             }
-            _ => {
+            Shape::Ring => {
                 Self::break_ring(&mut solid, rng);
                 Self::scatter(&mut solid, rng, 10, 0.6, 0.9);
             }
+            Shape::Maze => Self::wall_rooms(&mut solid, rng),
+            Shape::Wreck => {
+                Self::strand_wreck(&mut solid, rng);
+                Self::scatter(&mut solid, rng, 7, 0.6, 0.6);
+            }
+            Shape::Rings => Self::nest_rings(&mut solid, rng),
+            Shape::Open => Self::scatter(&mut solid, rng, 6, 0.6, 0.6),
         }
 
         let sketch: Self = Self {
@@ -143,6 +202,113 @@ impl Arena {
                 let wobble: f32 = 1.0 + (angle * 5.0).sin() * 0.08;
                 let dir: Vec2 = from_angle(angle);
                 Self::stamp(solid, middle + Vec2::new(dir.x * radius.x, dir.y * radius.y) * wobble, 0.85);
+            }
+        }
+    }
+
+    /// Fills in a single cell, short of the borders and of the middle of the map.
+    fn fill(solid: &mut [bool], col: usize, row: usize) {
+        Self::stamp(solid, Vec2::new(col as f32 + 0.5, row as f32 + 0.5), 0.1);
+    }
+
+    /// Walls the map into rooms, all of them joined by doors one way or another.
+    fn wall_rooms(solid: &mut [bool], rng: &mut Rng) {
+        const WIDE: usize = COLS / ROOM;
+        const TALL: usize = ROWS / ROOM;
+
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        let mut seen: Vec<bool> = vec![false; WIDE * TALL];
+        let mut path: Vec<usize> = vec![rng.index(WIDE * TALL)];
+        while let Some(&room) = path.last() {
+            seen[room] = true;
+            let next: Vec<usize> = Self::rooms_around(room, WIDE, TALL)
+                .into_iter()
+                .filter(|r: &usize| !seen[*r])
+                .collect();
+            if next.is_empty() {
+                path.pop();
+                continue;
+            }
+            let chosen: usize = next[rng.index(next.len())];
+            joined.push((room.min(chosen), room.max(chosen)));
+            path.push(chosen);
+        }
+
+        for room in 0..WIDE * TALL {
+            for other in Self::rooms_around(room, WIDE, TALL) {
+                if other < room {
+                    continue;
+                }
+                let door: bool = joined.contains(&(room, other)) || rng.unit() < SHORTCUT;
+                let (left, top): (usize, usize) = (other % WIDE * ROOM, other / WIDE * ROOM);
+                for along in (0..ROOM).filter(|a: &usize| !door || !DOOR.contains(a)) {
+                    if other == room + 1 {
+                        Self::fill(solid, left, top + along);
+                    } else {
+                        Self::fill(solid, left + along, top);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rooms next to one, in a maze so many of them `wide` and `tall`.
+    fn rooms_around(room: usize, wide: usize, tall: usize) -> Vec<usize> {
+        let (col, row): (usize, usize) = (room % wide, room / wide);
+        let mut around: Vec<usize> = Vec::new();
+        if col > 0 {
+            around.push(room - 1);
+        }
+        if col + 1 < wide {
+            around.push(room + 1);
+        }
+        if row > 0 {
+            around.push(room - wide);
+        }
+        if row + 1 < tall {
+            around.push(room + wide);
+        }
+        around
+    }
+
+    /// Leaves the hull of a giant ship across the map, breached and gutted.
+    fn strand_wreck(solid: &mut [bool], rng: &mut Rng) {
+        const LENGTH: usize = 44;
+        const BOW: usize = (COLS - LENGTH) / 2;
+
+        let keel: f32 = ROWS as f32 / 2.0;
+        let faces_left: bool = rng.unit() < 0.5;
+        let wear: usize = rng.index(9);
+        let girth =
+            |at: usize| -> f32 { 2.0 + 8.5 * (std::f32::consts::PI * (at as f32 / LENGTH as f32).powf(0.7)).sin() };
+
+        for at in 0..LENGTH {
+            let col: usize = if faces_left { BOW + at } else { BOW + LENGTH - 1 - at };
+            let half: f32 = girth(at);
+            for (side, lag) in [(-1.0, 0), (1.0, 4)] {
+                if (at + wear + lag) % 9 > 2 {
+                    Self::stamp(solid, Vec2::new(col as f32 + 0.5, keel + side * half), 0.75);
+                }
+            }
+            if at % 8 == 5 {
+                let reach: i32 = half as i32;
+                for off in (-reach..=reach).filter(|o: &i32| o.abs() > 2 && rng.unit() < 0.8) {
+                    Self::fill(solid, col, (keel as i32 + off) as usize);
+                }
+            }
+        }
+    }
+
+    /// Lays rings of rocks one inside another, each broken in other places.
+    fn nest_rings(solid: &mut [bool], rng: &mut Rng) {
+        const STEPS: usize = 160;
+
+        let middle: Vec2 = Vec2::new(COLS as f32, ROWS as f32) / 2.0;
+        for radius in [Vec2::new(8.0, 6.0), Vec2::new(15.0, 9.5), Vec2::new(22.0, 13.0)] {
+            let turn: f32 = rng.unit() * TAU;
+            for step in (0..STEPS).filter(|s: &usize| s % 40 < 27) {
+                let dir: Vec2 = from_angle(turn + TAU * step as f32 / STEPS as f32);
+                Self::stamp(solid, middle + Vec2::new(dir.x * radius.x, dir.y * radius.y), 0.6);
             }
         }
     }
@@ -373,6 +539,27 @@ mod tests {
 
             let covered: usize = arena.rocks.iter().map(|r: &Rock| if r.large { 4 } else { 1 }).sum();
             assert_eq!(covered, walls, "map {seed}");
+        }
+    }
+
+    #[test]
+    fn every_shape_of_map_can_be_crossed_and_is_unlike_the_others() {
+        for shape in Shape::ALL {
+            let mut most: usize = 0;
+            for seed in 0..200 {
+                let arena: Arena = Arena::shaped(shape, &mut Rng::new(seed));
+                let flow: FlowField = FlowField::new(&arena, center());
+                assert!(!arena.blocked(center(), CELL * 4.0), "{shape:?} {seed}");
+                for cell in arena.cells(false) {
+                    let (col, row): (i32, i32) = Arena::cell_of(cell);
+                    assert_ne!(flow.distance_at(col, row), u32::MAX, "{shape:?} {seed}");
+                }
+
+                let walls: usize = arena.cells(true).count();
+                assert!(walls < COLS * ROWS / 3, "{shape:?} {seed} has {walls} walls");
+                most = most.max(walls);
+            }
+            assert_eq!(most < 60, shape == Shape::Open, "{shape:?} has up to {most} walls");
         }
     }
 

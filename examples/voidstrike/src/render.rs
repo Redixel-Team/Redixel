@@ -4,17 +4,19 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 
 use crate::{
     arena::{self, CELL},
-    art::{Art, Sprite, THEMES},
+    art::{Art, Place, Sprite},
     common::{
-        ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, BOSS_EVERY, ENEMY_BULLET_SIZE, PIXEL,
-        PLAYER_SIZE, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
+        ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, PIXEL, PLAYER_SIZE,
+        Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, Mode},
+    genesis::Weather,
+    sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
-    world::{Asteroid, Pickup, Player, World},
+    world::{Asteroid, HOLE_CORE, Pickup, Player, World},
 };
 
 /// The backdrop, from the farthest layer to the nearest, and how fast each
@@ -29,6 +31,9 @@ const DEBRIS: (Layer, f32) = (Layer(-1), 0.65);
 /// fast they run along it.
 const FENCE_DASH: f32 = 48.0;
 const FENCE_SPEED: f32 = 36.0;
+
+/// How dark it gets out of the ship's sight.
+const DARKEST: f32 = 246.0 / 255.0;
 
 /// How big a glow, a ball of energy, a lick of fire and a portal usually are.
 const GLOW_SIZE: f32 = 33.0 * PIXEL;
@@ -52,40 +57,33 @@ const SLUG_SIZE: f32 = 12.0;
 /// How often crawling enemies take a step, in seconds.
 const STEP_TIME: f32 = 0.2;
 
-/// Which sector a wave is fought in.
-pub fn theme_of(wave: u32) -> usize {
-    (wave.saturating_sub(1) / BOSS_EVERY) as usize % THEMES.len()
-}
-
 /// Draws the map and everything on it, as seen through a `view` that shows
 /// `visible` of it. Lights share one run of additive draws under the ships and
 /// another over them.
 pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
-    let ship: Ship = world.loadout.ship;
-    let theme: usize = theme_of(world.wave);
-    draw_backdrop(canvas, art, theme, view, visible);
+    let place: &Place = art.place(world.wave);
+    draw_backdrop(canvas, art, place, view, visible);
 
     canvas.camera(Layer::WORLD, view);
     canvas.layer(Layer::WORLD);
-    draw_rocks(world, canvas, art, theme, view, visible);
-    draw_fence(world, canvas, theme);
+    draw_rocks(world, canvas, place, view, visible);
+    draw_fence(world, canvas, place);
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
     }
 
-    canvas.blend(Blend::Additive);
-    draw_warnings(world, canvas, art);
-    world.fx.draw_lights(canvas, art, ship);
-    for decoy in &world.decoys {
-        let tint: Color = opaque(world.ship_color()).with_alpha(0.7);
-        canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
+    if let Some(hole) = world.hole {
+        draw_hole(canvas, art, hole, world.time);
     }
-    draw_auras(world, canvas, art);
-    for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
-        draw_wards(world, canvas, enemy);
-        draw_armor(canvas, enemy, world.time);
+    for mine in &world.mines {
+        let lit: bool = (world.time * 1.5 + mine.x * 0.013).fract() < 0.4;
+        canvas.image(art.mine(lit), *mine, 1.0, Color::WHITE);
     }
-    canvas.blend(Blend::Alpha);
+
+    let dark: bool = world.rule() == Some(Rule::Darkness);
+    if !dark {
+        draw_lights(world, canvas, art);
+    }
 
     for enemy in &world.enemies {
         draw_enemy(world, canvas, art, enemy);
@@ -99,6 +97,11 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     draw_player(world, canvas, art);
     for asteroid in &world.asteroids {
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
+    }
+    if dark {
+        draw_darkness(canvas, art, world.player.pos, view, visible);
+        draw_lights(world, canvas, art);
+        draw_eyes(world, canvas);
     }
 
     for bullet in world.bullets.iter().filter(|b: &&Bullet| is_missile(b)) {
@@ -121,12 +124,104 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         }
         draw_bullet(canvas, art, bullet, world.time);
     }
+    draw_weather(canvas, place.weather, view, visible, world.time);
     canvas.blend(Blend::Alpha);
     world.fx.draw_popups(canvas);
 }
 
+/// Draws the lights under the ships: warnings, explosions and auras.
+fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art) {
+    let ship: Ship = world.loadout.ship;
+
+    canvas.blend(Blend::Additive);
+    draw_warnings(world, canvas, art);
+    world.fx.draw_lights(canvas, art, ship);
+    for decoy in &world.decoys {
+        let tint: Color = opaque(world.ship_color()).with_alpha(0.7);
+        canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
+    }
+    draw_auras(world, canvas, art);
+    for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
+        draw_wards(world, canvas, enemy);
+        draw_armor(canvas, enemy, world.time);
+    }
+    canvas.blend(Blend::Alpha);
+}
+
+/// Draws a black hole, and what it draws in from all around.
+fn draw_hole(canvas: &mut Canvas, art: &Art, hole: Vec2, time: f32) {
+    const SPECKS: usize = 60;
+    const REACH: f32 = 380.0;
+
+    canvas.blend(Blend::Additive);
+    draw_glow(canvas, art, hole, 2.8, Color::rgba(0.4, 0.1, 0.9, 0.4));
+    for i in 0..SPECKS {
+        let own: f32 = i as f32 * 0.618;
+        let fallen: f32 = (time * 0.3 + own).fract();
+        let away: f32 = HOLE_CORE + REACH * (1.0 - fallen).powi(2);
+        let spot: Vec2 = from_angle(own * TAU * 5.0 + fallen * 4.5) * away;
+        canvas.square(hole + spot, 2.0 * PIXEL, Color::rgba(0.6, 0.3, 1.0, fallen));
+    }
+    canvas.blend(Blend::Alpha);
+    canvas.image(art.hole(time), hole, 1.0, Color::WHITE);
+}
+
+/// Hides everything but what is around the `ship`.
+fn draw_darkness(canvas: &mut Canvas, art: &Art, ship: Vec2, view: Camera2d, visible: Vec2) {
+    let size: Vec2 = art.darkness.size;
+    let corner: Vec2 = snapped(ship - size / 2.0);
+    let far: Vec2 = visible + size + Vec2::splat(2.0 * ship.length() + view.position.length());
+    let black: Color = Color::rgba(0.0, 0.0, 0.0, DARKEST);
+
+    canvas.image_at(&art.darkness, corner, size, Color::WHITE);
+    for side in [-far.y, size.y] {
+        canvas.rect(corner + Vec2::new(-far.x, side), Vec2::new(size.x + 2.0 * far.x, far.y), black);
+    }
+    for side in [-far.x, size.x] {
+        canvas.rect(corner + Vec2::X * side, Vec2::new(far.x, size.y), black);
+    }
+}
+
+/// Draws the eyes of enemies, glowing in the dark.
+fn draw_eyes(world: &World, canvas: &mut Canvas) {
+    canvas.blend(Blend::Additive);
+    for enemy in world.enemies.iter().filter(|e: &&Enemy| !e.kind.is_rooted()) {
+        let size: f32 = enemy.kind.stats().size;
+        let eye: f32 = if enemy.kind.is_boss() { 4.0 } else { 2.0 } * PIXEL;
+        for side in [-1.0, 1.0] {
+            let spot: Vec2 = enemy.pos + Vec2::new(side * size * 0.2, -size * 0.1);
+            canvas.square(spot, eye, opaque(enemy.kind.stats().color));
+        }
+    }
+    canvas.blend(Blend::Alpha);
+}
+
+/// Draws what drifts through a sector: near things faster than far ones.
+fn draw_weather(canvas: &mut Canvas, (weather, accent): (Weather, Rgb), view: Camera2d, visible: Vec2, time: f32) {
+    let (count, drift, size, color): (usize, Vec2, Vec2, Rgb) = match weather {
+        Weather::Clear => return,
+        Weather::Snow => (110, Vec2::new(-40.0, 90.0), Vec2::ONE, (230, 240, 255)),
+        Weather::Embers => (80, Vec2::new(30.0, -110.0), Vec2::ONE, (255, 140, 50)),
+        Weather::Dust => (110, Vec2::new(-260.0, 24.0), Vec2::new(2.0, 1.0), accent),
+        Weather::Spores => (50, Vec2::new(20.0, -24.0), Vec2::splat(2.0), accent),
+        Weather::Rain => (90, Vec2::new(-90.0, 900.0), Vec2::new(1.0, 7.0), (140, 180, 230)),
+    };
+
+    let area: Vec2 = visible + Vec2::splat(60.0);
+    for i in 0..count {
+        let own = |factor: f32| -> f32 { (i as f32 * factor).fract() };
+        let near: f32 = 0.6 + 0.8 * own(0.367);
+        let sway: Vec2 = from_angle(time * (0.6 + own(0.71)) + own(0.23) * TAU) * 14.0;
+        let free: Vec2 = Vec2::new(own(0.618) * area.x, own(0.7549) * area.y) + drift * (time * near) + sway;
+        let seen: Vec2 = free - view.position * near;
+        let spot: Vec2 = Vec2::new(seen.x.rem_euclid(area.x), seen.y.rem_euclid(area.y)) - area / 2.0;
+        let faint: f32 = 0.15 + 0.4 * own(0.911);
+        canvas.rect(snapped(view.position + spot), size * PIXEL, opaque(color).with_alpha(faint));
+    }
+}
+
 /// Draws space: a nebula, whatever hangs in front of it, and the stars.
-fn draw_backdrop(canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, visible: Vec2) {
+fn draw_backdrop(canvas: &mut Canvas, art: &Art, place: &Place, view: Camera2d, visible: Vec2) {
     let far_view = |canvas: &mut Canvas, (layer, pace): (Layer, f32)| -> Camera2d {
         let camera: Camera2d = Camera2d {
             position: snapped(VIEW_SIZE / 2.0 + (view.position - arena::center()) * pace),
@@ -138,11 +233,11 @@ fn draw_backdrop(canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, v
     };
 
     let camera: Camera2d = far_view(canvas, NEBULA);
-    draw_tiled(canvas, art.nebula(theme), camera, visible, Color::WHITE);
+    draw_tiled(canvas, &place.nebula, camera, visible, Color::WHITE);
 
     far_view(canvas, SCENERY);
-    let (scenery, pos): (&Sprite, Vec2) = art.scenery(theme);
-    canvas.image(scenery, pos, 1.0, Color::WHITE);
+    let (scenery, pos): &(Sprite, Vec2) = &place.scenery;
+    canvas.image(scenery, *pos, 1.0, Color::WHITE);
 
     let camera: Camera2d = far_view(canvas, FAR_STARS);
     draw_tiled(canvas, &art.stars_far, camera, visible, Color::WHITE);
@@ -154,7 +249,7 @@ fn draw_backdrop(canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, v
         &art.debris,
         camera,
         visible,
-        THEMES[theme].edge.lerp(Color::WHITE, 0.15).with_alpha(0.5),
+        place.edge.lerp(Color::WHITE, 0.15).with_alpha(0.5),
     );
 }
 
@@ -175,21 +270,17 @@ fn draw_tiled(canvas: &mut Canvas, sprite: &Sprite, camera: Camera2d, visible: V
 }
 
 /// Draws the rocks in view, each look of them in a single run.
-fn draw_rocks(world: &World, canvas: &mut Canvas, art: &Art, theme: usize, view: Camera2d, visible: Vec2) {
+fn draw_rocks(world: &World, canvas: &mut Canvas, place: &Place, view: Camera2d, visible: Vec2) {
     let half: Vec2 = visible / 2.0 + Vec2::splat(2.0 * CELL);
 
     for large in [true, false] {
-        let looks: &[Sprite] = art.rocks(theme, large);
+        let looks: &[Sprite] = place.rocks(large);
         for (look, sprite) in looks.iter().enumerate() {
             for rock in &world.arena.rocks {
                 let gap: Vec2 = (rock.center - view.position).abs();
                 let in_view: bool = gap.x < half.x && gap.y < half.y;
                 if in_view && rock.large == large && rock.variant % looks.len() == look {
-                    let drift: Vec2 = if THEMES[theme].loose {
-                        scatter(rock.variant)
-                    } else {
-                        Vec2::ZERO
-                    };
+                    let drift: Vec2 = if place.loose { scatter(rock.variant) } else { Vec2::ZERO };
                     canvas.image(sprite, rock.center + drift, 1.0, Color::WHITE);
                 }
             }
@@ -205,8 +296,8 @@ fn scatter(seed: usize) -> Vec2 {
 
 /// Draws the energy fence around the map: a faint line with brighter dashes
 /// running along it.
-fn draw_fence(world: &World, canvas: &mut Canvas, theme: usize) {
-    let edge: Color = THEMES[theme].edge;
+fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place) {
+    let edge: Color = place.edge;
     let start: f32 = ((world.time * FENCE_SPEED) % FENCE_DASH / PIXEL).floor() * PIXEL - FENCE_DASH;
 
     for (along, across, length, inset) in [
@@ -246,6 +337,24 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
         canvas.ring(asteroid.pos, reach, Color::rgba(1.0, 0.3, 0.1, 0.6));
         canvas.ring(asteroid.pos, reach * left, Color::rgba(1.0, 0.6, 0.2, 0.9));
         draw_asteroid_trail(canvas, art, asteroid, world.time);
+    }
+
+    for hazard in &world.hazards {
+        let left: f32 = (hazard.timer / hazard.lead).clamp(0.0, 1.0);
+        let color: Color = if hazard.bolt {
+            Color::rgb(0.5, 0.7, 1.0)
+        } else {
+            Color::rgb(1.0, 0.45, 0.12)
+        };
+        draw_glow(
+            canvas,
+            art,
+            hazard.pos,
+            hazard.radius / 50.0,
+            color.with_alpha(0.35 * (1.0 - left)),
+        );
+        canvas.ring(hazard.pos, hazard.radius, color.with_alpha(0.55));
+        canvas.ring(hazard.pos, hazard.radius * left, color.with_alpha(0.9));
     }
 
     for enemy in &world.enemies {

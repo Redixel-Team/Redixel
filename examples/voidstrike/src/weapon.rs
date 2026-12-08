@@ -282,6 +282,7 @@ pub struct Split {
 /// - `ghost`: flies through walls.
 /// - `well`: pulls enemies in rather than hitting them.
 /// - `charged`: swallows enemy bullets unharmed.
+/// - `forks`: how many more of it there are once it splits in flight, if it does.
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -309,6 +310,7 @@ pub struct Bullet {
     pub ghost:        bool,
     pub well:         bool,
     pub charged:      bool,
+    pub forks:        u32,
     pub struck:       Vec<u32>,
     pub destroyed:    bool,
 }
@@ -347,6 +349,7 @@ impl Bullet {
             ghost: false,
             well: false,
             charged: false,
+            forks: 0,
             struck: Vec::new(),
             destroyed: false,
         }

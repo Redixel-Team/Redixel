@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use redixel::prelude::Vec2;
 
 use crate::{
-    arena::{Arena, FlowField, Slide, center},
+    arena::{Arena, CELL, FlowField, Slide, center},
     common::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
@@ -11,14 +11,16 @@ use crate::{
         COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, FINAL_WAVE, GUARD_RADIUS, GUARD_SPEED,
         HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE,
         PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE,
-        SPAWN_MIN_DISTANCE, SPAWN_WARNING, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY, WEAPON_PICKUP_INTERVAL,
-        WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
+        SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY,
+        WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
     },
-    deck::{self, Card},
+    deck::{self, Card, Tier},
     effects::{Effects, ParticleProps},
     enemy::{
-        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity, plan_wave,
+        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
+        plan_wave, toughness,
     },
+    sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
@@ -27,6 +29,7 @@ use crate::{
 const HEAL_COLOR: Rgb = (110, 255, 140);
 const EXHAUST_COLOR: Rgb = (255, 150, 60);
 const VENOM_COLOR: Rgb = (150, 255, 90);
+const BOLT_COLOR: Rgb = (190, 220, 255);
 
 /// What the player's own charged shot does to it, turned against it.
 const MIMIC_DAMAGE: f32 = 18.0;
@@ -53,6 +56,54 @@ const EGG_REACH: (f32, f32) = (90.0, 420.0);
 /// How much of a hive an egg heals as it hatches, and what comes out of it.
 const EGG_HEAL: f32 = 0.01;
 const EGG_BROOD: usize = 2;
+
+/// How quickly the ship gets up to speed and stops, as a rule and on ice.
+const GRIP: f32 = 15.0;
+const ICE_GRIP: f32 = 3.2;
+
+/// How far away a black hole is from the middle of the map, how far it reaches, how
+/// fast it pulls in what is about to fall, and what it does in there: to the ship,
+/// and to the share of an enemy's health each second.
+const HOLE_AWAY: (f32, f32) = (560.0, 1100.0);
+const HOLE_REACH: f32 = 640.0;
+const HOLE_PULL: f32 = 215.0;
+pub const HOLE_CORE: f32 = 45.0;
+const HOLE_DAMAGE: f32 = 14.0;
+const HOLE_GRIND: f32 = 0.4;
+
+/// How close an enemy has to get for a black hole not to let go of it, and how fast
+/// it is drawn in until then, as a share of its own speed.
+const HOLE_GRASP: f32 = 190.0;
+const HOLE_LEEWAY: f32 = 0.75;
+
+/// How many mines there are, how big they are, how often another shows up, and what
+/// they do to the ship and, before growing along with it, to enemies.
+const MINES: usize = 16;
+const MINE_SIZE: f32 = 33.0;
+const MINE_INTERVAL: f32 = 4.0;
+const MINE_DAMAGE: (f32, f32) = (15.0, 45.0);
+
+/// How often lightning strikes, how long after its warning, how much around it is
+/// hit, and what it does to the ship and to enemies.
+const STORM_INTERVAL: f32 = 1.0;
+const STORM_WARNING: f32 = 0.95;
+const STORM_RADIUS: f32 = 80.0;
+const STORM_DAMAGE: (f32, f32) = (14.0, 30.0);
+
+/// How many more enemies, as a share, a swarm has, and how tough each is.
+const SWARM_SHARE: f32 = 0.75;
+const SWARM_HEALTH: f32 = 0.5;
+
+/// How much each mutation does every time over: how much faster enemies get, how
+/// much health they get back each second, and how hard they explode.
+const FRENZY: f32 = 0.12;
+const REGROWTH: f32 = 0.01;
+const VOLATILE_DAMAGE: f32 = 7.0;
+const VOLATILE_RADIUS: f32 = 75.0;
+const VOLATILE_FUSE: f32 = 0.7;
+
+/// The most of a mutation there is to feel.
+const MUTATION_LIMIT: u32 = 3;
 
 /// What the player wants to do this step. `aim` is an arena position. `swap` is
 /// only set on the step it is asked for.
@@ -268,10 +319,22 @@ pub struct Blast {
     pub color:         Rgb,
 }
 
+/// Somewhere about to be hit: by lightning if `bolt`, or else by what is left of an
+/// enemy. `lead` is how long the warning lasts in all.
+pub struct Hazard {
+    pub pos:    Vec2,
+    pub timer:  f32,
+    pub lead:   f32,
+    pub radius: f32,
+    pub damage: (f32, f32),
+    pub bolt:   bool,
+}
+
 /// One run: the whole simulation, with no knowledge of windows, input devices
 /// or audio. The game feeds it a [`PlayerInput`] and reads back state and cues.
 ///
 /// `hurt` fades from 1 to 0 after the player is hit, for the screen to react to.
+/// `voyage` is set beyond known space, as may be `hole`, where a black hole is.
 pub struct World {
     pub arena:         Arena,
     pub player:        Player,
@@ -282,6 +345,10 @@ pub struct World {
     pub asteroids:     Vec<Asteroid>,
     pub blasts:        Vec<Blast>,
     pub decoys:        Vec<Decoy>,
+    pub hazards:       Vec<Hazard>,
+    pub mines:         Vec<Vec2>,
+    pub hole:          Option<Vec2>,
+    pub voyage:        Option<Voyage>,
     pub fx:            Effects,
     pub loadout:       Loadout,
     pub cues:          Vec<Cue>,
@@ -303,6 +370,7 @@ pub struct World {
     clear_timer:       f32,
     weapon_timer:      f32,
     trail_timer:       f32,
+    rule_timer:        f32,
     next_id:           u32,
 }
 
@@ -310,10 +378,25 @@ impl World {
     /// Sets up a run in `ship` at wave `wave`, determined entirely by `seed` and
     /// the inputs.
     pub fn new(seed: u64, ship: Ship, wave: u32) -> Self {
+        let mut world: Self = Self::blank(seed, ship);
+        world.start_wave(wave);
+        world
+    }
+
+    /// Sets up a run beyond known space.
+    pub fn beyond(seed: u64, ship: Ship) -> Self {
+        let mut world: Self = Self::blank(seed, ship);
+        let sector: Sector = Sector::first(&mut world.rng);
+        world.embark(sector);
+        world.start_wave(1);
+        world
+    }
+
+    fn blank(seed: u64, ship: Ship) -> Self {
         let arena: Arena = Arena::open();
         let flow: FlowField = FlowField::new(&arena, center());
 
-        let mut world: Self = Self {
+        Self {
             arena,
             player: Player::new(ship),
             enemies: Vec::new(),
@@ -323,6 +406,10 @@ impl World {
             asteroids: Vec::new(),
             blasts: Vec::new(),
             decoys: Vec::new(),
+            hazards: Vec::new(),
+            mines: Vec::new(),
+            hole: None,
+            voyage: None,
             fx: Effects::new(),
             loadout: Loadout::new(ship),
             cues: Vec::new(),
@@ -344,11 +431,38 @@ impl World {
             clear_timer: 0.0,
             weapon_timer: WEAPON_PICKUP_INTERVAL / 2.0,
             trail_timer: 0.0,
+            rule_timer: 0.0,
             next_id: 0,
-        };
+        }
+    }
 
-        world.start_wave(wave);
-        world
+    /// Sets course for a sector beyond known space.
+    pub fn embark(&mut self, sector: Sector) {
+        match &mut self.voyage {
+            Some(voyage) => voyage.enter(sector),
+            None => self.voyage = Some(Voyage::new(sector)),
+        }
+    }
+
+    /// Whether there is a way to choose, now that the boss of a sector is down.
+    pub fn at_crossroads(&self) -> bool {
+        self.event == WaveEvent::Boss && (self.voyage.is_some() || self.wave >= FINAL_WAVE)
+    }
+
+    /// The ways on from there.
+    pub fn routes(&mut self) -> [Sector; 2] {
+        Sector::routes(Sector::number_of(self.wave + 1), &mut self.rng)
+    }
+
+    /// What is different about the current sector.
+    pub fn rule(&self) -> Option<Rule> {
+        self.voyage.as_ref().map(|v: &Voyage| v.sector.rule)
+    }
+
+    /// How far enemies have mutated a certain way.
+    fn mutated(&self, mutation: Mutation) -> f32 {
+        let level: u32 = self.voyage.as_ref().map_or(0, |v: &Voyage| v.level(mutation));
+        level.min(MUTATION_LIMIT) as f32
     }
 
     /// Jumps to a new map and begins wave `wave` there. What was left lying
@@ -370,13 +484,24 @@ impl World {
         self.asteroids.clear();
         self.decoys.clear();
         self.blasts.clear();
+        self.hazards.clear();
+        self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
+        if self.rule() == Some(Rule::Swarm) {
+            let common: Vec<EnemyKind> = roster.iter().copied().filter(|k: &EnemyKind| !k.is_boss()).collect();
+            for _ in 0..(common.len() as f32 * SWARM_SHARE) as usize {
+                roster.push(common[self.rng.index(common.len())]);
+            }
+        }
         roster.reverse();
         self.event = event;
         self.queue = roster;
 
-        self.arena = Arena::random(&mut self.rng);
+        self.arena = match &self.voyage {
+            Some(voyage) => Arena::shaped(voyage.sector.shape, &mut self.rng),
+            None => Arena::random(&mut self.rng),
+        };
         self.player.pos = center();
         self.player.vel = Vec2::ZERO;
         self.player.failsafe = true;
@@ -389,6 +514,29 @@ impl World {
             pickup.pos = center() + from_angle(TAU * i as f32 / count - TAU / 4.0) * 120.0;
             pickup.life = WEAPON_PICKUP_LIFE;
         }
+        self.lay_rule();
+    }
+
+    /// Puts whatever the sector is known for on the map.
+    fn lay_rule(&mut self) {
+        self.rule_timer = STORM_INTERVAL * 3.0;
+        self.hole = None;
+        match self.rule() {
+            Some(Rule::BlackHole) => {
+                let roomy = |cell: &Vec2| -> bool { !self.arena.blocked(*cell, 3.0 * CELL) };
+                let spots: Vec<Vec2> = self
+                    .arena
+                    .cells(false)
+                    .filter(|cell: &Vec2| (HOLE_AWAY.0..HOLE_AWAY.1).contains(&(*cell - center()).length()))
+                    .filter(roomy)
+                    .collect();
+                if !spots.is_empty() {
+                    self.hole = Some(spots[self.rng.index(spots.len())]);
+                }
+            }
+            Some(Rule::Mines) => (0..MINES).for_each(|_: usize| self.lay_mine()),
+            _ => {}
+        }
     }
 
     /// The color of everything the ship itself gives off.
@@ -398,7 +546,7 @@ impl World {
 
     /// Whether the wave just cleared is the one that wins the game.
     pub fn victorious(&self) -> bool {
-        self.wave == FINAL_WAVE && self.wave_cleared()
+        self.voyage.is_none() && self.wave == FINAL_WAVE && self.wave_cleared()
     }
 
     /// Rewards the wave just cleared.
@@ -415,8 +563,9 @@ impl World {
 
     /// The cards to choose from after the wave just cleared.
     pub fn deal(&mut self) -> Vec<Card> {
-        let boss: bool = self.event == WaveEvent::Boss;
-        deck::deal(&self.loadout, self.player.special, boss, &mut self.rng)
+        let best: Tier = self.voyage.as_ref().map_or(Tier::Void, |v: &Voyage| v.sector.prize);
+        let prize: Option<Tier> = (self.event == WaveEvent::Boss).then_some(best);
+        deck::deal(&self.loadout, self.player.special, prize, &mut self.rng)
     }
 
     /// Plays one of them.
@@ -541,6 +690,8 @@ impl World {
         self.step_spawns(dt, trail_due);
         self.step_asteroids(dt, trail_due);
         self.step_decoys(dt);
+        self.step_rule(dt);
+        self.step_hazards(dt);
         self.step_pickups(dt);
         self.step_player(dt, input, trail_due);
         self.step_enemies(dt, trail_due);
@@ -552,6 +703,7 @@ impl World {
         if done && !self.wave_clearing() {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.asteroids.clear();
+            self.hazards.clear();
         }
         self.clear_timer = if done { self.clear_timer + dt } else { 0.0 };
     }
@@ -644,7 +796,7 @@ impl World {
     fn step_spawns(&mut self, dt: f32, trail_due: bool) {
         self.spawn_timer -= dt;
         if self.spawn_timer <= 0.0
-            && self.enemies.len() + self.portals.len() < self.event.max_alive(self.wave)
+            && self.enemies.len() + self.portals.len() < self.max_alive()
             && let Some(kind) = self.queue.pop()
         {
             self.spawn_timer = if self.event == WaveEvent::Swarm {
@@ -673,6 +825,16 @@ impl World {
         }
     }
 
+    /// How many enemies may be around at once.
+    fn max_alive(&self) -> usize {
+        let extra: usize = if self.rule() == Some(Rule::Swarm) {
+            SWARM_EXTRA
+        } else {
+            0
+        };
+        self.event.max_alive(self.wave) + extra
+    }
+
     fn open_portal(&mut self, kind: EnemyKind) {
         let pos: Vec2 = self.free_spot();
         self.portals.push(Portal {
@@ -688,6 +850,10 @@ impl World {
         if self.event == WaveEvent::Elite || (common && self.rng.unit() < elite_chance(self.wave)) {
             enemy.promote();
         }
+        if common && self.rule() == Some(Rule::Swarm) {
+            enemy.sicken(SWARM_HEALTH);
+        }
+        enemy.hasten(FRENZY * self.mutated(Mutation::Frenzy));
 
         let pylons: usize = if kind == EnemyKind::Nemesis {
             FINAL_PYLONS
@@ -765,6 +931,152 @@ impl World {
                 enemy_damage:  BURSTER_ENEMY_DAMAGE,
                 player_damage: ASTEROID_DAMAGE,
                 color:         EXHAUST_COLOR,
+            });
+        }
+    }
+
+    /// Runs whatever the sector is known for.
+    fn step_rule(&mut self, dt: f32) {
+        if self.wave_clearing() {
+            return;
+        }
+        match self.rule() {
+            Some(Rule::BlackHole) => self.step_hole(dt),
+            Some(Rule::Mines) => self.step_mines(dt),
+            Some(Rule::Storm) => self.step_storm(dt),
+            _ => {}
+        }
+    }
+
+    /// Pulls everything but bosses, and what is stuck, into the black hole, and
+    /// grinds down whatever gets there.
+    fn step_hole(&mut self, dt: f32) {
+        let Some(hole) = self.hole else { return };
+        let pull = |pos: Vec2| -> Vec2 {
+            let gap: Vec2 = hole - pos;
+            let near: f32 = (1.0 - gap.length() / HOLE_REACH).max(0.0);
+            gap.normalise() * (HOLE_PULL * near.sqrt()).min(gap.length() / dt.max(0.001))
+        };
+        let inside = |pos: Vec2| -> bool { (pos - hole).length() < HOLE_CORE };
+
+        let drawn: Vec2 = pull(self.player.pos) * dt;
+        self.player.pos = self.arena.slide(self.player.pos, PLAYER_SIZE, drawn).pos;
+        for enemy in &mut self.enemies {
+            if enemy.kind.is_boss() || enemy.kind.is_rooted() {
+                continue;
+            }
+            let close: bool = (hole - enemy.pos).length() < HOLE_GRASP;
+            let drawn: Vec2 = pull(enemy.pos);
+            let most: f32 = enemy.kind.stats().speed * HOLE_LEEWAY;
+            let eased: f32 = if close {
+                1.0
+            } else {
+                (most / drawn.length().max(1.0)).min(1.0)
+            };
+            enemy.shift(&self.arena, drawn * (eased * dt));
+            if inside(enemy.pos) {
+                enemy.hurt(enemy.max_health * HOLE_GRIND * dt, hole);
+            }
+        }
+        for bullet in &mut self.bullets {
+            bullet.vel += pull(bullet.pos) * (2.0 * dt);
+            bullet.destroyed |= inside(bullet.pos);
+        }
+        if inside(self.player.pos) {
+            self.hurt_player(HOLE_DAMAGE);
+        }
+    }
+
+    /// Puts a mine somewhere out of the ship's way, if there is room for it.
+    fn lay_mine(&mut self) {
+        let Some(spot) = self.spot_around(self.player.pos, (SPAWN_MIN_DISTANCE, f32::MAX)) else {
+            return;
+        };
+        if self.mines.iter().all(|m: &Vec2| (*m - spot).length() > 2.0 * CELL) {
+            self.mines.push(spot);
+        }
+    }
+
+    /// Sets off the mines something runs into, and lays others in their place.
+    fn step_mines(&mut self, dt: f32) {
+        self.rule_timer -= dt;
+        if self.rule_timer <= 0.0 {
+            self.rule_timer = MINE_INTERVAL;
+            if self.mines.len() < MINES {
+                self.lay_mine();
+            }
+        }
+
+        let ship: Vec2 = self.player.pos;
+        let bullets: &mut Vec<Bullet> = &mut self.bullets;
+        let touched = |mine: &mut Vec2| -> bool {
+            let shot: Option<&mut Bullet> = bullets
+                .iter_mut()
+                .find(|b: &&mut Bullet| !b.well && squares_overlap(b.pos, b.size, *mine, MINE_SIZE));
+            let hit: bool = shot.is_some();
+            if let Some(bullet) = shot {
+                bullet.destroyed |= bullet.pierce == 0;
+            }
+            hit || squares_overlap(ship, PLAYER_SIZE, *mine, MINE_SIZE)
+        };
+        let spent: Vec<Vec2> = self.mines.extract_if(.., touched).collect();
+        for mine in spent {
+            self.set_off(mine);
+        }
+    }
+
+    fn set_off(&mut self, mine: Vec2) {
+        self.blasts.push(Blast {
+            pos:           mine,
+            radius:        BLAST_RADIUS,
+            enemy_damage:  MINE_DAMAGE.1 * toughness(self.wave),
+            player_damage: MINE_DAMAGE.0,
+            color:         EXHAUST_COLOR,
+        });
+    }
+
+    /// Calls lightning down, half of it where the ship is headed.
+    fn step_storm(&mut self, dt: f32) {
+        self.rule_timer -= dt;
+        if self.rule_timer > 0.0 {
+            return;
+        }
+
+        self.rule_timer = STORM_INTERVAL;
+        let jitter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 60.0;
+        let away: Vec2 = from_angle(self.rng.unit() * TAU) * (150.0 + 350.0 * self.rng.unit());
+        for pos in [self.player.pos + self.player.vel * 0.4 + jitter, self.player.pos + away] {
+            self.hazards.push(Hazard {
+                pos,
+                timer: STORM_WARNING,
+                lead: STORM_WARNING,
+                radius: STORM_RADIUS,
+                damage: (STORM_DAMAGE.0, STORM_DAMAGE.1 * toughness(self.wave)),
+                bolt: true,
+            });
+        }
+    }
+
+    fn step_hazards(&mut self, dt: f32) {
+        for hazard in &mut self.hazards {
+            hazard.timer -= dt;
+        }
+
+        let due: Vec<Hazard> = self.hazards.extract_if(.., |h: &mut Hazard| h.timer <= 0.0).collect();
+        for hazard in due {
+            let color: Rgb = if hazard.bolt { BOLT_COLOR } else { EXHAUST_COLOR };
+            if hazard.bolt {
+                for lean in [-60.0, 45.0] {
+                    self.fx
+                        .spawn_beam(hazard.pos + Vec2::new(lean, -760.0), hazard.pos, color);
+                }
+            }
+            self.blasts.push(Blast {
+                pos: hazard.pos,
+                radius: hazard.radius,
+                enemy_damage: hazard.damage.1,
+                player_damage: hazard.damage.0,
+                color,
             });
         }
     }
@@ -865,7 +1177,8 @@ impl World {
             _ => BOOST_SPEED,
         };
         let speed: f32 = self.loadout.ship.stats().speed * faster;
-        self.player.vel = self.player.vel.lerp(dir * speed, (dt * 15.0).min(1.0));
+        let grip: f32 = if self.rule() == Some(Rule::Ice) { ICE_GRIP } else { GRIP };
+        self.player.vel = self.player.vel.lerp(dir * speed, (dt * grip).min(1.0));
         if input.shoot && self.player.shoot_cooldown <= 0.0 && !self.player.charging() {
             self.shoot();
         }
@@ -1159,6 +1472,8 @@ impl World {
         let mut sniped: bool = false;
         self.count_wards();
         let guarding: bool = self.loadout.ship == Ship::Bulwark && self.player.boosting;
+        let regrowth: f32 = REGROWTH * self.mutated(Mutation::Regrowth);
+        let forks: u32 = self.mutated(Mutation::Forking) as u32;
 
         for enemy in &mut self.enemies {
             let stats: EnemyStats = enemy.kind.stats();
@@ -1179,13 +1494,17 @@ impl World {
                 crashes.push(enemy.pos);
             }
             for vel in intent.shots {
-                self.bullets.push(Bullet::hostile(enemy.pos, vel, stats.shot_damage));
+                self.bullets.push(Bullet {
+                    forks: if enemy.kind.is_boss() { 0 } else { forks },
+                    ..Bullet::hostile(enemy.pos, vel, stats.shot_damage)
+                });
             }
 
             let eaten: f32 = if enemy.venom_time > 0.0 { enemy.venom } else { 0.0 };
             enemy.venom = eaten;
             let burning: f32 = if enemy.burn > 0.0 { BURN_DAMAGE } else { 0.0 };
             enemy.hurt((burning + eaten) * dt, enemy.pos);
+            enemy.regrow(regrowth, dt);
             if trail_due && eaten > 0.0 {
                 let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
                 self.fx.spawn_spark(enemy.pos, drift, VENOM_COLOR, 0.4, 6.0);
@@ -1345,6 +1664,12 @@ impl World {
             self.hurt_player(blast.player_damage);
         }
 
+        let caught = |mine: &mut Vec2| -> bool { (*mine - blast.pos).length() < blast.radius + MINE_SIZE / 2.0 };
+        let caught: Vec<Vec2> = self.mines.extract_if(.., caught).collect();
+        for mine in caught {
+            self.set_off(mine);
+        }
+
         self.fx.add_shake(blast.radius * 0.07);
         self.fx.spawn_ring(blast.pos, blast.radius, blast.color);
         self.burst(blast.pos, blast.color, 40, blast.radius * 4.0, 0.5, 12.0);
@@ -1367,6 +1692,18 @@ impl World {
                 ward.fuse = None;
                 ward.health = 0.0;
             }
+        }
+
+        let volatile: f32 = self.mutated(Mutation::Volatile);
+        if volatile > 0.0 && !boss && !enemy.kind.is_rooted() {
+            self.hazards.push(Hazard {
+                pos:    enemy.pos,
+                timer:  VOLATILE_FUSE,
+                lead:   VOLATILE_FUSE,
+                radius: VOLATILE_RADIUS,
+                damage: (VOLATILE_DAMAGE * volatile, 0.0),
+                bolt:   false,
+            });
         }
 
         match enemy.kind {
@@ -1528,6 +1865,219 @@ pub mod tests {
                 );
             }
         }
+    }
+
+    fn world_under(rule: Rule, mutations: &[Mutation]) -> World {
+        let mut world: World = empty_world();
+        let sector: Sector = Sector {
+            rule,
+            ..Sector::first(&mut Rng::new(5))
+        };
+        world.embark(sector);
+        world
+            .voyage
+            .iter_mut()
+            .for_each(|v: &mut Voyage| v.mutations.extend(mutations));
+        world
+    }
+
+    #[test]
+    fn every_rule_with_every_ship_lets_waves_be_finished() {
+        for (i, rule) in Rule::ALL.into_iter().enumerate() {
+            for ship in Ship::ALL {
+                let mut world: World = World::beyond(i as u64, ship);
+                if let Some(voyage) = &mut world.voyage {
+                    voyage.sector.rule = rule;
+                    voyage.mutations = Mutation::ALL.into();
+                }
+                world.demo = true;
+                world.start_wave(6);
+                while world.wave < BOSS_EVERY * 2 {
+                    world.step(DT, &world.autopilot());
+                    world.cues.clear();
+                    assert_sane(&world);
+                    assert!(world.wave_time < 360.0, "{rule:?} {ship:?} stuck on wave {}", world.wave);
+                    if world.wave_cleared() {
+                        world.start_wave(world.wave + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_voyage_goes_through_sectors_without_end_or_victory() {
+        let mut world: World = World::beyond(3, Ship::Vanguard);
+        world.demo = true;
+        for wave in 1..=60 {
+            world.start_wave(wave);
+            assert!(!world.victorious());
+            assert_eq!(world.at_crossroads(), wave % BOSS_EVERY == 0);
+            if world.at_crossroads() {
+                let [a, _]: [Sector; 2] = world.routes();
+                assert_eq!(a.number, wave / BOSS_EVERY + 1);
+                world.embark(a);
+            }
+        }
+        assert_eq!(world.voyage.map(|v: Voyage| v.mutations.len()), Some(12));
+
+        let mut known: World = World::new(3, Ship::Vanguard, FINAL_WAVE);
+        assert!(known.at_crossroads() && known.rule().is_none());
+        assert_eq!(known.routes()[0].number, 6);
+        known.start_wave(5);
+        assert!(!known.at_crossroads());
+    }
+
+    #[test]
+    fn a_black_hole_pulls_all_but_bosses_yet_every_ship_outruns_it() {
+        let mut world: World = world_under(Rule::BlackHole, &[]);
+        let hole: Vec2 = center() + Vec2::X * 300.0;
+        world.hole = Some(hole);
+        add_enemy(&mut world, EnemyKind::Pylon, center() + Vec2::Y * 200.0);
+        let pylon: Vec2 = world.enemies[0].pos;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.player.pos.x > center().x);
+        assert_eq!(world.enemies[0].pos, pylon);
+
+        world.player.pos = hole - Vec2::X * (HOLE_CORE / 2.0);
+        world.enemies.clear();
+        add_enemy(&mut world, EnemyKind::Behemoth, hole + Vec2::Y * 3.0);
+        let (health, armor): (f32, f32) = (world.player.health, world.enemies[0].health);
+        world.step(DT, &PlayerInput::default());
+        assert!(world.player.health < health && world.enemies[0].health < armor);
+
+        for ship in Ship::ALL {
+            assert!(ship.stats().speed > HOLE_PULL * 1.2);
+            for seed in 0..40 {
+                let mut far: World = World::beyond(seed, ship);
+                if let Some(voyage) = &mut far.voyage {
+                    voyage.sector.rule = Rule::BlackHole;
+                }
+                far.start_wave(2);
+                let hole: Vec2 = far.hole.unwrap();
+                assert!((hole - center()).length() >= HOLE_AWAY.0);
+            }
+        }
+    }
+
+    #[test]
+    fn mines_blow_up_when_shot_or_touched_and_set_each_other_off() {
+        let spot: Vec2 = center() + Vec2::X * 400.0;
+        let mut world: World = world_under(Rule::Mines, &[]);
+        world.mines = vec![spot, spot + Vec2::X * 90.0, spot + Vec2::X * 600.0];
+        add_enemy(&mut world, EnemyKind::Behemoth, spot + Vec2::Y * 60.0);
+        let health: f32 = world.enemies[0].health;
+        world.bullets.push(Bullet::hostile(spot, Vec2::X, 5.0));
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.mines.len(), 1);
+        assert!(world.enemies[0].health < health && world.bullets.is_empty());
+
+        world.mines[0] = world.player.pos;
+        let health: f32 = world.player.health;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.mines.is_empty() && world.player.health < health);
+    }
+
+    #[test]
+    fn lightning_strikes_only_after_a_warning() {
+        let mut world: World = world_under(Rule::Storm, &[]);
+        add_enemy(&mut world, EnemyKind::Pylon, center() + Vec2::splat(700.0));
+        let health: f32 = world.player.health;
+        while world.hazards.is_empty() {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.hazards.iter().all(|h: &Hazard| h.bolt && h.timer > 0.9));
+        for hazard in &mut world.hazards {
+            hazard.pos = world.player.pos;
+        }
+        world.step(DT * 10.0, &PlayerInput::default());
+        assert_eq!(world.player.health, health);
+        for _ in 0..70 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.player.health < health);
+    }
+
+    #[test]
+    fn ships_slide_on_ice() {
+        let coast = |rule: Rule| -> f32 {
+            let mut world: World = world_under(rule, &[]);
+            world.player.vel = Vec2::X * 300.0;
+            for _ in 0..30 {
+                world.step(DT, &PlayerInput::default());
+            }
+            world.player.pos.x - center().x
+        };
+        assert!(coast(Rule::Ice) > 3.0 * coast(Rule::Darkness));
+    }
+
+    #[test]
+    fn a_swarm_is_bigger_and_weaker() {
+        let (mut swarm, mut usual): (World, World) =
+            (World::beyond(1, Ship::Vanguard), World::beyond(1, Ship::Vanguard));
+        for (world, rule) in [(&mut swarm, Rule::Swarm), (&mut usual, Rule::Ice)] {
+            if let Some(voyage) = &mut world.voyage {
+                voyage.sector.rule = rule;
+            }
+            world.rng = Rng::new(8);
+            world.start_wave(7);
+            world.spawn(EnemyKind::Amoeba, center() + Vec2::X * 300.0);
+        }
+        assert!(swarm.queue.len() as f32 > usual.queue.len() as f32 * 1.5);
+        assert!(swarm.max_alive() > usual.max_alive());
+        assert_eq!(swarm.enemies[0].max_health, usual.enemies[0].max_health / 2.0);
+    }
+
+    #[test]
+    fn mutations_change_what_enemies_do() {
+        let mut forking: World = world_under(Rule::Darkness, &[Mutation::Forking]);
+        add_enemy(&mut forking, EnemyKind::Pylon, center() + Vec2::splat(700.0));
+        forking.bullets.push(Bullet {
+            forks: 1,
+            ..Bullet::hostile(Vec2::new(300.0, 900.0), Vec2::X * 100.0, 10.0)
+        });
+        for _ in 0..40 {
+            forking.step(DT, &PlayerInput::default());
+        }
+        assert_eq!(forking.bullets.len(), 2);
+        assert!(forking.bullets.iter().all(|b: &Bullet| b.damage < 10.0 && b.forks == 0));
+
+        let mut volatile: World = world_under(Rule::Darkness, &[Mutation::Volatile]);
+        add_enemy(&mut volatile, EnemyKind::Skitter, center() + Vec2::X * 40.0);
+        add_enemy(&mut volatile, EnemyKind::Pylon, center() + Vec2::splat(700.0));
+        volatile.enemies[0].health = 0.0;
+        let health: f32 = volatile.player.health;
+        volatile.step(DT, &PlayerInput::default());
+        assert!(volatile.hazards.len() == 1 && volatile.player.health == health);
+        for _ in 0..60 {
+            volatile.step(DT, &PlayerInput::default());
+        }
+        assert!(volatile.player.health < health);
+
+        let mut regrowth: World = world_under(Rule::Darkness, &[Mutation::Regrowth]);
+        for kind in [EnemyKind::Behemoth, EnemyKind::Behemoth, EnemyKind::Pylon] {
+            let x: f32 = 400.0 + 100.0 * regrowth.enemies.len() as f32;
+            add_enemy(&mut regrowth, kind, center() + Vec2::new(x, 500.0));
+        }
+        regrowth.demo = true;
+        regrowth.enemies.iter_mut().for_each(|e: &mut Enemy| e.health *= 0.5);
+        regrowth.enemies[1].burn = 60.0;
+        let before: Vec<f32> = regrowth.enemies.iter().map(|e: &Enemy| e.health).collect();
+        for _ in 0..240 {
+            regrowth.step(DT, &PlayerInput::default());
+        }
+        let healed: Vec<bool> = (0..3).map(|i: usize| regrowth.enemies[i].health > before[i]).collect();
+        assert_eq!(healed, vec![true, false, false]);
+
+        let chased = |mutations: &[Mutation]| -> f32 {
+            let mut world: World = world_under(Rule::Darkness, mutations);
+            add_enemy(&mut world, EnemyKind::Skitter, center() + Vec2::X * 500.0);
+            for _ in 0..40 {
+                world.step(DT, &PlayerInput::default());
+            }
+            world.enemies[0].pos.x
+        };
+        assert!(chased(&[Mutation::Frenzy]) < chased(&[]) - 5.0);
     }
 
     #[test]
@@ -1704,7 +2254,7 @@ pub mod tests {
         world.step(DT, &jump);
         assert!(world.player.pos.x < start.x - WARP_DISTANCE * 0.9);
         assert!(world.player.energy < 0.7);
-        assert!(world.player.invulnerable > 0.9 && world.player.ambush > 1.0);
+        assert!(world.player.invulnerable > 0.4 && world.player.ambush > 0.9);
 
         for _ in 0..60 {
             world.step(DT, &PlayerInput::default());

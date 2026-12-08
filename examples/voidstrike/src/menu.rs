@@ -2,13 +2,15 @@ use redixel::prelude::{Color, GameContext, Vec2};
 
 use crate::{
     art::Art,
-    cards,
+    beyond, cards,
     common::{PIXEL, Rgb, opaque},
     enemy::EnemyKind,
     font::Style,
     game::Action,
+    genesis,
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
+    sector::{Mutation, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
     world::World,
@@ -75,6 +77,14 @@ impl Menu {
         let turn: i32 =
             i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
         self.run(ctx, dt, Ship::ALL.len(), hovered, turn, 0)
+    }
+
+    /// Runs the two ways on from a sector.
+    pub fn routes(&mut self, ctx: &dyn GameContext<Action>, dt: f32) -> Option<Pick> {
+        let hovered: Option<usize> = ui_cursor(ctx).and_then(beyond::route_at);
+        let turn: i32 =
+            i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
+        self.run(ctx, dt, 2, hovered, turn, 0)
     }
 
     /// Runs a row of `count` cards.
@@ -168,8 +178,8 @@ fn draw_list(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize) {
     }
 }
 
-pub const TITLE_ITEMS: [&str; 3] = ["START", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 369.0;
+pub const TITLE_ITEMS: [&str; 4] = ["START", "AETERNUM", "OPTIONS", "QUIT"];
+pub const TITLE_TOP: f32 = 360.0;
 
 pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, time: f32) {
     draw_overlay(canvas, bounds, 0.65);
@@ -199,10 +209,28 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, t
 pub const PAUSE_ITEMS: [&str; 3] = ["RESUME", "OPTIONS", "QUIT TO TITLE"];
 pub const PAUSE_TOP: f32 = 342.0;
 
-pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, time: f32) {
-    draw_overlay(canvas, bounds, 0.6);
+pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Option<&Voyage>, time: f32) {
+    draw_overlay(canvas, bounds, 0.75);
     Headline::new("PAUSED", 240.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     draw_list(canvas, &PAUSE_ITEMS, PAUSE_TOP, menu.selected);
+
+    let Some(voyage) = voyage else { return };
+    let sector: &Sector = &voyage.sector;
+    let name: String = format!("{}, {}", sector.title(), genesis::name(sector.seed));
+    let rule: String = format!("{}: {}", sector.rule.name(), sector.rule.description());
+    let held = |m: &Mutation| -> bool { voyage.level(*m) > 0 };
+    let mutations: Vec<String> = Mutation::ALL
+        .into_iter()
+        .filter(held)
+        .map(|m: Mutation| format!("{} {}: {}", m.name(), roman(voyage.level(m)), m.description()))
+        .collect();
+
+    canvas.text_centered(&name, MID, 510.0, Style::Fine, Color::WHITE);
+    canvas.text_centered(&rule, MID, 534.0, Style::Fine, opaque(GOLD));
+    for (line, mutation) in mutations.iter().enumerate() {
+        let y: f32 = 558.0 + line as f32 * 18.0;
+        canvas.text_centered(mutation, MID, y, Style::Fine, opaque(RED).lerp(Color::WHITE, 0.3));
+    }
 }
 
 pub const OPTIONS_COUNT: usize = 5;
@@ -253,7 +281,7 @@ pub fn draw_hangar(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, 
         canvas.text_centered(ship.name(), middle, pos.y + 165.0, Style::Medium, shade);
         canvas.text_centered(ship.summary(), middle, pos.y + 213.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
 
-        for (row, (label, fraction)) in [("HULL", stats.health / 160.0), ("SPEED", stats.speed / 375.0)]
+        for (row, (label, fraction)) in [("HULL", stats.health / 160.0), ("SPEED", stats.speed / 365.0)]
             .into_iter()
             .enumerate()
         {
@@ -276,7 +304,7 @@ pub fn draw_hangar(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, 
 }
 
 pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
-pub const WIN_ITEMS: [&str; 2] = ["KEEP GOING", "TITLE"];
+pub const WIN_ITEMS: [&str; 2] = ["ENTER AETERNUM", "TITLE"];
 pub const END_TOP: f32 = 468.0;
 
 /// What a run came to.
@@ -303,7 +331,10 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
         canvas.text_centered("THE GALAXY IS SAFE", MID, 282.0, Style::Fine, Color::WHITE);
     }
     canvas.text_centered(&format!("SCORE {}", world.score), MID, 315.0, Style::Medium, Color::WHITE);
-    let summary: String = format!("{} - WAVE {}", world.loadout.ship.name(), world.wave);
+    let mut summary: String = format!("{} - WAVE {}", world.loadout.ship.name(), world.wave);
+    if let Some(voyage) = &world.voyage {
+        summary = format!("{summary} - {}", voyage.sector.title());
+    }
     canvas.text_centered(&summary, MID, 372.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
 
     let record: String = if result.record {

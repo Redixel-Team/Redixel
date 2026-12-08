@@ -43,8 +43,8 @@ pub const RAM_DAMAGE: f32 = 260.0;
 /// and how long its ambush lasts.
 pub const WARP_DISTANCE: f32 = 240.0;
 pub const WARP_TIME: f32 = 0.3;
-pub const PHASE_SHIFT_TIME: f32 = 1.0;
-pub const AMBUSH_TIME: f32 = 1.5;
+pub const PHASE_SHIFT_TIME: f32 = 0.5;
+pub const AMBUSH_TIME: f32 = 1.0;
 
 /// How long the clone a phantom leaves takes to explode, and how hard it does.
 pub const DECOY_FUSE: f32 = 0.6;
@@ -155,6 +155,11 @@ impl Rng {
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
+    }
+
+    /// What to start another sequence from.
+    pub fn seed(&mut self) -> u64 {
+        self.next()
     }
 
     /// A float in `[0, 1)`.

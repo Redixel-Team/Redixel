@@ -3,12 +3,13 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use redixel::prelude::{Camera2d, Color, Layer, Vec2};
 
 use crate::{
-    art::{Art, THEMES},
+    art::{Art, THEMES, theme_of},
     common::{BOSS_EVERY, FINAL_WAVE, PIXEL, Rgb, VIEW_SIZE, WAVE_CLEAR_DELAY, from_angle, opaque},
     enemy::{Enemy, WaveEvent},
     font::Style,
+    genesis,
     headline::{self, Headline},
-    render::theme_of,
+    sector::Rule,
     upgrade::Upgrade,
     view::{Bounds, Canvas, snapped, ui_camera},
     weapon::WeaponType,
@@ -53,7 +54,7 @@ pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds) {
 
     let corner: Vec2 = bounds.min + Vec2::splat(PLATE_MARGIN);
     draw_ship(canvas, art, world, corner);
-    draw_wave(canvas, world, corner.y);
+    draw_wave(canvas, art, world, corner.y);
     draw_score(canvas, world, Vec2::new(bounds.max.x - PLATE_MARGIN - PLATE_WIDTH, corner.y));
 
     if let Some(boss) = world.enemies.iter().find(|e: &&Enemy| e.kind.is_boss()) {
@@ -222,7 +223,7 @@ fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
 
 /// Draws which wave it is, and how far along the sector that is: the last part of
 /// it is the boss's.
-fn draw_wave(canvas: &mut Canvas, world: &World, top: f32) {
+fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32) {
     const SIZE: Vec2 = Vec2::new(PLATE_WIDTH, 57.0);
     const PART: Vec2 = Vec2::new(33.0, 6.0);
     const STRIDE: f32 = 39.0;
@@ -232,7 +233,7 @@ fn draw_wave(canvas: &mut Canvas, world: &World, top: f32) {
     draw_plate(canvas, Vec2::new(MID - SIZE.x / 2.0, top), SIZE, opaque(color));
 
     let title: String = format!("WAVE {}", world.wave);
-    let total: String = if world.wave <= FINAL_WAVE {
+    let total: String = if world.voyage.is_none() {
         format!("/{FINAL_WAVE}")
     } else {
         String::new()
@@ -255,9 +256,19 @@ fn draw_wave(canvas: &mut Canvas, world: &World, top: f32) {
         };
         draw_gauge(canvas, Vec2::new(start + part as f32 * STRIDE, top + 39.0), PART, 1.0, shade);
     }
-    if let Some(event) = world.event.name() {
+    let rule: Option<&str> = world.rule().map(Rule::name);
+    if let Some(rule) = world.rule() {
+        let half: f32 = Style::Fine.width(rule.name()) / 2.0;
+        canvas.icon(
+            art.rule(rule),
+            Vec2::new(MID - half - 24.0, top + SIZE.y + 13.5),
+            0.5,
+            Color::WHITE,
+        );
+    }
+    for (line, words) in rule.into_iter().chain(world.event.name()).enumerate() {
         let gold: Color = opaque(if boss { RED } else { GOLD }).lerp(Color::WHITE, 0.3);
-        canvas.text_centered(event, MID, top + SIZE.y + 9.0, Style::Fine, gold);
+        canvas.text_centered(words, MID, top + SIZE.y + 9.0 + line as f32 * 18.0, Style::Fine, gold);
     }
 }
 
@@ -383,25 +394,31 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds) {
         let alpha: f32 = ((BANNER_TIME - age) * 2.0).min(1.0);
         let boss: bool = world.event == WaveEvent::Boss;
         let color: Rgb = if boss { RED } else { world.ship_color() };
-        let sector: &str = THEMES[theme_of(world.wave)].name;
+        let sector: String = match &world.voyage {
+            Some(voyage) => format!("{}, {}", voyage.sector.title(), genesis::name(voyage.sector.seed)),
+            None => THEMES[theme_of(world.wave)].name.into(),
+        };
 
         if boss {
             let blink: f32 = if (age * 5.0).fract() < 0.7 { alpha } else { alpha * 0.4 };
             headline::draw_hazard(canvas, 126.0, age * 90.0, blink);
-            headline::draw_hazard(canvas, 315.0, -age * 90.0, blink);
+            let below: f32 = if world.voyage.is_some() { 345.0 } else { 315.0 };
+            headline::draw_hazard(canvas, below, -age * 90.0, blink);
         }
-        let title: String = if world.wave == FINAL_WAVE {
+        let title: String = if world.wave == FINAL_WAVE && world.voyage.is_none() {
             "FINAL WAVE".into()
         } else {
             format!("WAVE {}", world.wave)
         };
-        canvas.text_centered(sector, MID, 165.0, Style::Fine, Color::rgba(0.7, 0.75, 0.85, alpha));
+        canvas.text_centered(&sector, MID, 165.0, Style::Fine, Color::rgba(0.7, 0.75, 0.85, alpha));
         Headline::new(&title, 192.0, Style::Large, color)
             .faded(alpha)
             .draw(canvas, age, world.time);
         headline::draw_rule(canvas, 267.0, color, alpha, (age - 0.25).max(0.0));
-        if let Some(event) = world.event.name() {
-            canvas.text_centered(event, MID, 282.0, Style::Small, opaque(GOLD).with_alpha(alpha));
+        let rule: Option<&str> = world.rule().map(Rule::name);
+        for (line, words) in rule.into_iter().chain(world.event.name()).enumerate() {
+            let y: f32 = 282.0 + line as f32 * 30.0;
+            canvas.text_centered(words, MID, y, Style::Small, opaque(GOLD).with_alpha(alpha));
         }
     }
 }

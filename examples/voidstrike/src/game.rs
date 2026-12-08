@@ -3,6 +3,7 @@ use redixel::prelude::{AudioChannel, Bloom, Camera2d, Color, Game, GameContext, 
 use crate::{
     art::Art,
     audio::{Audio, Sfx, Track},
+    beyond,
     cards::{self, PICK_TIME, Table},
     common::{BOSS_EVERY, Rgb},
     deck::{Card, Tier},
@@ -10,6 +11,7 @@ use crate::{
     hud::{self, Crosshair},
     menu::{self, Menu, OptionsView, Pick, ui_cursor},
     render,
+    sector::{Sector, Voyage},
     ship::Ship,
     tree::{self, TreeSpot},
     view::{Bounds, Canvas, FollowCamera, resolution_for, surface_size, ui_camera, visible_size},
@@ -27,6 +29,7 @@ const MAX_STEP: f32 = 1.0 / 30.0;
 const MENU_LOCK: f32 = 0.25;
 const CARD_LOCK: f32 = 0.4;
 const TREE_LOCK: f32 = 0.4;
+const BRIEFING_LOCK: f32 = 0.6;
 const END_LOCK: f32 = 0.8;
 
 /// The glow of the whole map. The interface stays crisp.
@@ -71,14 +74,32 @@ pub enum Action {
 
 /// The screen being shown. Those that open over another keep it to go back to.
 ///
+/// - `Hangar`: `endless` is whether the run is to go beyond known space.
+/// - `Overture`: on the way there.
+/// - `Briefing`: about the sector just reached.
+/// - `Routes`: picking one leads to the next sector.
 /// - `Cards`: picking one leads to the upgrades.
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
 enum Phase {
     Title(Menu),
-    Hangar(Menu),
+    Hangar {
+        menu:    Menu,
+        endless: bool,
+    },
+    Overture {
+        age: f32,
+    },
+    Briefing {
+        age: f32,
+    },
     Playing,
+    Routes {
+        menu:   Menu,
+        routes: Box<[Sector; 2]>,
+        age:    f32,
+    },
     Cards {
         menu:  Menu,
         table: Table,
@@ -106,6 +127,13 @@ enum Phase {
 impl Phase {
     fn title() -> Self {
         Phase::Title(Menu::new(MENU_LOCK))
+    }
+
+    fn hangar(endless: bool) -> Self {
+        Phase::Hangar {
+            menu: Menu::new(MENU_LOCK),
+            endless,
+        }
     }
 
     fn paused(resume: Phase) -> Self {
@@ -236,8 +264,8 @@ impl Voidstrike {
     /// The music that goes with the current screen.
     fn track(&self) -> Option<Track> {
         match self.phase.root() {
-            Phase::Title(_) | Phase::Hangar(_) => Some(Track::Title),
-            Phase::Ended { .. } => None,
+            Phase::Title(_) | Phase::Hangar { .. } => Some(Track::Title),
+            Phase::Ended { .. } | Phase::Overture { .. } => None,
             Phase::Cards { table, .. } if table.hushed() => None,
             _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
             _ if (self.world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2) => Some(Track::BattleA),
@@ -251,8 +279,11 @@ impl Voidstrike {
 
         match phase {
             Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
-            Phase::Hangar(menu) => self.run_hangar(menu, ctx, dt, back),
+            Phase::Hangar { menu, endless } => self.run_hangar((menu, endless), ctx, dt, back),
+            Phase::Overture { age } => self.run_overture(age, ctx, dt, back),
+            Phase::Briefing { age } => self.run_briefing(age + dt, ctx, back),
             Phase::Playing => self.run_battle(ctx, dt, back),
+            Phase::Routes { menu, routes, age } => self.run_routes(menu, (routes, age), ctx, dt, back),
             Phase::Cards { menu, table } => self.run_cards(menu, table, ctx, dt, back),
             Phase::Upgrades { age, between_waves } => self.run_upgrades(age, between_waves, ctx, dt, back),
             Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
@@ -294,8 +325,8 @@ impl Voidstrike {
         let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::TITLE_ITEMS.len(), menu::TITLE_TOP);
 
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
-            Some(0) => Phase::Hangar(Menu::new(MENU_LOCK)),
-            Some(1) => Phase::options(Phase::Title(menu)),
+            Some(item @ 0..=1) => Phase::hangar(item == 1),
+            Some(2) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -305,7 +336,13 @@ impl Voidstrike {
         }
     }
 
-    fn run_hangar(&mut self, mut menu: Menu, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+    fn run_hangar(
+        &mut self,
+        (mut menu, endless): (Menu, bool),
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
         self.run_demo(dt);
         let before: usize = menu.selected;
         let pick: Option<Pick> = menu.ships(ctx, dt);
@@ -315,9 +352,81 @@ impl Voidstrike {
 
         if let Some(pick) = pick {
             self.sound(ctx, Sfx::Ready, 0.6);
-            return self.start_run(ctx, Ship::ALL[pick.item]);
+            return self.start_run(ctx, Ship::ALL[pick.item], endless);
         }
-        if back { Phase::title() } else { Phase::Hangar(menu) }
+        if back {
+            Phase::title()
+        } else {
+            Phase::Hangar { menu, endless }
+        }
+    }
+
+    fn run_overture(&mut self, age: f32, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+        let before: usize = beyond::letters_fallen(age);
+        let age: f32 = age + dt;
+        let fallen: usize = beyond::letters_fallen(age);
+        if fallen > before
+            && let Some(audio) = &self.audio
+        {
+            let last: bool = fallen == beyond::letters_fallen(f32::MAX);
+            let (effect, volume): (Sfx, f32) = if last { (Sfx::Reveal, 1.0) } else { (Sfx::Crash, 0.45) };
+            audio.play(ctx, effect, volume, if last { 0.8 } else { 0.55 + 0.04 * fallen as f32 });
+        }
+
+        if age > beyond::OVERTURE_TIME || (Self::moving_on(ctx, back) && age > MENU_LOCK) {
+            Phase::Briefing { age: 0.0 }
+        } else {
+            Phase::Overture { age }
+        }
+    }
+
+    /// Says what there is to know about the sector just reached, until told to
+    /// get on with it.
+    fn run_briefing(&mut self, age: f32, ctx: &mut dyn GameContext<Action>, back: bool) -> Phase {
+        if age > beyond::BRIEFING_TIME || (Self::moving_on(ctx, back) && age > BRIEFING_LOCK) {
+            self.sound(ctx, Sfx::Select, 0.5);
+            return Phase::Playing;
+        }
+        Phase::Briefing { age }
+    }
+
+    /// Whether the player has seen enough.
+    fn moving_on(ctx: &dyn GameContext<Action>, back: bool) -> bool {
+        back || ctx.input().just_pressed(Action::Shoot) || ctx.input().just_pressed(Action::Confirm)
+    }
+
+    fn run_routes(
+        &mut self,
+        mut menu: Menu,
+        (routes, age): (Box<[Sector; 2]>, f32),
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let before: usize = menu.selected;
+        let pick: Option<Pick> = menu.routes(ctx, dt);
+        if menu.selected != before {
+            self.sound(ctx, Sfx::Move, 0.4);
+        }
+
+        if let Some(pick) = pick {
+            let leaving: bool = self.world.voyage.is_none();
+            self.sound(ctx, Sfx::Warp, 0.8);
+            self.world.embark(routes[pick.item].clone());
+            self.next_wave(ctx);
+            return if leaving {
+                Phase::Overture { age: 0.0 }
+            } else {
+                Phase::Briefing { age: 0.0 }
+            };
+        }
+        let stay: Phase = Phase::Routes {
+            menu,
+            routes,
+            age: age + dt,
+        };
+        if back { Phase::paused(stay) } else { stay }
     }
 
     fn run_battle(&mut self, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
@@ -485,6 +594,13 @@ impl Voidstrike {
         if !keys && !back && spot != Some(TreeSpot::Button) {
             return stay;
         }
+        if between_waves && self.world.at_crossroads() {
+            return Phase::Routes {
+                menu:   Menu::new(TREE_LOCK),
+                routes: Box::new(self.world.routes()),
+                age:    0.0,
+            };
+        }
         if between_waves {
             self.next_wave(ctx);
         }
@@ -559,7 +675,7 @@ impl Voidstrike {
 
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(0) if won => self.reward(ctx),
-            Some(0) => Phase::Hangar(Menu::new(MENU_LOCK)),
+            Some(0) => Phase::hangar(self.world.voyage.is_some()),
             Some(_) => self.leave_run(),
             None if back => self.leave_run(),
             None => Phase::Ended {
@@ -588,8 +704,13 @@ impl Voidstrike {
     }
 
     /// Replaces the world with a fresh run, seeded by when the player started it.
-    fn start_run(&mut self, ctx: &dyn GameContext<Action>, ship: Ship) -> Phase {
-        self.world = World::new(ctx.elapsed_time().to_bits(), ship, 1);
+    fn start_run(&mut self, ctx: &dyn GameContext<Action>, ship: Ship, endless: bool) -> Phase {
+        let seed: u64 = ctx.elapsed_time().to_bits();
+        if endless {
+            self.world = World::beyond(seed, ship);
+            return Phase::Overture { age: 0.0 };
+        }
+        self.world = World::new(seed, ship, 1);
         Phase::Playing
     }
 
@@ -605,7 +726,17 @@ impl Voidstrike {
 
         match phase {
             Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, time),
-            Phase::Hangar(menu) => menu::draw_hangar(canvas, art, bounds, menu, time),
+            Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
+            Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
+            Phase::Briefing { age } => {
+                if let Some(voyage) = &world.voyage {
+                    beyond::draw_briefing(canvas, art, bounds, voyage, (*age, time));
+                }
+            }
+            Phase::Routes { menu, routes, age } => {
+                let ways: (&[Sector; 2], Option<&Voyage>) = (routes, world.voyage.as_ref());
+                beyond::draw_routes(canvas, art, bounds, ways, menu.selected, (*age, time));
+            }
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
@@ -624,7 +755,7 @@ impl Voidstrike {
                 if matches!(**resume, Phase::Playing) {
                     self.draw_phase(resume, canvas, art, frame);
                 }
-                menu::draw_paused(canvas, bounds, menu, time);
+                menu::draw_paused(canvas, bounds, menu, world.voyage.as_ref(), time);
             }
             Phase::Options { menu, .. } => menu::draw_options(canvas, bounds, menu, &frame.options, time),
             Phase::Ended { menu, won, record, age } => {
@@ -700,6 +831,11 @@ impl Game for Voidstrike {
         self.world.player.charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
         self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
+
+        if let Some(art) = &mut self.art {
+            let far: Option<u64> = self.world.voyage.as_ref().map(|v: &Voyage| v.sector.seed);
+            art.explore(ctx, far);
+        }
 
         let track: Option<Track> = self.track();
         if let Some(audio) = &mut self.audio {

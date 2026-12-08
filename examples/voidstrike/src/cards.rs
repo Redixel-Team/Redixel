@@ -680,7 +680,7 @@ fn lick(tier: Tier, round: f32, time: f32) -> f32 {
 }
 
 /// Draws the plaque on a card's upper edge that says what tier it is.
-fn draw_plaque(canvas: &mut Canvas, tier: Tier, middle: Vec2, color: Color) {
+pub fn draw_plaque(canvas: &mut Canvas, tier: Tier, middle: Vec2, color: Color) {
     const PLAQUE: Vec2 = Vec2::new(78.0, 22.5);
 
     let corner: Vec2 = snapped(middle - PLAQUE / 2.0);

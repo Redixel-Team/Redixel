@@ -221,13 +221,13 @@ impl Upgrade {
                 .gaining("SAVING", 15, "%"),
             Upgrade::Ambush => Info::new("AMBUSH", "HIT HARDER RIGHT AFTER WARPING", 3, Group::Ship(Ship::Phantom))
                 .after(Upgrade::PhaseCoil)
-                .gaining("DAMAGE", 25, "%"),
+                .gaining("DAMAGE", 15, "%"),
             Upgrade::Decoy => Info::new("DECOY", "LEAVES BEHIND A DECOY THAT EXPLODES", 2, Group::Ship(Ship::Phantom))
                 .after(Upgrade::Ambush)
                 .gaining("BLAST", 50, ""),
             Upgrade::PhaseShift => Info::new(
                 "PHASE SHIFT",
-                "UNTOUCHABLE FOR A SECOND AFTER WARPING",
+                "UNTOUCHABLE FOR LONGER AFTER WARPING",
                 1,
                 Group::Ship(Ship::Phantom),
             )
@@ -625,7 +625,7 @@ impl Loadout {
 
     /// What is added to the damage of everything right after a warp.
     pub fn ambush_bonus(&self) -> f32 {
-        self.rank(Upgrade::Ambush) as f32 * 0.25
+        self.rank(Upgrade::Ambush) as f32 * 0.15
     }
 
     /// How many shots it takes for one to come out double, once overclocked.
@@ -657,7 +657,7 @@ pub fn growth(what: &str, rank: u32, each: u32, unit: &str) -> String {
 /// How much faster a hypercycled gun fires.
 const HYPERCYCLE_RATE: f32 = 1.6;
 
-const WARP_COST: f32 = 0.4;
+const WARP_COST: f32 = 0.5;
 
 /// What each tuning adds to a weapon's damage, ammo, or rate of fire, in percent.
 pub const TUNED_DAMAGE: u32 = 25;

@@ -3,10 +3,12 @@ use std::f32::consts::TAU;
 use redixel::prelude::{Color, GameContext, TextureId, Vec2};
 
 use crate::{
-    common::{PIXEL, VIEW_SIZE},
+    common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
     deck::Tuning,
     enemy::{Ailment, EnemyKind},
     game::Action,
+    genesis::{Picture, Scene, Weather},
+    sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
     weapon::WeaponType,
@@ -170,6 +172,22 @@ const PORTAL: [[&[u8]; 3]; 8] = [
     [png!("portal_small_7"), png!("portal_medium_7"), png!("portal_7")],
 ];
 
+/// A black hole, spinning.
+const HOLE: [&[u8]; 4] = [png!("hole_0"), png!("hole_1"), png!("hole_2"), png!("hole_3")];
+
+/// A mine, with its light off and on.
+const MINE: [&[u8]; 2] = [png!("mine_0"), png!("mine_1")];
+
+/// What stands for each [`Rule`].
+const RULES: [&[u8]; Rule::ALL.len()] = [
+    png!("rule_ice"),
+    png!("rule_storm"),
+    png!("rule_mines"),
+    png!("rule_swarm"),
+    png!("rule_darkness"),
+    png!("rule_blackhole"),
+];
+
 /// A glow, at each of its sizes.
 const GLOW: [&[u8]; 9] = [
     png!("glow_7"),
@@ -297,17 +315,16 @@ const WEAPONS: [&[u8]; WeaponType::PICKUPS.len()] = [
     png!("pickup_ion"),
 ];
 
-/// How a stretch of five waves looks. `loose` is whether its rocks drift rather
-/// than sit in rows.
+/// How a sector of known space looks.
 pub struct Theme {
-    pub name:  &'static str,
-    pub edge:  Color,
-    pub loose: bool,
-    planet:    (f32, f32),
-    nebula:    &'static [u8],
-    scenery:   &'static [u8],
-    small:     [&'static [u8]; SMALL_ROCKS],
-    large:     [&'static [u8]; LARGE_ROCKS],
+    pub name: &'static str,
+    edge:     Color,
+    loose:    bool,
+    planet:   (f32, f32),
+    nebula:   &'static [u8],
+    scenery:  &'static [u8],
+    small:    [&'static [u8]; SMALL_ROCKS],
+    large:    [&'static [u8]; LARGE_ROCKS],
 }
 
 /// The sectors of the galaxy, in the order they are fought through.
@@ -364,6 +381,11 @@ pub const THEMES: [Theme; 5] = [
     },
 ];
 
+/// Which sector of known space a wave is fought in.
+pub fn theme_of(wave: u32) -> usize {
+    (wave.saturating_sub(1) / BOSS_EVERY) as usize % THEMES.len()
+}
+
 /// A loaded image, and the size it is drawn at.
 pub struct Sprite {
     pub texture: TextureId,
@@ -385,11 +407,64 @@ fn png_size(png: &[u8]) -> Vec2 {
     Vec2::new(field(16), field(20))
 }
 
-struct Sector {
-    nebula:  Sprite,
-    scenery: Sprite,
-    small:   Vec<Sprite>,
-    large:   Vec<Sprite>,
+/// Somewhere to fight, all loaded. `loose` is whether its rocks drift rather than
+/// sit in rows, and `weather` what drifts through it, and in which color.
+pub struct Place {
+    pub edge:    Color,
+    pub loose:   bool,
+    pub weather: (Weather, Rgb),
+    pub nebula:  Sprite,
+    pub scenery: (Sprite, Vec2),
+    rocks:       [Vec<Sprite>; 2],
+    enemies:     Vec<Vec<Sprite>>,
+}
+
+impl Place {
+    /// A sector of known space.
+    fn known(theme: &Theme, ctx: &mut dyn GameContext<Action>) -> Self {
+        let (x, y): (f32, f32) = theme.planet;
+        let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
+        Self {
+            edge:    theme.edge,
+            loose:   theme.loose,
+            weather: (Weather::Clear, (0, 0, 0)),
+            nebula:  one(theme.nebula),
+            scenery: (one(theme.scenery), Vec2::new(x, y) + VIEW_SIZE / 2.0),
+            rocks:   [theme.small.map(&mut one).into(), theme.large.map(&mut one).into()],
+            enemies: Vec::new(),
+        }
+    }
+
+    /// Wherever `seed` leads to.
+    fn beyond(seed: u64, ctx: &mut dyn GameContext<Action>) -> Self {
+        let sizes: [(usize, usize); EnemyKind::ALL.len()] = ENEMIES.map(|pngs: [&[u8]; 3]| {
+            let size: Vec2 = png_size(pngs[0]);
+            (size.x as usize, size.y as usize)
+        });
+        let scene: Scene = Scene::new(seed, &sizes);
+        let aside: Vec2 = from_angle(seed as u32 as f32) * 240.0;
+        let mut one = |picture: &Picture| -> Sprite { Sprite::load(ctx, &picture.png()) };
+        Self {
+            edge:    opaque(scene.palette.edge),
+            loose:   true,
+            weather: (scene.weather, scene.palette.accent),
+            nebula:  one(&scene.nebula),
+            scenery: (one(&scene.planet), VIEW_SIZE / 2.0 + aside),
+            rocks:   scene
+                .rocks
+                .map(|looks: Vec<Picture>| looks.iter().map(&mut one).collect()),
+            enemies: scene
+                .enemies
+                .iter()
+                .map(|frames: &[Picture; 3]| frames.iter().map(&mut one).collect())
+                .collect(),
+        }
+    }
+
+    /// Its rocks of one size, each look of them.
+    pub fn rocks(&self, large: bool) -> &[Sprite] {
+        &self.rocks[usize::from(large)]
+    }
 }
 
 /// Every sprite of the game.
@@ -417,21 +492,18 @@ pub struct Art {
     enemies:        Vec<Vec<Sprite>>,
     icons:          Vec<Sprite>,
     portal:         Vec<Vec<Sprite>>,
-    sectors:        Vec<Sector>,
+    hole:           Vec<Sprite>,
+    mine:           Vec<Sprite>,
+    rules:          Vec<Sprite>,
+    pub darkness:   Sprite,
+    places:         Vec<Place>,
+    beyond:         Option<(u64, Place)>,
 }
 
 impl Art {
     pub fn load(ctx: &mut dyn GameContext<Action>) -> Self {
+        let places: Vec<Place> = THEMES.iter().map(|theme: &Theme| Place::known(theme, ctx)).collect();
         let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
-        let mut sectors: Vec<Sector> = Vec::new();
-        for theme in &THEMES {
-            sectors.push(Sector {
-                nebula:  one(theme.nebula),
-                scenery: one(theme.scenery),
-                small:   theme.small.map(&mut one).into(),
-                large:   theme.large.map(&mut one).into(),
-            });
-        }
 
         Self {
             ships: SHIPS.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
@@ -444,7 +516,12 @@ impl Art {
             enemies: ENEMIES.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
             icons: ICONS.map(&mut one).into(),
             portal: PORTAL.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
-            sectors,
+            hole: HOLE.map(&mut one).into(),
+            mine: MINE.map(&mut one).into(),
+            rules: RULES.map(&mut one).into(),
+            darkness: one(png!("darkness")),
+            places,
+            beyond: None,
             stars_far: one(png!("stars_far")),
             stars_near: one(png!("stars_near")),
             glow: GLOW.map(&mut one).into(),
@@ -459,6 +536,45 @@ impl Art {
             ailments: AILMENTS.map(&mut one).into(),
             asteroid: ASTEROID.map(&mut one).into(),
         }
+    }
+
+    /// Goes wherever beyond known space `seed` leads to, or back home.
+    pub fn explore(&mut self, ctx: &mut dyn GameContext<Action>, seed: Option<u64>) {
+        let here: Option<u64> = self.beyond.as_ref().map(|(seed, _): &(u64, Place)| *seed);
+        if here != seed {
+            self.beyond = seed.map(|seed: u64| (seed, Place::beyond(seed, ctx)));
+        }
+    }
+
+    /// Where `wave` is fought.
+    pub fn place(&self, wave: u32) -> &Place {
+        match &self.beyond {
+            Some((_, place)) => place,
+            None => &self.places[theme_of(wave)],
+        }
+    }
+
+    /// The pictures of an enemy, as they are around here.
+    fn frames(&self, kind: EnemyKind) -> &[Sprite] {
+        let odd: Option<&Vec<Sprite>> = self
+            .beyond
+            .as_ref()
+            .and_then(|(_, place): &(u64, Place)| place.enemies.get(kind as usize));
+        odd.unwrap_or(&self.enemies[kind as usize])
+    }
+
+    /// A black hole, as it spins with `time`.
+    pub fn hole(&self, time: f32) -> &Sprite {
+        &self.hole[(time.max(0.0) * 9.0) as usize % HOLE.len()]
+    }
+
+    pub fn rule(&self, rule: Rule) -> &Sprite {
+        &self.rules[rule as usize]
+    }
+
+    /// A mine, with its light on or off.
+    pub fn mine(&self, lit: bool) -> &Sprite {
+        &self.mine[usize::from(lit)]
     }
 
     /// A ship turned towards `facing`.
@@ -488,12 +604,12 @@ impl Art {
 
     /// An enemy, mid-step or not.
     pub fn enemy(&self, kind: EnemyKind, stepping: bool) -> &Sprite {
-        &self.enemies[kind as usize][usize::from(stepping)]
+        &self.frames(kind)[usize::from(stepping)]
     }
 
     /// An enemy in white.
     pub fn enemy_hit(&self, kind: EnemyKind) -> &Sprite {
-        &self.enemies[kind as usize][2]
+        &self.frames(kind)[2]
     }
 
     pub fn icon(&self, upgrade: Upgrade) -> &Sprite {
@@ -524,22 +640,6 @@ impl Art {
     /// A portal, as it spins with `time`, at each of its sizes.
     pub fn portal(&self, time: f32) -> &[Sprite] {
         &self.portal[(time.max(0.0) * 16.0) as usize % PORTAL.len()]
-    }
-
-    pub fn nebula(&self, theme: usize) -> &Sprite {
-        &self.sectors[theme].nebula
-    }
-
-    /// The planet, or stranger thing, that hangs over a sector, and where.
-    pub fn scenery(&self, theme: usize) -> (&Sprite, Vec2) {
-        let (x, y): (f32, f32) = THEMES[theme].planet;
-        (&self.sectors[theme].scenery, Vec2::new(x, y) + VIEW_SIZE / 2.0)
-    }
-
-    /// A sector's rocks of one size, each look of them.
-    pub fn rocks(&self, theme: usize, large: bool) -> &[Sprite] {
-        let sector: &Sector = &self.sectors[theme];
-        if large { &sector.large } else { &sector.small }
     }
 
     /// An asteroid tumbling with `time`.

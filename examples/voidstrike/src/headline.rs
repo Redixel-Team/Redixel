@@ -30,6 +30,7 @@ pub struct Headline<'a> {
     style: Style,
     color: Rgb,
     alpha: f32,
+    pace:  f32,
 }
 
 impl<'a> Headline<'a> {
@@ -40,12 +41,18 @@ impl<'a> Headline<'a> {
             style,
             color,
             alpha: 1.0,
+            pace: DROP_STAGGER,
         }
     }
 
     /// The same, but see-through.
     pub fn faded(self, alpha: f32) -> Self {
         Self { alpha, ..self }
+    }
+
+    /// The same, but with its letters that many seconds behind one another.
+    pub fn paced(self, pace: f32) -> Self {
+        Self { pace, ..self }
     }
 
     /// Draws it, leaving the interface selected. `age` is how long it has been
@@ -88,7 +95,7 @@ impl<'a> Headline<'a> {
             .chars()
             .enumerate()
             .filter_map(|(i, c): (usize, char)| {
-                let fallen: f32 = ((age - i as f32 * DROP_STAGGER) / DROP_TIME).min(1.0);
+                let fallen: f32 = ((age - i as f32 * self.pace) / DROP_TIME).min(1.0);
                 let bob: f32 = (time * 3.5 - i as f32 * 0.8).sin() * PIXEL;
                 let height: f32 = (1.0 - overshoot(fallen)) * DROP_HEIGHT;
                 let x: f32 = start + i as f32 * self.style.advance();

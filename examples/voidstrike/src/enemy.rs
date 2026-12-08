@@ -17,6 +17,9 @@ const FUSE_TIME: f32 = 0.6;
 /// How long a gazer's aim stays put before it fires, leaving time to dodge.
 const GAZER_LOCK: f32 = 0.3;
 
+/// How long an enemy has to be left alone before it heals, if it does, in seconds.
+const REGROWTH_REST: f32 = 2.5;
+
 /// How much tougher and more valuable an elite is.
 const ELITE_HEALTH: f32 = 2.2;
 pub const ELITE_SCORE: u32 = 3;
@@ -317,6 +320,11 @@ impl EnemyKind {
         (wave > 0 && wave.is_multiple_of(BOSS_EVERY)).then(|| bosses[(wave / BOSS_EVERY - 1) as usize % bosses.len()])
     }
 
+    fn any_boss(rng: &mut Rng) -> EnemyKind {
+        let bosses: &[EnemyKind] = &Self::ALL[EnemyKind::Overlord as usize..];
+        bosses[rng.index(bosses.len())]
+    }
+
     /// The special move it makes: how close it has to be, how long it winds up,
     /// and how long it rests afterwards.
     fn special(self) -> Option<(f32, f32, f32)> {
@@ -432,6 +440,7 @@ pub struct Enemy {
     special_timer:    f32,
     summon_timer:     f32,
     stun_rest:        f32,
+    calm:             f32,
     volley:           u32,
     summoned:         bool,
 }
@@ -473,6 +482,7 @@ impl Enemy {
             special_timer: 1.0 + rng.unit(),
             summon_timer: 1.5 + rng.unit(),
             stun_rest: 0.0,
+            calm: 0.0,
             volley: 0,
             summoned: false,
         }
@@ -482,6 +492,17 @@ impl Enemy {
     pub fn promote(&mut self) {
         self.elite = true;
         self.max_health *= ELITE_HEALTH;
+        self.health = self.max_health;
+    }
+
+    /// Makes it that much quicker, or a boss only a little.
+    pub fn hasten(&mut self, by: f32) {
+        self.pace *= 1.0 + if self.kind.is_boss() { by * 0.25 } else { by };
+    }
+
+    /// Makes it weaker.
+    pub fn sicken(&mut self, share: f32) {
+        self.max_health *= share;
         self.health = self.max_health;
     }
 
@@ -509,6 +530,7 @@ impl Enemy {
             return false;
         }
 
+        self.calm = 0.0;
         self.health -= damage;
         let (_, floor): (f32, f32) = self.phase_span();
         if self.phase < self.kind.phases() && self.health <= floor {
@@ -521,6 +543,14 @@ impl Enemy {
             self.beam_rest = SHIFT_TIME + BEAM_WARNING;
         }
         true
+    }
+
+    /// Heals by that share of its health every second, once left alone for a while.
+    pub fn regrow(&mut self, share: f32, dt: f32) {
+        self.calm += dt;
+        if self.calm > REGROWTH_REST && self.health > 0.0 && !self.kind.is_boss() && !self.kind.is_rooted() {
+            self.mend(self.max_health * share * dt);
+        }
     }
 
     /// Gets `amount` of health back, short of undoing a phase.
@@ -943,7 +973,16 @@ const UNLOCKS: [(u32, EnemyKind); 8] = [
 /// always whichever kind it introduces.
 pub fn plan_wave(wave: u32, rng: &mut Rng) -> (WaveEvent, Vec<EnemyKind>) {
     let event: WaveEvent = WaveEvent::roll(wave, rng);
-    let mut roster: Vec<EnemyKind> = EnemyKind::boss_of(wave).into_iter().collect();
+    let mut roster: Vec<EnemyKind> = EnemyKind::boss_of(wave)
+        .map(|boss: EnemyKind| {
+            if wave > FINAL_WAVE {
+                EnemyKind::any_boss(rng)
+            } else {
+                boss
+            }
+        })
+        .into_iter()
+        .collect();
 
     let mut pool: Vec<EnemyKind> = vec![EnemyKind::Skitter];
     if event == WaveEvent::Swarm {

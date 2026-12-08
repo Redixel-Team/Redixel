@@ -565,11 +565,11 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
 
 /// Draws what an enemy suffers from over its head, flickering as it wears off.
 fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
-    const APART: f32 = 8.0 * PIXEL;
+    const APART: f32 = 7.0 * PIXEL;
     const WEARING_OFF: f32 = 0.3;
 
     let count: f32 = enemy.ailments().count() as f32;
-    let top: Vec2 = enemy.pos - Vec2::Y * (enemy.kind.stats().size / 2.0 + 33.0);
+    let top: Vec2 = enemy.pos - Vec2::Y * (enemy.kind.stats().size / 2.0 + 30.0);
     for (i, (ailment, left)) in enemy.ailments().enumerate() {
         if left > WEARING_OFF || (left * 20.0).fract() < 0.6 {
             let aside: f32 = (i as f32 - (count - 1.0) / 2.0) * APART;

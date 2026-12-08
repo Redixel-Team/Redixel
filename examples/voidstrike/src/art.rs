@@ -8,6 +8,7 @@ use crate::{
     enemy::{Ailment, EnemyKind},
     game::Action,
     genesis::{Picture, Scene, Weather},
+    quirk::Perk,
     sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
@@ -302,6 +303,18 @@ const AILMENTS: [&[u8]; Ailment::ALL.len()] = [
     png!("ailment_venom"),
 ];
 
+/// What stands for each [`Perk`].
+const PERKS: [&[u8]; Perk::ALL.len()] = [
+    png!("perk_seeking"),
+    png!("perk_ricochet"),
+    png!("perk_piercing"),
+    png!("perk_burning"),
+    png!("perk_freezing"),
+    png!("perk_venomous"),
+    png!("perk_explosive"),
+    png!("perk_arcing"),
+];
+
 /// What stands for each ship's own weapon.
 const OWN_WEAPONS: [&[u8]; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
 
@@ -484,6 +497,7 @@ pub struct Art {
     weapons:        Vec<Sprite>,
     own_weapons:    Vec<Sprite>,
     ailments:       Vec<Sprite>,
+    perks:          Vec<Sprite>,
     asteroid:       Vec<Sprite>,
     ships:          Vec<Vec<Sprite>>,
     mini_missile:   Vec<Sprite>,
@@ -534,6 +548,7 @@ impl Art {
             weapons: WEAPONS.map(&mut one).into(),
             own_weapons: OWN_WEAPONS.map(&mut one).into(),
             ailments: AILMENTS.map(&mut one).into(),
+            perks: PERKS.map(&mut one).into(),
             asteroid: ASTEROID.map(&mut one).into(),
         }
     }
@@ -618,6 +633,10 @@ impl Art {
 
     pub fn ailment(&self, ailment: Ailment) -> &Sprite {
         &self.ailments[ailment as usize]
+    }
+
+    pub fn perk(&self, perk: Perk) -> &Sprite {
+        &self.perks[perk as usize]
     }
 
     /// What stands for a weapon.

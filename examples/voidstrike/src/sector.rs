@@ -4,6 +4,9 @@ use crate::{
     deck::Tier,
 };
 
+/// The first sector with two rules at once.
+const TWICE_FROM: u32 = 4;
+
 /// What is different about a sector, from the gentlest to the deadliest.
 ///
 /// - `Ice`: the ship slides around.
@@ -51,6 +54,16 @@ impl Rule {
             Rule::Swarm => "MANY MORE ENEMIES, EACH HALF AS TOUGH",
             Rule::Darkness => "YOU ONLY SEE WHAT IS AROUND YOU",
             Rule::BlackHole => "EVERYTHING IS PULLED INTO IT",
+        }
+    }
+
+    /// Whether it can go along with another and still be fair: nobody should fall
+    /// into what they cannot see, or slide into what does not let go.
+    pub fn mixes_with(self, other: Rule) -> bool {
+        match (self.min(other), self.max(other)) {
+            (Rule::Ice, Rule::BlackHole) => false,
+            (Rule::Mines, Rule::Darkness) | (Rule::Darkness, Rule::BlackHole) => false,
+            (a, b) => a != b,
         }
     }
 
@@ -112,13 +125,14 @@ impl Mutation {
 ///
 /// - `seed`: what its looks and its name are made up from.
 /// - `number`: how many sectors into the run it is, from 1.
+/// - `rules`: what is different about it, two things at once far enough in.
 /// - `mutation`: what coming here does to enemies.
 /// - `prize`: the least rare the best card its boss gives is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sector {
     pub seed:     u64,
     pub number:   u32,
-    pub rule:     Rule,
+    pub rules:    Vec<Rule>,
     pub mutation: Option<Mutation>,
     pub shape:    Shape,
     pub prize:    Tier,
@@ -135,7 +149,7 @@ impl Sector {
         Self {
             seed:     rng.seed(),
             number:   1,
-            rule:     Rule::ALL[rng.index(Rule::ALL.len())],
+            rules:    vec![Rule::ALL[rng.index(Rule::ALL.len())]],
             mutation: None,
             shape:    Shape::ALL[rng.index(Shape::ALL.len())],
             prize:    Tier::Solar,
@@ -149,22 +163,45 @@ impl Sector {
             let first: usize = rng.index(count);
             [first, (first + 1 + rng.index(count - 1)) % count]
         };
-        let rules: [Rule; 2] = pair(rng, Rule::ALL.len()).map(|i: usize| Rule::ALL[i]);
+        let rules: [Vec<Rule>; 2] = Self::draw_rules(number, rng);
+        let danger = |i: usize| -> (usize, Option<&Rule>) {
+            let total: usize = rules[i].iter().map(|rule: &Rule| *rule as usize).sum();
+            (total, rules[i].iter().max())
+        };
         let mutations: [Mutation; 2] = pair(rng, Mutation::ALL.len()).map(|i: usize| Mutation::ALL[i]);
         let shapes: [Shape; 2] = pair(rng, Shape::ALL.len()).map(|i: usize| Shape::ALL[i]);
 
         std::array::from_fn(|i: usize| Self {
             seed: rng.seed(),
             number,
-            rule: rules[i],
+            rules: rules[i].clone(),
             mutation: Some(mutations[i]),
             shape: shapes[i],
-            prize: if rules[i] > rules[1 - i] {
+            prize: if danger(i) > danger(1 - i) {
                 Tier::Void
             } else {
                 Tier::Solar
             },
         })
+    }
+
+    /// The rules of two ways on to the sector of that `number`, none in common.
+    fn draw_rules(number: u32, rng: &mut Rng) -> [Vec<Rule>; 2] {
+        let count: usize = if number < TWICE_FROM { 1 } else { 2 };
+        loop {
+            let mut left: Vec<Rule> = Rule::ALL.into();
+            let drawn: [Vec<Rule>; 2] = std::array::from_fn(|_: usize| {
+                let mut rules: Vec<Rule> = (0..count)
+                    .map(|_: usize| left.swap_remove(rng.index(left.len())))
+                    .collect();
+                rules.sort();
+                rules
+            });
+            let fair = |rules: &Vec<Rule>| -> bool { rules.windows(2).all(|two: &[Rule]| two[0].mixes_with(two[1])) };
+            if drawn.iter().all(fair) {
+                return drawn;
+            }
+        }
     }
 
     /// What it is called before anyone knows its name.
@@ -237,12 +274,38 @@ mod tests {
         let mut rng: Rng = Rng::new(4);
         for number in 2..400 {
             let [a, b]: [Sector; 2] = Sector::routes(number, &mut rng);
-            assert_ne!(a.rule, b.rule);
+            assert!(a.rules.iter().all(|rule: &Rule| !b.rules.contains(rule)));
             assert_ne!(a.mutation, b.mutation);
             assert_ne!(a.shape, b.shape);
             assert_ne!(a.seed, b.seed);
-            assert_eq!(a.rule > b.rule, a.prize > b.prize);
+            assert_ne!(a.prize, b.prize);
+            if number < TWICE_FROM {
+                assert_eq!(a.rules > b.rules, a.prize > b.prize);
+            }
             assert!(a.mutation.is_some() && a.number == number);
+        }
+    }
+
+    #[test]
+    fn rules_come_in_pairs_from_the_fourth_sector_on_and_only_fair_ones() {
+        let mut rng: Rng = Rng::new(6);
+        let mut seen: Vec<Vec<Rule>> = Vec::new();
+        for number in (1..9).cycle().take(4000) {
+            for sector in Sector::routes(number, &mut rng) {
+                assert_eq!(sector.rules.len(), if number < 4 { 1 } else { 2 });
+                if sector.rules.len() == 2 && !seen.contains(&sector.rules) {
+                    seen.push(sector.rules);
+                }
+            }
+        }
+        assert_eq!(seen.len(), 12);
+        assert!(seen.iter().all(|two: &Vec<Rule>| two[0].mixes_with(two[1])));
+        for (a, b) in [
+            (Rule::Ice, Rule::BlackHole),
+            (Rule::Darkness, Rule::Mines),
+            (Rule::BlackHole, Rule::Darkness),
+        ] {
+            assert!(!a.mixes_with(b) && !b.mixes_with(a) && !a.mixes_with(a));
         }
     }
 

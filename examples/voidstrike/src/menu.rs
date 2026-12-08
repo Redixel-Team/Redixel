@@ -10,7 +10,7 @@ use crate::{
     genesis,
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
-    sector::{Mutation, Sector, Voyage, roman},
+    sector::{Mutation, Rule, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
     world::World,
@@ -217,19 +217,19 @@ pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Opt
     let Some(voyage) = voyage else { return };
     let sector: &Sector = &voyage.sector;
     let name: String = format!("{}, {}", sector.title(), genesis::name(sector.seed));
-    let rule: String = format!("{}: {}", sector.rule.name(), sector.rule.description());
+    let rules = sector
+        .rules
+        .iter()
+        .map(|rule: &Rule| (format!("{}: {}", rule.name(), rule.description()), opaque(GOLD)));
     let held = |m: &Mutation| -> bool { voyage.level(*m) > 0 };
-    let mutations: Vec<String> = Mutation::ALL
-        .into_iter()
-        .filter(held)
-        .map(|m: Mutation| format!("{} {}: {}", m.name(), roman(voyage.level(m)), m.description()))
-        .collect();
+    let mutations = Mutation::ALL.into_iter().filter(held).map(|m: Mutation| {
+        let words: String = format!("{} {}: {}", m.name(), roman(voyage.level(m)), m.description());
+        (words, opaque(RED).lerp(Color::WHITE, 0.3))
+    });
 
     canvas.text_centered(&name, MID, 510.0, Style::Fine, Color::WHITE);
-    canvas.text_centered(&rule, MID, 534.0, Style::Fine, opaque(GOLD));
-    for (line, mutation) in mutations.iter().enumerate() {
-        let y: f32 = 558.0 + line as f32 * 18.0;
-        canvas.text_centered(mutation, MID, y, Style::Fine, opaque(RED).lerp(Color::WHITE, 0.3));
+    for (line, (words, color)) in rules.chain(mutations).enumerate() {
+        canvas.text_centered(&words, MID, 534.0 + line as f32 * 18.0, Style::Fine, color);
     }
 }
 

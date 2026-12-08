@@ -10,7 +10,9 @@ use crate::{
         Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, Mode},
+    font::Style,
     genesis::Weather,
+    hud::{BADGE_CORNER, GREEN, RED, draw_badge},
     sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
@@ -80,7 +82,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         canvas.image(art.mine(lit), *mine, 1.0, Color::WHITE);
     }
 
-    let dark: bool = world.rule() == Some(Rule::Darkness);
+    let dark: bool = world.ruled_by(Rule::Darkness);
     if !dark {
         draw_lights(world, canvas, art);
     }
@@ -507,7 +509,7 @@ fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
 
     let phase: f32 = world.time * 4.0 + pickup.pos.x;
     let bob: Vec2 = Vec2::Y * (phase.sin() * 2.0 * PIXEL);
-    let color: Color = opaque(pickup.kind.color());
+    let color: Color = opaque(pickup.color());
 
     canvas.blend(Blend::Additive);
     draw_glow(canvas, art, pickup.pos + bob, 1.0, color.with_alpha(0.25 + 0.1 * phase.sin()));
@@ -517,6 +519,13 @@ fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
     }
     canvas.blend(Blend::Alpha);
     canvas.image(art.pickup(pickup.kind), pickup.pos + bob, 1.0, Color::WHITE);
+    if let Some(quirk) = pickup.quirk {
+        draw_badge(canvas, art, quirk.perk, pickup.pos + bob + BADGE_CORNER);
+        for (line, (label, color)) in quirk.labels().iter().zip([GREEN, RED]).enumerate() {
+            let y: f32 = pickup.pos.y + 45.0 + line as f32 * 18.0;
+            canvas.text_centered(label, pickup.pos.x, y, Style::Tiny, opaque(color).with_alpha(0.85));
+        }
+    }
 }
 
 fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
@@ -639,7 +648,7 @@ fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art) {
 /// Draws the flash of a shot just fired.
 fn draw_muzzle(world: &World, canvas: &mut Canvas, art: &Art) {
     let player: &Player = &world.player;
-    let cooldown: f32 = world.loadout.cooldown(player.weapon());
+    let cooldown: f32 = world.cooldown();
     if player.shoot_cooldown < cooldown - FLASH_TIME || world.player_dead() {
         return;
     }

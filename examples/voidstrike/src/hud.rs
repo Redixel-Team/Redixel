@@ -3,12 +3,13 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use redixel::prelude::{Camera2d, Color, Layer, Vec2};
 
 use crate::{
-    art::{Art, THEMES, theme_of},
+    art::{Art, Sprite, THEMES, theme_of},
     common::{BOSS_EVERY, FINAL_WAVE, PIXEL, Rgb, VIEW_SIZE, WAVE_CLEAR_DELAY, from_angle, opaque},
     enemy::{Enemy, WaveEvent},
     font::Style,
     genesis,
     headline::{self, Headline},
+    quirk::Perk,
     sector::Rule,
     upgrade::Upgrade,
     view::{Bounds, Canvas, snapped, ui_camera},
@@ -117,12 +118,35 @@ fn draw_key(canvas: &mut Canvas, key: &str, pos: Vec2, color: Color) {
 const READOUT: (f32, f32) = (75.0, 150.0);
 const SHIP_WIDTH: f32 = READOUT.0 + READOUT.1 + 12.0;
 
+/// How far down and right of the middle of a weapon's icon the badge of its perk is,
+/// and how big.
+pub const BADGE_CORNER: Vec2 = Vec2::new(18.0, 18.0);
+const BADGE: f32 = 27.0;
+
+/// Draws the badge of a weapon that is not like others, centered on `pos`.
+pub fn draw_badge(canvas: &mut Canvas, art: &Art, perk: Perk, pos: Vec2) {
+    let icon: &Sprite = art.perk(perk);
+    let corner: Vec2 = snapped(pos - Vec2::splat(BADGE / 2.0));
+    let inset: Vec2 = snapped((Vec2::splat(BADGE) - icon.size) / 2.0);
+    canvas.rect(corner + Vec2::X * PIXEL, Vec2::new(BADGE - 2.0 * PIXEL, BADGE), Color::BLACK);
+    canvas.rect(corner + Vec2::Y * PIXEL, Vec2::new(BADGE, BADGE - 2.0 * PIXEL), Color::BLACK);
+    canvas.image_at(icon, corner + inset, icon.size, opaque(perk.color()));
+}
+
 /// How tall the part of that plate about the ship itself is.
 const SHIP_HEIGHT: f32 = 72.0;
 
+/// How much taller that plate gets for what is odd about the weapon in hand.
+const QUIRK_LINE: f32 = 18.0;
+
 /// Draws the ship, how it is doing, and what it is armed with.
 fn draw_ship(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
-    let size: Vec2 = Vec2::new(SHIP_WIDTH, SHIP_HEIGHT + 78.0);
+    let oddly: f32 = if world.player.quirk().is_some() {
+        QUIRK_LINE
+    } else {
+        0.0
+    };
+    let size: Vec2 = Vec2::new(SHIP_WIDTH, SHIP_HEIGHT + 78.0 + oddly);
     draw_plate(canvas, pos, size, opaque(world.ship_color()));
     draw_status(canvas, art, world, pos);
     canvas.rect(
@@ -209,15 +233,23 @@ fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
     canvas.icon(art.weapon(held), pos + Vec2::new(37.5, 39.0), 1.0, Color::WHITE);
     canvas.text(held.name(), Vec2::new(left, top), Style::Fine, color);
     let ammo: f32 = if player.special == Some(held) {
-        player.ammo / world.loadout.ammo(held)
+        player.ammo / world.room()
     } else {
         1.0
     };
     draw_gauge(canvas, Vec2::new(left, top + 16.5), Vec2::new(READOUT.1, 6.0), ammo, color);
+    let mut under: f32 = pos.y + 48.0;
+    if let Some(quirk) = player.quirk() {
+        let [good, bad]: [String; 2] = quirk.labels();
+        draw_badge(canvas, art, quirk.perk, pos + Vec2::new(37.5, 39.0) + BADGE_CORNER);
+        canvas.text(&good, Vec2::new(left, under - 3.0), Style::Fine, opaque(GREEN));
+        canvas.text_right(&bad, Vec2::new(left + READOUT.1, under - 3.0), Style::Fine, opaque(RED));
+        under += QUIRK_LINE;
+    }
     if let Some(spare) = spare {
         let dim: Color = opaque(spare.color()).lerp(Color::BLACK, 0.5);
-        draw_key(canvas, "Q", Vec2::new(left, pos.y + 48.0), Color::WHITE);
-        canvas.text(spare.name(), Vec2::new(left + 27.0, pos.y + 51.0), Style::Fine, dim);
+        draw_key(canvas, "Q", Vec2::new(left, under), Color::WHITE);
+        canvas.text(spare.name(), Vec2::new(left + 27.0, under + 3.0), Style::Fine, dim);
     }
 }
 
@@ -256,20 +288,30 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32) {
         };
         draw_gauge(canvas, Vec2::new(start + part as f32 * STRIDE, top + 39.0), PART, 1.0, shade);
     }
-    let rule: Option<&str> = world.rule().map(Rule::name);
-    if let Some(rule) = world.rule() {
-        let half: f32 = Style::Fine.width(rule.name()) / 2.0;
-        canvas.icon(
-            art.rule(rule),
-            Vec2::new(MID - half - 24.0, top + SIZE.y + 13.5),
-            0.5,
-            Color::WHITE,
-        );
+    let gold: Color = opaque(if boss { RED } else { GOLD }).lerp(Color::WHITE, 0.3);
+    let below: f32 = top + SIZE.y + 18.0;
+    draw_rules(canvas, art, world.rules(), Vec2::new(MID, below), gold);
+    if let Some(event) = world.event.name() {
+        let line: f32 = if world.rules().is_empty() { 0.0 } else { 24.0 };
+        canvas.text_centered(event, MID, below + line, Style::Fine, gold);
     }
-    for (line, words) in rule.into_iter().chain(world.event.name()).enumerate() {
-        let gold: Color = opaque(if boss { RED } else { GOLD }).lerp(Color::WHITE, 0.3);
-        canvas.text_centered(words, MID, top + SIZE.y + 9.0 + line as f32 * 18.0, Style::Fine, gold);
+}
+
+/// Draws the rules of a sector, the icon of the first before their names and that of
+/// the second after, with the middle of the top of the names at `pos`.
+pub fn draw_rules(canvas: &mut Canvas, art: &Art, rules: &[Rule], pos: Vec2, color: Color) {
+    let names: String = rule_names(rules);
+    let aside: f32 = Style::Fine.width(&names) / 2.0 + 24.0;
+    canvas.text_centered(&names, pos.x, pos.y, Style::Fine, color);
+    for (side, rule) in [-1.0, 1.0].into_iter().zip(rules) {
+        let spot: Vec2 = pos + Vec2::new(side * aside, 4.5);
+        canvas.icon(art.rule(*rule), spot, 0.5, Color::WHITE);
     }
+}
+
+fn rule_names(rules: &[Rule]) -> String {
+    let names: Vec<&str> = rules.iter().map(|rule: &Rule| rule.name()).collect();
+    names.join(" + ")
 }
 
 /// Draws the score and, under it, the combo and the points to spend, if any.
@@ -415,8 +457,8 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds) {
             .faded(alpha)
             .draw(canvas, age, world.time);
         headline::draw_rule(canvas, 267.0, color, alpha, (age - 0.25).max(0.0));
-        let rule: Option<&str> = world.rule().map(Rule::name);
-        for (line, words) in rule.into_iter().chain(world.event.name()).enumerate() {
+        let rules: Option<String> = (!world.rules().is_empty()).then(|| rule_names(world.rules()));
+        for (line, words) in rules.as_deref().into_iter().chain(world.event.name()).enumerate() {
             let y: f32 = 282.0 + line as f32 * 30.0;
             canvas.text_centered(words, MID, y, Style::Small, opaque(GOLD).with_alpha(alpha));
         }

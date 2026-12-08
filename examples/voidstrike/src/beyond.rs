@@ -9,7 +9,7 @@ use crate::{
     font::Style,
     genesis,
     headline::{self, Headline},
-    hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
+    hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay, draw_rules},
     sector::{Mutation, Sector, Voyage, roman},
     view::{Bounds, Canvas},
 };
@@ -29,6 +29,9 @@ pub const OVERTURE_TIME: f32 = 7.2;
 
 /// How long a briefing stays, in seconds.
 pub const BRIEFING_TIME: f32 = 9.0;
+
+/// How dark the battle behind a briefing is.
+const BRIEFING_SHADE: f32 = 0.7;
 
 /// How long the screen goes white for once the title is complete, in seconds.
 const FLASH_TIME: f32 = 0.5;
@@ -53,7 +56,7 @@ pub fn draw_overture(canvas: &mut Canvas, bounds: Bounds, age: f32, time: f32) {
     let center: Vec2 = VIEW_SIZE / 2.0;
     let gone: f32 = ((age - OVERTURE_TIME + 0.6) / 0.6).clamp(0.0, 1.0);
     let dawn: f32 = (age / 2.5).min(1.0) * (1.0 - gone);
-    draw_overlay(canvas, bounds, (age * 2.0).min(1.0) * (1.0 - gone));
+    draw_overlay(canvas, bounds, 1.0 - (1.0 - BRIEFING_SHADE) * gone);
 
     canvas.layer(headline::LAYER);
     canvas.blend(Blend::Additive);
@@ -91,17 +94,19 @@ pub fn draw_overture(canvas: &mut Canvas, bounds: Bounds, age: f32, time: f32) {
 /// Draws what there is to know about the sector just reached. It waits for the
 /// player, if not for long.
 pub fn draw_briefing(canvas: &mut Canvas, art: &Art, bounds: Bounds, voyage: &Voyage, (age, time): (f32, f32)) {
-    const SIZE: Vec2 = Vec2::new(630.0, 300.0);
     const OPENING: f32 = 0.2;
     const ICON: f32 = 132.0;
+    const STRIDE: f32 = 147.0;
 
     let sector: &Sector = &voyage.sector;
+    let more: f32 = STRIDE * (sector.rules.len() as f32 - 1.0);
+    let full: Vec2 = Vec2::new(630.0, 300.0 + more);
     let accent: Rgb = genesis::accent(sector.seed);
     let color: Color = opaque(accent);
     let open: f32 = (age / OPENING).min(1.0);
-    let size: Vec2 = Vec2::new(SIZE.x, (SIZE.y * open / PIXEL).round() * PIXEL);
+    let size: Vec2 = Vec2::new(full.x, (full.y * open / PIXEL).round() * PIXEL);
     let pos: Vec2 = VIEW_SIZE / 2.0 - size / 2.0;
-    draw_overlay(canvas, bounds, 0.7);
+    draw_overlay(canvas, bounds, BRIEFING_SHADE);
     canvas.rect(pos, size, PANEL);
     canvas.frame(pos, size, color);
     if open < 1.0 {
@@ -112,32 +117,28 @@ pub fn draw_briefing(canvas: &mut Canvas, art: &Art, bounds: Bounds, voyage: &Vo
     canvas.text_centered(&place, MID, pos.y + 21.0, Style::Fine, color.lerp(Color::WHITE, 0.4));
     canvas.rect(
         pos + Vec2::new(21.0, 42.0),
-        Vec2::new(SIZE.x - 42.0, PIXEL),
+        Vec2::new(full.x - 42.0, PIXEL),
         color.lerp(Color::BLACK, 0.8),
     );
 
-    let frame: Vec2 = pos + Vec2::new(30.0, 63.0);
     let beat: f32 = 0.5 + 0.5 * (time * 5.0).sin();
-    canvas.rect(frame, Vec2::splat(ICON), color.lerp(Color::BLACK, 0.93));
-    canvas.frame(frame, Vec2::splat(ICON), color.lerp(Color::BLACK, 0.7 - 0.5 * beat));
-    canvas.icon(art.rule(sector.rule), frame + Vec2::splat(ICON / 2.0), 2.0, Color::WHITE);
-
-    let left: f32 = frame.x + ICON + 27.0;
-    headline::draw_shiny(canvas, sector.rule.name(), Vec2::new(left, pos.y + 72.0), Style::Small, GOLD);
-    canvas.text(
-        sector.rule.description(),
-        Vec2::new(left, pos.y + 111.0),
-        Style::Fine,
-        Color::WHITE,
-    );
-    canvas.text(sector.rule.advice(), Vec2::new(left, pos.y + 135.0), Style::Fine, opaque(GREEN));
+    let left: f32 = pos.x + 30.0 + ICON + 27.0;
+    for (row, rule) in sector.rules.iter().enumerate() {
+        let frame: Vec2 = pos + Vec2::new(30.0, 63.0 + STRIDE * row as f32);
+        canvas.rect(frame, Vec2::splat(ICON), color.lerp(Color::BLACK, 0.93));
+        canvas.frame(frame, Vec2::splat(ICON), color.lerp(Color::BLACK, 0.7 - 0.5 * beat));
+        canvas.icon(art.rule(*rule), frame + Vec2::splat(ICON / 2.0), 2.0, Color::WHITE);
+        headline::draw_shiny(canvas, rule.name(), Vec2::new(left, frame.y + 9.0), Style::Small, GOLD);
+        canvas.text(rule.description(), Vec2::new(left, frame.y + 48.0), Style::Fine, Color::WHITE);
+        canvas.text(rule.advice(), Vec2::new(left, frame.y + 72.0), Style::Fine, opaque(GREEN));
+    }
     if let Some(mutation) = sector.mutation {
         let red: Color = opaque(RED).lerp(Color::WHITE, 0.3);
         let title: String = mutation_title(mutation, voyage.level(mutation));
-        canvas.text(&title, Vec2::new(left, pos.y + 165.0), Style::Fine, red);
+        canvas.text(&title, Vec2::new(left, pos.y + more + 165.0), Style::Fine, red);
         canvas.text(
             mutation.description(),
-            Vec2::new(left, pos.y + 183.0),
+            Vec2::new(left, pos.y + more + 183.0),
             Style::Fine,
             DIM.lerp(Color::WHITE, 0.5),
         );
@@ -146,12 +147,17 @@ pub fn draw_briefing(canvas: &mut Canvas, art: &Art, bounds: Bounds, voyage: &Vo
     canvas.text_centered(
         "CLICK OR ENTER TO START",
         MID,
-        pos.y + 243.0,
+        pos.y + more + 243.0,
         Style::Fine,
         Color::WHITE.with_alpha(0.4 + 0.6 * beat),
     );
     let left: f32 = (1.0 - age / BRIEFING_TIME).clamp(0.0, 1.0);
-    canvas.bar(pos + Vec2::new(21.0, 273.0), Vec2::new(SIZE.x - 42.0, PIXEL), left, color);
+    canvas.bar(
+        pos + Vec2::new(21.0, more + 273.0),
+        Vec2::new(full.x - 42.0, PIXEL),
+        left,
+        color,
+    );
 }
 
 /// The top-left corner of a way on.
@@ -232,20 +238,17 @@ fn draw_route(
         color.lerp(Color::BLACK, 0.6),
     );
 
-    let half: f32 = Style::Fine.width(sector.rule.name()) / 2.0;
-    canvas.icon(
-        art.rule(sector.rule),
-        Vec2::new(middle - half - 24.0, pos.y + 279.0),
-        0.5,
-        Color::WHITE,
-    );
-    canvas.text_centered(sector.rule.name(), middle, pos.y + 276.0, Style::Fine, color);
-    canvas.text_centered(sector.rule.description(), middle, pos.y + 303.0, Style::Fine, dim);
+    draw_rules(canvas, art, &sector.rules, Vec2::new(middle, pos.y + 276.0), color);
+    for (line, rule) in sector.rules.iter().enumerate() {
+        let y: f32 = pos.y + 303.0 + line as f32 * 18.0;
+        canvas.text_centered(rule.description(), middle, y, Style::Fine, dim);
+    }
+    let under: f32 = pos.y + 321.0 + 15.0 * sector.rules.len() as f32;
     if let Some(mutation) = sector.mutation {
         let level: u32 = voyage.map_or(0, |v: &Voyage| v.level(mutation)) + 1;
         let title: String = mutation_title(mutation, level);
-        canvas.text_centered(&title, middle, pos.y + 336.0, Style::Fine, opaque(RED).lerp(Color::WHITE, 0.3));
-        canvas.text_centered(mutation.description(), middle, pos.y + 354.0, Style::Fine, dim);
+        canvas.text_centered(&title, middle, under, Style::Fine, opaque(RED).lerp(Color::WHITE, 0.3));
+        canvas.text_centered(mutation.description(), middle, under + 18.0, Style::Fine, dim);
     }
 
     let words: String = format!("ITS BOSS DROPS A {} CARD", sector.prize.name());

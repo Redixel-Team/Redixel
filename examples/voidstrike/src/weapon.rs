@@ -1,7 +1,8 @@
 use redixel::prelude::Vec2;
 
 use crate::{
-    common::{ENEMY_BULLET_SIZE, PIXEL, Rgb},
+    common::{BURN_TIME, CHILL_TIME, ENEMY_BULLET_SIZE, PIXEL, Rgb, VENOM_DOSE, VENOM_LIMIT, VENOM_TIME},
+    enemy::Enemy,
     upgrade::Upgrade,
 };
 
@@ -381,6 +382,23 @@ impl Bullet {
         match self.weapon {
             WeaponType::Missiles | WeaponType::Plasma => self.size * 0.7,
             _ => PIXEL,
+        }
+    }
+
+    /// Does all but hurt an enemy it hits.
+    pub fn afflict(&self, enemy: &mut Enemy) {
+        if self.ignites {
+            enemy.burn = BURN_TIME;
+        }
+        if self.chills {
+            enemy.chill = CHILL_TIME;
+        }
+        if self.stuns {
+            enemy.freeze();
+        }
+        if self.venom {
+            enemy.venom = (enemy.venom + VENOM_DOSE).min(VENOM_LIMIT);
+            enemy.venom_time = VENOM_TIME;
         }
     }
 

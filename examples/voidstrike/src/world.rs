@@ -20,6 +20,7 @@ use crate::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
         plan_wave, toughness,
     },
+    quirk::{Flaw, Quirk},
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     upgrade::{Loadout, Upgrade},
@@ -144,6 +145,7 @@ pub enum Cue {
 
 /// - `base`: the ship's own weapon.
 /// - `special`, `ammo`: the weapon carried besides it, and what is left in it; `special_drawn` is whether it is the one in hand.
+/// - `quirk`: what is odd about that weapon, if anything.
 /// - `energy`: how much of the ship's ability is left, from 0 to 1, and
 ///   `energy_delay` how long until it starts coming back.
 /// - `boosting`: whether the ability is in use, for the ships that hold it.
@@ -165,6 +167,7 @@ pub struct Player {
     pub base:           WeaponType,
     pub special:        Option<WeaponType>,
     pub special_drawn:  bool,
+    pub quirk:          Option<Quirk>,
     pub ammo:           f32,
     pub energy:         f32,
     pub energy_delay:   f32,
@@ -196,6 +199,7 @@ impl Player {
             base:           ship.weapon(),
             special:        None,
             special_drawn:  false,
+            quirk:          None,
             ammo:           0.0,
             energy:         1.0,
             energy_delay:   0.0,
@@ -230,11 +234,22 @@ impl Player {
             .unwrap_or(self.base)
     }
 
+    /// What is odd about the weapon in hand.
+    pub fn quirk(&self) -> Option<Quirk> {
+        self.quirk.filter(|_: &Quirk| self.special_drawn)
+    }
+
+    /// The share of something that is left with the weapon in hand.
+    pub fn share(&self, flaw: Flaw) -> f32 {
+        self.quirk().map_or(1.0, |quirk: Quirk| quirk.share(flaw))
+    }
+
     /// Draws a full `weapon`, in place of any other but the ship's own.
     pub fn equip(&mut self, weapon: WeaponType) {
         self.special_drawn = weapon != self.base;
         if self.special_drawn {
             self.special = Some(weapon);
+            self.quirk = None;
             self.ammo = weapon.stats().ammo;
         }
     }
@@ -248,6 +263,7 @@ impl Player {
         self.ammo -= amount;
         if self.ammo <= 0.001 {
             self.special = None;
+            self.quirk = None;
             self.special_drawn = false;
         }
     }
@@ -275,10 +291,18 @@ impl PickupKind {
     }
 }
 
+/// `quirk` is what is odd about the weapon it is, if anything.
 pub struct Pickup {
-    pub pos:  Vec2,
-    pub kind: PickupKind,
-    pub life: f32,
+    pub pos:   Vec2,
+    pub kind:  PickupKind,
+    pub life:  f32,
+    pub quirk: Option<Quirk>,
+}
+
+impl Pickup {
+    pub fn color(&self) -> Rgb {
+        self.quirk.map_or(self.kind.color(), |quirk: Quirk| quirk.perk.color())
+    }
 }
 
 /// A portal an enemy is about to come out of.
@@ -370,7 +394,8 @@ pub struct World {
     clear_timer:       f32,
     weapon_timer:      f32,
     trail_timer:       f32,
-    rule_timer:        f32,
+    mine_timer:        f32,
+    storm_timer:       f32,
     next_id:           u32,
 }
 
@@ -431,7 +456,8 @@ impl World {
             clear_timer: 0.0,
             weapon_timer: WEAPON_PICKUP_INTERVAL / 2.0,
             trail_timer: 0.0,
-            rule_timer: 0.0,
+            mine_timer: 0.0,
+            storm_timer: 0.0,
             next_id: 0,
         }
     }
@@ -455,8 +481,12 @@ impl World {
     }
 
     /// What is different about the current sector.
-    pub fn rule(&self) -> Option<Rule> {
-        self.voyage.as_ref().map(|v: &Voyage| v.sector.rule)
+    pub fn rules(&self) -> &[Rule] {
+        self.voyage.as_ref().map_or(&[], |v: &Voyage| &v.sector.rules)
+    }
+
+    pub fn ruled_by(&self, rule: Rule) -> bool {
+        self.rules().contains(&rule)
     }
 
     /// How far enemies have mutated a certain way.
@@ -488,7 +518,7 @@ impl World {
         self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
-        if self.rule() == Some(Rule::Swarm) {
+        if self.ruled_by(Rule::Swarm) {
             let common: Vec<EnemyKind> = roster.iter().copied().filter(|k: &EnemyKind| !k.is_boss()).collect();
             for _ in 0..(common.len() as f32 * SWARM_SHARE) as usize {
                 roster.push(common[self.rng.index(common.len())]);
@@ -514,28 +544,28 @@ impl World {
             pickup.pos = center() + from_angle(TAU * i as f32 / count - TAU / 4.0) * 120.0;
             pickup.life = WEAPON_PICKUP_LIFE;
         }
-        self.lay_rule();
+        self.lay_rules();
     }
 
     /// Puts whatever the sector is known for on the map.
-    fn lay_rule(&mut self) {
-        self.rule_timer = STORM_INTERVAL * 3.0;
+    fn lay_rules(&mut self) {
+        self.mine_timer = MINE_INTERVAL;
+        self.storm_timer = STORM_INTERVAL * 3.0;
         self.hole = None;
-        match self.rule() {
-            Some(Rule::BlackHole) => {
-                let roomy = |cell: &Vec2| -> bool { !self.arena.blocked(*cell, 3.0 * CELL) };
-                let spots: Vec<Vec2> = self
-                    .arena
-                    .cells(false)
-                    .filter(|cell: &Vec2| (HOLE_AWAY.0..HOLE_AWAY.1).contains(&(*cell - center()).length()))
-                    .filter(roomy)
-                    .collect();
-                if !spots.is_empty() {
-                    self.hole = Some(spots[self.rng.index(spots.len())]);
-                }
+        if self.ruled_by(Rule::BlackHole) {
+            let roomy = |cell: &Vec2| -> bool { !self.arena.blocked(*cell, 3.0 * CELL) };
+            let spots: Vec<Vec2> = self
+                .arena
+                .cells(false)
+                .filter(|cell: &Vec2| (HOLE_AWAY.0..HOLE_AWAY.1).contains(&(*cell - center()).length()))
+                .filter(roomy)
+                .collect();
+            if !spots.is_empty() {
+                self.hole = Some(spots[self.rng.index(spots.len())]);
             }
-            Some(Rule::Mines) => (0..MINES).for_each(|_: usize| self.lay_mine()),
-            _ => {}
+        }
+        if self.ruled_by(Rule::Mines) {
+            (0..MINES).for_each(|_: usize| self.lay_mine());
         }
     }
 
@@ -690,7 +720,7 @@ impl World {
         self.step_spawns(dt, trail_due);
         self.step_asteroids(dt, trail_due);
         self.step_decoys(dt);
-        self.step_rule(dt);
+        self.step_rules(dt);
         self.step_hazards(dt);
         self.step_pickups(dt);
         self.step_player(dt, input, trail_due);
@@ -827,11 +857,7 @@ impl World {
 
     /// How many enemies may be around at once.
     fn max_alive(&self) -> usize {
-        let extra: usize = if self.rule() == Some(Rule::Swarm) {
-            SWARM_EXTRA
-        } else {
-            0
-        };
+        let extra: usize = if self.ruled_by(Rule::Swarm) { SWARM_EXTRA } else { 0 };
         self.event.max_alive(self.wave) + extra
     }
 
@@ -850,7 +876,7 @@ impl World {
         if self.event == WaveEvent::Elite || (common && self.rng.unit() < elite_chance(self.wave)) {
             enemy.promote();
         }
-        if common && self.rule() == Some(Rule::Swarm) {
+        if common && self.ruled_by(Rule::Swarm) {
             enemy.sicken(SWARM_HEALTH);
         }
         enemy.hasten(FRENZY * self.mutated(Mutation::Frenzy));
@@ -936,15 +962,16 @@ impl World {
     }
 
     /// Runs whatever the sector is known for.
-    fn step_rule(&mut self, dt: f32) {
+    fn step_rules(&mut self, dt: f32) {
         if self.wave_clearing() {
             return;
         }
-        match self.rule() {
-            Some(Rule::BlackHole) => self.step_hole(dt),
-            Some(Rule::Mines) => self.step_mines(dt),
-            Some(Rule::Storm) => self.step_storm(dt),
-            _ => {}
+        self.step_hole(dt);
+        if self.ruled_by(Rule::Mines) {
+            self.step_mines(dt);
+        }
+        if self.ruled_by(Rule::Storm) {
+            self.step_storm(dt);
         }
     }
 
@@ -999,9 +1026,9 @@ impl World {
 
     /// Sets off the mines something runs into, and lays others in their place.
     fn step_mines(&mut self, dt: f32) {
-        self.rule_timer -= dt;
-        if self.rule_timer <= 0.0 {
-            self.rule_timer = MINE_INTERVAL;
+        self.mine_timer -= dt;
+        if self.mine_timer <= 0.0 {
+            self.mine_timer = MINE_INTERVAL;
             if self.mines.len() < MINES {
                 self.lay_mine();
             }
@@ -1037,12 +1064,12 @@ impl World {
 
     /// Calls lightning down, half of it where the ship is headed.
     fn step_storm(&mut self, dt: f32) {
-        self.rule_timer -= dt;
-        if self.rule_timer > 0.0 {
+        self.storm_timer -= dt;
+        if self.storm_timer > 0.0 {
             return;
         }
 
-        self.rule_timer = STORM_INTERVAL;
+        self.storm_timer = STORM_INTERVAL;
         let jitter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 60.0;
         let away: Vec2 = from_angle(self.rng.unit() * TAU) * (150.0 + 350.0 * self.rng.unit());
         for pos in [self.player.pos + self.player.vel * 0.4 + jitter, self.player.pos + away] {
@@ -1091,17 +1118,35 @@ impl World {
         pool[self.rng.index(pool.len())]
     }
 
+    /// What is odd about the next one of `weapon`. There is nothing odd about those
+    /// in known space.
+    fn pick_quirk(&mut self, weapon: WeaponType) -> Option<Quirk> {
+        self.voyage.as_ref()?;
+        let usual: Bullet = self.plain_shot(weapon, Vec2::ZERO, Vec2::X);
+        Quirk::random(&usual, &mut self.rng)
+    }
+
+    /// How many shots the weapon carried besides the ship's own holds.
+    pub fn room(&self) -> f32 {
+        let left: f32 = self.player.quirk.map_or(1.0, |quirk: Quirk| quirk.share(Flaw::Ammo));
+        self.player
+            .special
+            .map_or(0.0, |weapon: WeaponType| self.loadout.ammo(weapon) * left)
+    }
+
     fn step_pickups(&mut self, dt: f32) {
         self.weapon_timer -= dt;
         if self.weapon_timer <= 0.0 {
             self.weapon_timer = WEAPON_PICKUP_INTERVAL;
             let weapon: WeaponType = self.pick_weapon();
+            let quirk: Option<Quirk> = self.pick_quirk(weapon);
             let pos: Vec2 = self.free_spot();
             self.burst(pos, weapon.color(), 20, 150.0, 0.5, 4.0);
             self.pickups.push(Pickup {
                 pos,
                 kind: PickupKind::Weapon(weapon),
                 life: WEAPON_PICKUP_LIFE,
+                quirk,
             });
         }
 
@@ -1124,7 +1169,7 @@ impl World {
     }
 
     fn collect(&mut self, pickup: &Pickup) {
-        let color: Rgb = pickup.kind.color();
+        let color: Rgb = pickup.color();
         match pickup.kind {
             PickupKind::Heal => {
                 self.heal(HEAL_AMOUNT);
@@ -1133,9 +1178,14 @@ impl World {
             }
             PickupKind::Weapon(weapon) => {
                 self.player.equip(weapon);
-                self.player.ammo = self.loadout.ammo(weapon);
+                self.player.quirk = pickup.quirk;
+                self.player.ammo = self.room();
                 self.player.shoot_cooldown = 0.0;
-                self.fx.spawn_popup(pickup.pos, weapon.name().into(), color);
+                let name: String = match pickup.quirk {
+                    Some(quirk) => format!("{} {}", quirk.perk.name(), weapon.name()),
+                    None => weapon.name().into(),
+                };
+                self.fx.spawn_popup(pickup.pos, name, color);
                 self.cue(Cue::Pickup);
             }
         }
@@ -1176,8 +1226,8 @@ impl World {
             Ship::Bulwark => GUARD_SPEED,
             _ => BOOST_SPEED,
         };
-        let speed: f32 = self.loadout.ship.stats().speed * faster;
-        let grip: f32 = if self.rule() == Some(Rule::Ice) { ICE_GRIP } else { GRIP };
+        let speed: f32 = self.loadout.ship.stats().speed * faster * self.player.share(Flaw::Speed);
+        let grip: f32 = if self.ruled_by(Rule::Ice) { ICE_GRIP } else { GRIP };
         self.player.vel = self.player.vel.lerp(dir * speed, (dt * grip).min(1.0));
         if input.shoot && self.player.shoot_cooldown <= 0.0 && !self.player.charging() {
             self.shoot();
@@ -1768,6 +1818,7 @@ impl World {
             self.pickups.push(Pickup {
                 pos,
                 kind: PickupKind::Heal,
+                quirk: None,
                 life: HEAL_PICKUP_LIFE,
             });
         }
@@ -1870,7 +1921,7 @@ pub mod tests {
     fn world_under(rule: Rule, mutations: &[Mutation]) -> World {
         let mut world: World = empty_world();
         let sector: Sector = Sector {
-            rule,
+            rules: vec![rule],
             ..Sector::first(&mut Rng::new(5))
         };
         world.embark(sector);
@@ -1883,11 +1934,21 @@ pub mod tests {
 
     #[test]
     fn every_rule_with_every_ship_lets_waves_be_finished() {
-        for (i, rule) in Rule::ALL.into_iter().enumerate() {
-            for ship in Ship::ALL {
+        let alone = Rule::ALL.into_iter().map(|rule: Rule| vec![rule]);
+        let both = Rule::ALL.into_iter().flat_map(|a: Rule| {
+            let fair = move |b: &Rule| -> bool { a < *b && a.mixes_with(*b) };
+            Rule::ALL.into_iter().filter(fair).map(move |b: Rule| vec![a, b])
+        });
+        for (i, rules) in alone.chain(both).enumerate() {
+            let ships: &[Ship] = if rules.len() == 1 {
+                &Ship::ALL
+            } else {
+                &Ship::ALL[i % 3..=i % 3]
+            };
+            for &ship in ships {
                 let mut world: World = World::beyond(i as u64, ship);
                 if let Some(voyage) = &mut world.voyage {
-                    voyage.sector.rule = rule;
+                    voyage.sector.rules = rules.clone();
                     voyage.mutations = Mutation::ALL.into();
                 }
                 world.demo = true;
@@ -1896,7 +1957,7 @@ pub mod tests {
                     world.step(DT, &world.autopilot());
                     world.cues.clear();
                     assert_sane(&world);
-                    assert!(world.wave_time < 360.0, "{rule:?} {ship:?} stuck on wave {}", world.wave);
+                    assert!(world.wave_time < 360.0, "{rules:?} {ship:?} stuck on wave {}", world.wave);
                     if world.wave_cleared() {
                         world.start_wave(world.wave + 1);
                     }
@@ -1922,7 +1983,7 @@ pub mod tests {
         assert_eq!(world.voyage.map(|v: Voyage| v.mutations.len()), Some(12));
 
         let mut known: World = World::new(3, Ship::Vanguard, FINAL_WAVE);
-        assert!(known.at_crossroads() && known.rule().is_none());
+        assert!(known.at_crossroads() && known.rules().is_empty());
         assert_eq!(known.routes()[0].number, 6);
         known.start_wave(5);
         assert!(!known.at_crossroads());
@@ -1951,7 +2012,7 @@ pub mod tests {
             for seed in 0..40 {
                 let mut far: World = World::beyond(seed, ship);
                 if let Some(voyage) = &mut far.voyage {
-                    voyage.sector.rule = Rule::BlackHole;
+                    voyage.sector.rules = vec![Rule::BlackHole];
                 }
                 far.start_wave(2);
                 let hole: Vec2 = far.hole.unwrap();
@@ -2017,7 +2078,7 @@ pub mod tests {
             (World::beyond(1, Ship::Vanguard), World::beyond(1, Ship::Vanguard));
         for (world, rule) in [(&mut swarm, Rule::Swarm), (&mut usual, Rule::Ice)] {
             if let Some(voyage) = &mut world.voyage {
-                voyage.sector.rule = rule;
+                voyage.sector.rules = vec![rule];
             }
             world.rng = Rng::new(8);
             world.start_wave(7);
@@ -2026,6 +2087,34 @@ pub mod tests {
         assert!(swarm.queue.len() as f32 > usual.queue.len() as f32 * 1.5);
         assert!(swarm.max_alive() > usual.max_alive());
         assert_eq!(swarm.enemies[0].max_health, usual.enemies[0].max_health / 2.0);
+    }
+
+    #[test]
+    fn weapons_found_beyond_known_space_are_unlike_others() {
+        let found = |mut world: World| -> World {
+            world.demo = true;
+            world.weapon_timer = 0.0;
+            world.step(DT, &PlayerInput::default());
+            world
+        };
+        assert!(found(World::new(1, Ship::Vanguard, 3)).pickups[0].quirk.is_none());
+
+        for seed in 0..60 {
+            let mut world: World = found(World::beyond(seed, Ship::Vanguard));
+            let quirk: Quirk = world.pickups[0].quirk.unwrap();
+            world.pickups[0].pos = world.player.pos;
+            world.step(DT, &PlayerInput::default());
+            assert_eq!(world.player.quirk(), Some(quirk));
+            let full: f32 = world.loadout.ammo(world.player.weapon());
+            assert_eq!(world.player.ammo < full, quirk.flaw == Flaw::Ammo);
+            assert_eq!(world.player.ammo, world.room());
+            assert_eq!(world.player.share(Flaw::Speed) < 1.0, quirk.flaw == Flaw::Speed);
+
+            world.swap_weapon();
+            assert_eq!(world.player.quirk(), None);
+            world.player.equip(WeaponType::Ion);
+            assert_eq!(world.player.quirk(), None);
+        }
     }
 
     #[test]
@@ -2151,9 +2240,10 @@ pub mod tests {
     fn weapons_left_behind_come_along() {
         let mut world: World = empty_world();
         world.pickups.push(Pickup {
-            pos:  Vec2::new(60.0, 60.0),
-            kind: PickupKind::Weapon(WeaponType::Ion),
-            life: 1.0,
+            pos:   Vec2::new(60.0, 60.0),
+            kind:  PickupKind::Weapon(WeaponType::Ion),
+            quirk: None,
+            life:  1.0,
         });
         world.start_wave(2);
         assert_eq!(world.pickups.len(), 1);

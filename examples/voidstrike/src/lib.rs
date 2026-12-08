@@ -14,6 +14,7 @@ pub mod genesis;
 pub mod headline;
 pub mod hud;
 pub mod menu;
+pub mod quirk;
 pub mod render;
 pub mod sector;
 pub mod ship;

@@ -3,12 +3,10 @@ use std::f32::consts::{PI, TAU};
 use redixel::prelude::Vec2;
 
 use crate::{
-    common::{
-        ARENA_SIZE, BURN_TIME, CHARGE_FULL_BONUS, CHILL_TIME, PLAYER_SIZE, Rgb, Rng, VENOM_DOSE, VENOM_LIMIT,
-        VENOM_TIME, from_angle, squares_overlap,
-    },
+    common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
     effects::Effects,
     enemy::{Enemy, EnemyKind},
+    quirk::{Flaw, Quirk},
     upgrade::Upgrade,
     weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
     world::{Blast, Cue, World},
@@ -160,8 +158,24 @@ impl World {
         self.damage_multiplier() + self.loadout.weapon_bonus(weapon)
     }
 
-    /// A plain shot of `weapon`, with every upgrade that bears on it.
-    fn forge(&self, weapon: WeaponType, pos: Vec2, dir: Vec2) -> Bullet {
+    /// How long the weapon in hand takes between shots, in seconds.
+    pub fn cooldown(&self) -> f32 {
+        self.loadout.cooldown(self.player.weapon()) / self.player.share(Flaw::Rate)
+    }
+
+    /// A shot of the weapon in hand, with everything that bears on it.
+    fn forge(&self, pos: Vec2, dir: Vec2) -> Bullet {
+        let mut bullet: Bullet = self.plain_shot(self.player.weapon(), pos, dir);
+        bullet.damage *= self.player.share(Flaw::Power);
+        bullet.blast_damage *= self.player.share(Flaw::Power);
+        if let Some(Quirk { perk, .. }) = self.player.quirk() {
+            perk.lend(&mut bullet);
+        }
+        bullet
+    }
+
+    /// A shot of any `weapon`, with every upgrade that bears on it.
+    pub(crate) fn plain_shot(&self, weapon: WeaponType, pos: Vec2, dir: Vec2) -> Bullet {
         let plain: Bullet = Bullet::new(weapon, pos, dir);
         let has = |upgrade: Upgrade| -> bool { self.loadout.has(upgrade) };
         let multiplier: f32 = self.weapon_multiplier(weapon);
@@ -211,6 +225,7 @@ impl World {
                     bullet.blast_damage = 35.0 * multiplier;
                 }
                 Upgrade::Conductor => bullet.arcs = true,
+                Upgrade::Stasis => bullet.stuns = true,
                 Upgrade::Fission => bullet.split = split(0.5),
                 Upgrade::Gravity => bullet.pull = GRAVITY_PULL,
                 _ => {}
@@ -243,7 +258,7 @@ impl World {
         } else {
             1.0
         };
-        self.player.shoot_cooldown = self.loadout.cooldown(weapon) / rush;
+        self.player.shoot_cooldown = self.cooldown() / rush;
         self.player.vel -= facing * stats.recoil;
         self.player.spend_ammo(self.loadout.ammo_per_shot());
         self.fx.add_shake(stats.recoil * 0.015);
@@ -256,7 +271,7 @@ impl World {
         let stats: WeaponStats = weapon.stats();
         if weapon == WeaponType::Ion {
             let extra: usize = if self.loadout.has(Upgrade::Relay) { 3 } else { 0 };
-            self.arc(ARC_JUMPS + extra, stats.damage * self.weapon_multiplier(weapon));
+            self.arc(ARC_JUMPS + extra);
             return;
         }
 
@@ -265,17 +280,18 @@ impl World {
         for i in 0..pellets {
             let fan: f32 = (i as f32 - (pellets - 1) as f32 / 2.0) * stats.spread;
             let angle: f32 = self.player.facing + fan + self.rng.signed() * stats.jitter;
-            let bullet: Bullet = self.forge(weapon, muzzle, from_angle(angle));
+            let bullet: Bullet = self.forge(muzzle, from_angle(angle));
             self.bullets.push(bullet);
         }
     }
 
     /// Lightning from the ship to the nearest enemy ahead of it, and on from
     /// there, each jump in sight of the last.
-    fn arc(&mut self, jumps: usize, damage: f32) {
-        let color: Rgb = WeaponType::Ion.color();
+    fn arc(&mut self, jumps: usize) {
         let facing: Vec2 = from_angle(self.player.facing);
         let mut from: Vec2 = self.player.pos;
+        let bolt: Bullet = self.forge(from, facing);
+        let color: Rgb = bolt.color();
         let mut struck: Vec<u32> = self
             .enemies
             .iter()
@@ -301,10 +317,8 @@ impl World {
             }
             struck.push(self.enemies[index].id);
             self.fx.spawn_beam(from, to, color);
-            if self.loadout.has(Upgrade::Stasis) {
-                self.enemies[index].freeze();
-            }
-            self.damage_enemy(index, damage, from, Vec2::ZERO);
+            bolt.afflict(&mut self.enemies[index]);
+            self.damage_enemy(index, bolt.damage, from, Vec2::ZERO);
             from = to;
         }
     }
@@ -312,19 +326,17 @@ impl World {
     /// Lightning from the ship to every enemy around, walls or not.
     fn storm(&mut self, targets: usize, damage: f32) {
         let from: Vec2 = self.player.pos;
+        let bolt: Bullet = self.forge(from, Vec2::ZERO);
         let mut struck: Vec<u32> = Vec::new();
-        self.fx.spawn_ring(from, STORM_REACH, WeaponType::Ion.color());
+        self.fx.spawn_ring(from, STORM_REACH, bolt.color());
 
         while struck.len() < targets
             && let Some(index) = self.nearest_enemy(from, STORM_REACH, &struck)
         {
             struck.push(self.enemies[index].id);
-            self.fx
-                .spawn_beam(from, self.enemies[index].pos, WeaponType::Ion.color());
+            self.fx.spawn_beam(from, self.enemies[index].pos, bolt.color());
             self.fx.spawn_beam(from, self.enemies[index].pos, (255, 255, 255));
-            if self.loadout.has(Upgrade::Stasis) {
-                self.enemies[index].freeze();
-            }
+            bolt.afflict(&mut self.enemies[index]);
             self.damage_enemy(index, damage, from, Vec2::ZERO);
         }
     }
@@ -344,7 +356,8 @@ impl World {
         };
         let growth: f32 = if charge >= 1.0 { CHARGE_FULL_BONUS } else { charge };
         let weapon: WeaponType = self.player.weapon();
-        let multiplier: f32 = self.weapon_multiplier(weapon) + self.loadout.charged_bonus();
+        let multiplier: f32 =
+            (self.weapon_multiplier(weapon) + self.loadout.charged_bonus()) * self.player.share(Flaw::Power);
         let each: f32 = growth * multiplier;
         let power: f32 = each * charge;
         let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };
@@ -357,7 +370,7 @@ impl World {
         let fission: bool = has(Upgrade::Fission);
         let plain: Bullet = Bullet {
             charged: true,
-            ..self.forge(weapon, pos, from_angle(facing))
+            ..self.forge(pos, from_angle(facing))
         };
         let towards = |angle: f32| -> Vec2 { from_angle(facing + angle) };
         let fanned = |i: u32, count: u32, spread: f32| -> f32 { (i as f32 - (count - 1) as f32 / 2.0) * spread };
@@ -731,24 +744,12 @@ impl World {
 
         let enemy: &mut Enemy = &mut self.enemies[target];
         let (pos, kind): (Vec2, EnemyKind) = (enemy.pos, enemy.kind);
-        if bullet.ignites {
-            enemy.burn = BURN_TIME;
-        }
-        if bullet.chills {
-            enemy.chill = CHILL_TIME;
-        }
-        if bullet.stuns {
-            enemy.freeze();
-        }
-        if bullet.venom {
-            enemy.venom = (enemy.venom + VENOM_DOSE).min(VENOM_LIMIT);
-            enemy.venom_time = VENOM_TIME;
-        }
+        bullet.afflict(enemy);
 
         let damage: f32 = bullet.current_damage();
         let shove: f32 = bullet.weapon.stats().shove * if bullet.charged { 1.5 } else { 1.0 };
         let force: f32 = 300.0 * (damage / 20.0).min(1.5) * (PLAYER_SIZE / kind.stats().size) * shove;
-        let from: Vec2 = bullet.pos;
+        let (from, color): (Vec2, Rgb) = (bullet.pos, bullet.color());
         let push: Vec2 = bullet.vel.normalise() * force;
         let (lance, arcs, rail): (bool, bool, bool) = (bullet.ghost, bullet.arcs, bullet.weapon == WeaponType::Railgun);
         if lance && rail {
@@ -756,12 +757,11 @@ impl World {
         }
         self.damage_enemy(target, damage, from, push);
         if rail && self.loadout.has(Upgrade::Recycler) && self.enemies[target].health <= 0.0 {
-            let room: f32 = self.loadout.ammo(WeaponType::Railgun);
-            self.player.reload(RECLAIMED, room);
+            self.player.reload(RECLAIMED, self.room());
         }
         if arcs {
             let share: f32 = if lance { LANCE_ARC_SHARE } else { RAIL_ARC_SHARE };
-            self.arc_from(target, damage * share);
+            self.arc_from(target, damage * share, color);
         }
     }
 
@@ -786,7 +786,7 @@ impl World {
     }
 
     /// Lightning from an enemy just hit to the ones nearest to it.
-    fn arc_from(&mut self, index: usize, damage: f32) {
+    fn arc_from(&mut self, index: usize, damage: f32, color: Rgb) {
         let from: Vec2 = self.enemies[index].pos;
         let mut struck: Vec<u32> = vec![self.enemies[index].id];
 
@@ -794,8 +794,7 @@ impl World {
             && let Some(next) = self.nearest_enemy(from, ARC_JUMP, &struck)
         {
             struck.push(self.enemies[next].id);
-            self.fx
-                .spawn_beam(from, self.enemies[next].pos, WeaponType::Railgun.color());
+            self.fx.spawn_beam(from, self.enemies[next].pos, color);
             self.damage_enemy(next, damage, from, Vec2::ZERO);
         }
     }
@@ -872,7 +871,9 @@ impl World {
 mod tests {
     use super::*;
     use crate::{
+        common::VENOM_LIMIT,
         deck::{Card, Tuning},
+        quirk::Perk,
         world::tests::{DT, add_enemy, empty_world},
     };
 
@@ -1272,7 +1273,7 @@ mod tests {
         let forged = |weapon: WeaponType| -> Bullet {
             let mut world: World = empty_world();
             world.loadout.play(Card::Mastery(weapon));
-            world.forge(weapon, Vec2::ZERO, Vec2::X)
+            world.plain_shot(weapon, Vec2::ZERO, Vec2::X)
         };
         let pulse: Bullet = forged(WeaponType::Pulse);
         assert!(pulse.homing > 0.0 && pulse.bounces > 0);
@@ -1401,5 +1402,47 @@ mod tests {
         assert_eq!(world.player.charge, 1.0);
         world.release_charge();
         assert_eq!(world.player.charge, 0.0);
+    }
+
+    fn with_quirk(weapon: WeaponType, perk: Perk, flaw: Flaw) -> World {
+        let mut world: World = empty_world();
+        world.player.equip(weapon);
+        world.player.quirk = Some(Quirk { perk, flaw });
+        world
+    }
+
+    #[test]
+    fn quirks_change_every_kind_of_shot_for_better_and_worse() {
+        let mut usual: World = empty_world();
+        usual.player.equip(WeaponType::Railgun);
+        let shot: Bullet = usual.forge(Vec2::ZERO, Vec2::X);
+
+        let cold: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Power);
+        let odd: Bullet = cold.forge(Vec2::ZERO, Vec2::X);
+        assert!(odd.chills && !shot.chills && odd.damage < shot.damage);
+        assert_ne!(odd.color(), shot.color());
+        assert_eq!(cold.cooldown(), usual.cooldown());
+
+        let mut slow: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Rate);
+        assert_eq!(slow.forge(Vec2::ZERO, Vec2::X).damage, shot.damage);
+        assert!(slow.cooldown() > usual.cooldown());
+        slow.player.special_drawn = false;
+        assert!(!slow.forge(Vec2::ZERO, Vec2::X).chills && slow.player.quirk.is_some());
+
+        let mut spent: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Rate);
+        spent.player.spend_ammo(f32::MAX);
+        assert!(spent.player.quirk.is_none());
+
+        let mut ion: World = with_quirk(WeaponType::Ion, Perk::Venomous, Flaw::Rate);
+        let ahead: Vec2 = ion.player.pos + Vec2::X * 100.0;
+        add_enemy(&mut ion, EnemyKind::Behemoth, ahead);
+        ion.player.facing = 0.0;
+        ion.shoot();
+        assert!(ion.enemies[0].venom > 0.0);
+
+        let mut charged: World = with_quirk(WeaponType::Scatter, Perk::Ricochet, Flaw::Power);
+        charged.player.charge = 1.0;
+        charged.release_charge();
+        assert!(charged.bullets.iter().all(|b: &Bullet| b.bounces > 0));
     }
 }

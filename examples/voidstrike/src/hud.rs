@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use redixel::prelude::{Camera2d, Color, Layer, Vec2};
 
 use crate::{
-    art::{Art, Sprite, THEMES, theme_of},
+    art::{Art, THEMES, theme_of},
     common::{BOSS_EVERY, FINAL_WAVE, PIXEL, Rgb, VIEW_SIZE, WAVE_CLEAR_DELAY, from_angle, opaque},
     enemy::{Enemy, WaveEvent},
     font::Style,
@@ -118,19 +118,12 @@ fn draw_key(canvas: &mut Canvas, key: &str, pos: Vec2, color: Color) {
 const READOUT: (f32, f32) = (75.0, 150.0);
 const SHIP_WIDTH: f32 = READOUT.0 + READOUT.1 + 12.0;
 
-/// How far down and right of the middle of a weapon's icon the badge of its perk is,
-/// and how big.
+/// How far down and right of the middle of a weapon's icon the badge of its perk is.
 pub const BADGE_CORNER: Vec2 = Vec2::new(18.0, 18.0);
-const BADGE: f32 = 27.0;
 
 /// Draws the badge of a weapon that is not like others, centered on `pos`.
 pub fn draw_badge(canvas: &mut Canvas, art: &Art, perk: Perk, pos: Vec2) {
-    let icon: &Sprite = art.perk(perk);
-    let corner: Vec2 = snapped(pos - Vec2::splat(BADGE / 2.0));
-    let inset: Vec2 = snapped((Vec2::splat(BADGE) - icon.size) / 2.0);
-    canvas.rect(corner + Vec2::X * PIXEL, Vec2::new(BADGE - 2.0 * PIXEL, BADGE), Color::BLACK);
-    canvas.rect(corner + Vec2::Y * PIXEL, Vec2::new(BADGE, BADGE - 2.0 * PIXEL), Color::BLACK);
-    canvas.image_at(icon, corner + inset, icon.size, opaque(perk.color()));
+    canvas.image(art.perk(perk), pos, 1.0, opaque(perk.color()));
 }
 
 /// How tall the part of that plate about the ship itself is.

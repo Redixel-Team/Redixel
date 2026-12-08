@@ -522,8 +522,8 @@ fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
     if let Some(quirk) = pickup.quirk {
         draw_badge(canvas, art, quirk.perk, pickup.pos + bob + BADGE_CORNER);
         for (line, (label, color)) in quirk.labels().iter().zip([GREEN, RED]).enumerate() {
-            let y: f32 = pickup.pos.y + 45.0 + line as f32 * 18.0;
-            canvas.text_centered(label, pickup.pos.x, y, Style::Tiny, opaque(color).with_alpha(0.85));
+            let y: f32 = pickup.pos.y + 42.0 + line as f32 * 15.0;
+            canvas.text_centered(label, pickup.pos.x, y, Style::Fine, opaque(color));
         }
     }
 }

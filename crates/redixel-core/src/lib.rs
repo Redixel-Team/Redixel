@@ -21,7 +21,7 @@ pub use camera::{Camera2d, Camera3d, Projection, Ray};
 pub use error::RedixelError;
 pub use font::FontId;
 pub use game::{Game, GameContext, InputBind, InputQuery};
-pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton};
+pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton, Touch, TouchId, TouchPhase};
 pub use layer::Layer;
 pub use net::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, SequenceBuffer};
 pub use resolution::{InternalResolution, ScaleFilter, ScaleMode, Viewport};

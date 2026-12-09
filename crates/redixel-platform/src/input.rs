@@ -3,13 +3,38 @@ use std::collections::{HashMap, HashSet};
 use redixel_core::{
     InternalResolution,
     game::{InputBind, InputQuery},
-    input::{InputAction, InputSource, KeyState},
+    input::{InputAction, InputSource, KeyState, Touch, TouchId, TouchPhase},
 };
 use redixel_math::Vec2;
 use winit::{
-    event::{ElementState, MouseButton, MouseScrollDelta, PointerKind, WindowEvent},
+    dpi::PhysicalPosition,
+    event::{
+        ButtonSource, ElementState, FingerId, MouseButton, MouseScrollDelta, PointerKind, PointerSource, WindowEvent,
+    },
     keyboard::{KeyCode, PhysicalKey},
 };
+
+/// A finger on the screen, as the OS knows it: its own identity, where it is in
+/// window pixels, and whether it is the one acting as the mouse.
+struct Finger {
+    id:    TouchId,
+    pixel: Vec2,
+    mouse: bool,
+}
+
+/// What a finger did since the last frame.
+enum TouchEvent {
+    Start(TouchId, Vec2),
+    Move(TouchId, Vec2),
+    End(TouchId, Vec2, TouchPhase),
+}
+
+/// A touch as the game sees it, in window pixels until the frame is handed over.
+struct TouchRecord {
+    id:    TouchId,
+    pixel: Vec2,
+    phase: TouchPhase,
+}
 
 /// Owns all input state for the current frame and the action→source bindings.
 ///
@@ -36,6 +61,12 @@ pub struct InputManager<A: InputAction> {
     scroll_accumulator:      Vec2,
     scroll_delta:            Vec2,
     bindings:                HashMap<A, HashSet<InputSource>>,
+    fingers:                 HashMap<FingerId, Finger>,
+    next_touch:              u64,
+    mouse_emulation:         bool,
+    pending_touches:         Vec<TouchEvent>,
+    touch_records:           Vec<TouchRecord>,
+    touches:                 Vec<Touch>,
 }
 
 impl<A: InputAction> InputManager<A> {
@@ -54,6 +85,12 @@ impl<A: InputAction> InputManager<A> {
             scroll_accumulator:      Vec2::ZERO,
             scroll_delta:            Vec2::ZERO,
             bindings:                HashMap::new(),
+            fingers:                 HashMap::new(),
+            next_touch:              0,
+            mouse_emulation:         true,
+            pending_touches:         Vec::new(),
+            touch_records:           Vec::new(),
+            touches:                 Vec::new(),
         }
     }
 
@@ -78,6 +115,110 @@ impl<A: InputAction> InputManager<A> {
 
         self.scroll_delta = self.scroll_accumulator;
         self.scroll_accumulator = Vec2::ZERO;
+        self.tick_touches();
+    }
+
+    /// Moves touches on a frame, the way [`tick`](Self::tick) moves keys: a touch
+    /// that ended is dropped a frame after it was reported, and one that ends in
+    /// the same batch it started in is reported as started first.
+    fn tick_touches(&mut self) {
+        self.touch_records
+            .retain(|t: &TouchRecord| matches!(t.phase, TouchPhase::Started | TouchPhase::Held));
+        for record in &mut self.touch_records {
+            record.phase = TouchPhase::Held;
+        }
+
+        let mut deferred: Vec<TouchEvent> = Vec::new();
+        for event in self.pending_touches.drain(..) {
+            let (id, pixel): (TouchId, Vec2) = match &event {
+                TouchEvent::Start(id, pixel) | TouchEvent::Move(id, pixel) | TouchEvent::End(id, pixel, _) => {
+                    (*id, *pixel)
+                }
+            };
+            let waiting: bool = deferred
+                .iter()
+                .any(|e: &TouchEvent| matches!(e, TouchEvent::End(other, ..) if *other == id));
+            let record: Option<&mut TouchRecord> =
+                self.touch_records.iter_mut().find(|t: &&mut TouchRecord| t.id == id);
+
+            match (event, record) {
+                (event, _) if waiting => deferred.push(event),
+                (TouchEvent::Start(..), _) => self.touch_records.push(TouchRecord {
+                    id,
+                    pixel,
+                    phase: TouchPhase::Started,
+                }),
+                (TouchEvent::Move(..), Some(record)) => record.pixel = pixel,
+                (event @ TouchEvent::End(..), Some(record)) if record.phase == TouchPhase::Started => {
+                    deferred.push(event);
+                }
+                (TouchEvent::End(_, _, phase), Some(record)) => {
+                    record.pixel = pixel;
+                    record.phase = phase;
+                }
+                (_, None) => {}
+            }
+        }
+        self.pending_touches = deferred;
+
+        let (window, resolution): (Vec2, Option<InternalResolution>) = (self.window_size, self.internal_resolution);
+        self.touches = self
+            .touch_records
+            .iter()
+            .map(|t: &TouchRecord| Touch {
+                id:       t.id,
+                position: Self::to_game(t.pixel, window, resolution),
+                phase:    t.phase,
+            })
+            .collect();
+    }
+
+    /// A window pixel in the pixels the game measures in.
+    fn to_game(pixel: Vec2, window: Vec2, resolution: Option<InternalResolution>) -> Vec2 {
+        match resolution {
+            Some(resolution) => resolution.window_to_game(pixel, window),
+            None => pixel,
+        }
+    }
+
+    /// Puts a finger down: it gets an identity of its own, and acts as the mouse
+    /// if it is the first and the game wants it to.
+    fn touch_down(&mut self, finger: FingerId, pixel: Vec2, primary: bool) {
+        let id: TouchId = TouchId::new(self.next_touch);
+        self.next_touch += 1;
+        let mouse: bool = primary && self.mouse_emulation;
+        if mouse {
+            self.mouse_position = Some(pixel);
+            self.pending_mouse.push((MouseButton::Left, ElementState::Pressed));
+        }
+
+        self.fingers.insert(finger, Finger { id, pixel, mouse });
+        self.pending_touches.push(TouchEvent::Start(id, pixel));
+    }
+
+    fn touch_moved(&mut self, finger: FingerId, pixel: Vec2) {
+        let Some(touch) = self.fingers.get_mut(&finger) else {
+            return;
+        };
+        touch.pixel = pixel;
+        if touch.mouse {
+            self.mouse_position = Some(pixel);
+        }
+        self.pending_touches.push(TouchEvent::Move(touch.id, pixel));
+    }
+
+    /// Lifts a finger, or gives up on it in the `Cancelled` phase, along with the
+    /// mouse button it held, if any.
+    fn touch_up(&mut self, finger: FingerId, pixel: Option<Vec2>, phase: TouchPhase) {
+        let Some(touch) = self.fingers.remove(&finger) else {
+            return;
+        };
+        let pixel: Vec2 = pixel.unwrap_or(touch.pixel);
+        if touch.mouse {
+            self.mouse_position = (phase == TouchPhase::Ended).then_some(pixel);
+            self.pending_mouse.push((MouseButton::Left, ElementState::Released));
+        }
+        self.pending_touches.push(TouchEvent::End(touch.id, pixel, phase));
     }
 
     /// Feeds a raw OS window event into the input manager's double buffer.
@@ -91,8 +232,11 @@ impl<A: InputAction> InputManager<A> {
     /// returns are ignored, and so is the one X11 then reports for the first
     /// auto-repeat, so a key counts again only once pressed anew.
     ///
-    /// A touch leaving releases it too, because the OS never reports the
-    /// release of one it cancels.
+    /// Each finger is tracked on its own, for [`touches`](InputQuery::touches).
+    /// Only the first acts as the left mouse button, and only if the game left
+    /// that on when it touched down. A touch leaving without being lifted is
+    /// cancelled, releasing the button it held, because the OS never reports
+    /// the release of one it cancels. So is every touch when focus is lost.
     pub fn process_event(&mut self, event: &WindowEvent) -> bool {
         match event {
             WindowEvent::KeyboardInput {
@@ -117,31 +261,46 @@ impl<A: InputAction> InputManager<A> {
                 true
             }
 
-            WindowEvent::PointerButton { state, button, .. } => {
-                let mouse_btn: Option<MouseButton> = match button {
-                    winit::event::ButtonSource::Mouse(btn) => Some(*btn),
-                    winit::event::ButtonSource::Touch { .. } => Some(MouseButton::Left),
-                    _ => None,
-                };
-
-                if let Some(btn) = mouse_btn {
-                    self.pending_mouse.push((btn, *state));
+            WindowEvent::PointerButton {
+                state,
+                button,
+                position,
+                primary,
+                ..
+            } => {
+                let pixel: Vec2 = Vec2::new(position.x as f32, position.y as f32);
+                match (button, state) {
+                    (ButtonSource::Mouse(btn), _) => self.pending_mouse.push((*btn, *state)),
+                    (ButtonSource::Touch { finger_id, .. }, ElementState::Pressed) => {
+                        self.touch_down(*finger_id, pixel, *primary);
+                    }
+                    (ButtonSource::Touch { finger_id, .. }, ElementState::Released) => {
+                        self.touch_up(*finger_id, Some(pixel), TouchPhase::Ended);
+                    }
+                    _ => {}
                 }
 
                 true
             }
 
-            WindowEvent::PointerMoved { position, .. } => {
-                self.mouse_position = Some(Vec2::new(position.x as f32, position.y as f32));
+            WindowEvent::PointerMoved { position, source, .. } => {
+                let pixel: Vec2 = Vec2::new(position.x as f32, position.y as f32);
+                match source {
+                    PointerSource::Touch { finger_id, .. } => self.touch_moved(*finger_id, pixel),
+                    _ => self.mouse_position = Some(pixel),
+                }
                 true
             }
 
-            WindowEvent::PointerLeft { kind, .. } => {
-                if matches!(kind, PointerKind::Touch(_)) {
-                    self.pending_mouse.push((MouseButton::Left, ElementState::Released));
+            WindowEvent::PointerLeft { kind, position, .. } => {
+                match kind {
+                    PointerKind::Touch(finger) => {
+                        let pixel: Option<Vec2> =
+                            position.map(|p: PhysicalPosition<f64>| Vec2::new(p.x as f32, p.y as f32));
+                        self.touch_up(*finger, pixel, TouchPhase::Cancelled);
+                    }
+                    _ => self.mouse_position = None,
                 }
-
-                self.mouse_position = None;
                 true
             }
 
@@ -157,6 +316,10 @@ impl<A: InputAction> InputManager<A> {
 
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    let fingers: Vec<FingerId> = self.fingers.keys().copied().collect();
+                    for finger in fingers {
+                        self.touch_up(finger, None, TouchPhase::Cancelled);
+                    }
                     self.refocus_held.clear();
                     Self::release_all(&self.key_states, &mut self.pending_keys);
                     Self::release_all(&self.mouse_states, &mut self.pending_mouse);
@@ -309,15 +472,15 @@ impl<A: InputAction> InputQuery<A> for InputManager<A> {
 
     fn mouse_position(&self) -> Option<Vec2> {
         let pixel: Vec2 = self.mouse_position?;
-
-        Some(match self.internal_resolution {
-            Some(resolution) => resolution.window_to_game(pixel, self.window_size),
-            None => pixel,
-        })
+        Some(Self::to_game(pixel, self.window_size, self.internal_resolution))
     }
 
     fn scroll_delta(&self) -> Vec2 {
         self.scroll_delta
+    }
+
+    fn touches(&self) -> &[Touch] {
+        &self.touches
     }
 }
 
@@ -332,6 +495,10 @@ impl<A: InputAction> InputBind<A> for InputManager<A> {
 
     fn clear_bindings(&mut self) {
         self.bindings.clear();
+    }
+
+    fn set_mouse_emulation(&mut self, on: bool) {
+        self.mouse_emulation = on;
     }
 }
 
@@ -674,6 +841,141 @@ mod tests {
             mgr.tick();
             assert!(mgr.held(Action::Jump));
         }
+    }
+
+    fn finger(raw: usize) -> FingerId {
+        FingerId::from_raw(raw)
+    }
+
+    fn touch(raw: usize, state: ElementState, x: f64, y: f64, primary: bool) -> WindowEvent {
+        WindowEvent::PointerButton {
+            device_id: None,
+            state,
+            position: winit::dpi::PhysicalPosition::new(x, y),
+            button: winit::event::ButtonSource::Touch {
+                finger_id: finger(raw),
+                force:     None,
+            },
+            primary,
+        }
+    }
+
+    fn drag(raw: usize, x: f64, y: f64, primary: bool) -> WindowEvent {
+        WindowEvent::PointerMoved {
+            device_id: None,
+            position: winit::dpi::PhysicalPosition::new(x, y),
+            primary,
+            source: winit::event::PointerSource::Touch {
+                finger_id: finger(raw),
+                force:     None,
+            },
+        }
+    }
+
+    fn phases(mgr: &InputManager<Action>) -> Vec<(u64, TouchPhase)> {
+        mgr.touches().iter().map(|t: &Touch| (t.id.index(), t.phase)).collect()
+    }
+
+    #[test]
+    fn two_fingers_are_read_apart_and_lifting_one_leaves_the_other() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&touch(7, ElementState::Pressed, 10.0, 20.0, true));
+        mgr.process_event(&touch(8, ElementState::Pressed, 300.0, 40.0, false));
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(0, TouchPhase::Started), (1, TouchPhase::Started)]);
+
+        mgr.process_event(&drag(7, 15.0, 25.0, true));
+        mgr.process_event(&drag(8, 320.0, 60.0, false));
+        mgr.tick();
+        let at: Vec<Vec2> = mgr.touches().iter().map(|t: &Touch| t.position).collect();
+        assert_eq!(at, vec![Vec2::new(15.0, 25.0), Vec2::new(320.0, 60.0)]);
+
+        mgr.process_event(&touch(7, ElementState::Released, 15.0, 25.0, true));
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(0, TouchPhase::Ended), (1, TouchPhase::Held)]);
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(1, TouchPhase::Held)]);
+    }
+
+    #[test]
+    fn a_tap_without_dragging_is_where_it_landed_even_within_one_frame() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&touch(1, ElementState::Pressed, 50.0, 60.0, true));
+        mgr.process_event(&touch(1, ElementState::Released, 50.0, 60.0, true));
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(0, TouchPhase::Started)]);
+        assert_eq!(mgr.touches()[0].position, Vec2::new(50.0, 60.0));
+        assert!(mgr.mouse_just_pressed(MouseButton::Left));
+
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(0, TouchPhase::Ended)]);
+        mgr.tick();
+        assert!(mgr.touches().is_empty());
+    }
+
+    #[test]
+    fn only_the_first_finger_acts_as_the_mouse() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.bind(Action::Fire, MouseButton::Left.into());
+        mgr.process_event(&touch(1, ElementState::Pressed, 10.0, 10.0, true));
+        mgr.process_event(&touch(2, ElementState::Pressed, 400.0, 10.0, false));
+        mgr.process_event(&drag(2, 420.0, 30.0, false));
+        mgr.tick();
+        assert!(mgr.just_pressed(Action::Fire));
+        assert_eq!(mgr.mouse_position(), Some(Vec2::new(10.0, 10.0)));
+
+        mgr.process_event(&touch(2, ElementState::Released, 420.0, 30.0, false));
+        mgr.tick();
+        assert!(mgr.held(Action::Fire));
+
+        mgr.process_event(&touch(1, ElementState::Released, 10.0, 10.0, true));
+        mgr.tick();
+        assert!(mgr.just_released(Action::Fire));
+    }
+
+    #[test]
+    fn mouse_emulation_can_be_turned_off_for_the_next_touches() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&touch(1, ElementState::Pressed, 10.0, 10.0, true));
+        mgr.set_mouse_emulation(false);
+        mgr.tick();
+        assert!(mgr.mouse_held(MouseButton::Left));
+
+        mgr.process_event(&touch(1, ElementState::Released, 10.0, 10.0, true));
+        mgr.tick();
+        mgr.tick();
+        mgr.process_event(&touch(2, ElementState::Pressed, 90.0, 90.0, true));
+        mgr.tick();
+        assert!(!mgr.mouse_held(MouseButton::Left));
+        assert_eq!(phases(&mgr), vec![(1, TouchPhase::Started)]);
+    }
+
+    #[test]
+    fn losing_focus_cancels_every_touch() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.process_event(&touch(1, ElementState::Pressed, 10.0, 10.0, true));
+        mgr.process_event(&touch(2, ElementState::Pressed, 90.0, 10.0, false));
+        mgr.tick();
+        mgr.process_event(&WindowEvent::Focused(false));
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(0, TouchPhase::Cancelled), (1, TouchPhase::Cancelled)]);
+        assert!(!mgr.mouse_held(MouseButton::Left));
+
+        mgr.process_event(&touch(1, ElementState::Pressed, 10.0, 10.0, true));
+        mgr.tick();
+        assert_eq!(phases(&mgr), vec![(2, TouchPhase::Started)]);
+    }
+
+    #[test]
+    fn touches_are_measured_in_the_internal_resolution() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        let resolution: InternalResolution = InternalResolution::new(320, 180);
+        mgr.set_resolution(Vec2::new(1280.0, 720.0), Some(resolution));
+        mgr.process_event(&touch(1, ElementState::Pressed, 640.0, 360.0, false));
+        mgr.tick();
+        let expected: Vec2 = resolution.window_to_game(Vec2::new(640.0, 360.0), Vec2::new(1280.0, 720.0));
+        assert_eq!(mgr.touches()[0].position, expected);
+        assert_eq!(expected, Vec2::new(160.0, 90.0));
     }
 
     #[test]

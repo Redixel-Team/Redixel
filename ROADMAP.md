@@ -66,7 +66,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Mouse Integration & Double Buffering:** Unified Action bindings for Keyboard and Mouse, preventing phantom clicks with a deferred state machine.
 - [x] **Input State Machine:** Track "Just Pressed," "Held," and "Just Released" states manually.
 - [ ] **Gamepad Integration:** Integrate `gilrs` to support USB/Bluetooth controllers alongside keyboard mappings.
-- [ ] **Touchscreen Support:** Map touch events (especially for WASM/Mobile environments) seamlessly into the Input Manager. _(partial: a single touch acts as the left mouse button — no multitouch or gestures)_
+- [x] **Touchscreen Support:** Map touch events (especially for WASM/Mobile environments) seamlessly into the Input Manager: every finger is tracked on its own, and the first acts as the mouse. _(gestures such as pinch are left to games, built on the touches)_ ([#144])
 - [x] **Coordinate Conversion:** `Camera2d::screen_to_world` converts pixels to world coordinates, and `Camera3d::screen_to_ray` unprojects them into 3D rays ([#42]).
 
 ## **Phase 6 — Platforms**
@@ -154,3 +154,4 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 [#90]: https://github.com/Redixel-Team/Redixel/issues/90
 [#122]: https://github.com/Redixel-Team/Redixel/issues/122
 [#136]: https://github.com/Redixel-Team/Redixel/issues/136
+[#144]: https://github.com/Redixel-Team/Redixel/issues/144

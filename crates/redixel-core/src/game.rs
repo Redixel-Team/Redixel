@@ -2,7 +2,7 @@ use redixel_math::{Color, Vec2, Vec3};
 use winit::{event::MouseButton, keyboard::KeyCode};
 
 use crate::{
-    InputAction, InputSource, RedixelError,
+    InputAction, InputSource, RedixelError, Touch,
     audio::{AudioChannel, MusicOptions, SoundId},
     blend::Blend,
     bloom::Bloom,
@@ -449,6 +449,17 @@ pub trait InputQuery<A: InputAction> {
     /// Returns the accumulated mouse scroll delta for the current frame.
     /// `x` represents horizontal scrolling, `y` represents vertical.
     fn scroll_delta(&self) -> Vec2;
+
+    /// Returns every finger on the screen this frame, and those that just left
+    /// it, each with its own identity, position and phase. Empty where there is
+    /// no touchscreen.
+    ///
+    /// One finger at a time also acts as the left mouse button: the first to
+    /// touch down while no other does, unless [`InputBind::set_mouse_emulation`]
+    /// turned that off.
+    fn touches(&self) -> &[Touch] {
+        &[]
+    }
 }
 
 /// Mutable binding configuration — call only in `on_start`.
@@ -462,4 +473,10 @@ pub trait InputBind<A: InputAction> {
 
     /// Removes all bindings entirely.
     fn clear_bindings(&mut self);
+
+    /// Sets whether a finger acts as the left mouse button,
+    /// as it does by default, so that games made for the mouse also work by
+    /// touch. Unlike bindings, this may change at any time: it applies to the
+    /// touches that start afterwards.
+    fn set_mouse_emulation(&mut self, _on: bool) {}
 }

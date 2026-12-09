@@ -454,8 +454,9 @@ pub trait InputQuery<A: InputAction> {
     /// it, each with its own identity, position and phase. Empty where there is
     /// no touchscreen.
     ///
-    /// The first finger of a touch also acts as the left mouse button unless
-    /// [`InputBind::set_mouse_emulation`] turned that off; the others never do.
+    /// One finger at a time also acts as the left mouse button: the first to
+    /// touch down while no other does, unless [`InputBind::set_mouse_emulation`]
+    /// turned that off.
     fn touches(&self) -> &[Touch] {
         &[]
     }
@@ -473,7 +474,7 @@ pub trait InputBind<A: InputAction> {
     /// Removes all bindings entirely.
     fn clear_bindings(&mut self);
 
-    /// Sets whether the first finger of a touch acts as the left mouse button,
+    /// Sets whether a finger acts as the left mouse button,
     /// as it does by default, so that games made for the mouse also work by
     /// touch. Unlike bindings, this may change at any time: it applies to the
     /// touches that start afterwards.

@@ -182,11 +182,12 @@ impl<A: InputAction> InputManager<A> {
     }
 
     /// Puts a finger down: it gets an identity of its own, and acts as the mouse
-    /// if it is the first and the game wants it to.
-    fn touch_down(&mut self, finger: FingerId, pixel: Vec2, primary: bool) {
+    /// if the game wants one and no other finger already does. A finger still
+    /// down from before the game wanted one does not stand in the way.
+    fn touch_down(&mut self, finger: FingerId, pixel: Vec2) {
         let id: TouchId = TouchId::new(self.next_touch);
         self.next_touch += 1;
-        let mouse: bool = primary && self.mouse_emulation;
+        let mouse: bool = self.mouse_emulation && !self.fingers.values().any(|f: &Finger| f.mouse);
         if mouse {
             self.mouse_position = Some(pixel);
             self.pending_mouse.push((MouseButton::Left, ElementState::Pressed));
@@ -233,8 +234,8 @@ impl<A: InputAction> InputManager<A> {
     /// auto-repeat, so a key counts again only once pressed anew.
     ///
     /// Each finger is tracked on its own, for [`touches`](InputQuery::touches).
-    /// Only the first acts as the left mouse button, and only if the game left
-    /// that on when it touched down. A touch leaving without being lifted is
+    /// One at a time acts as the left mouse button: the first to touch down
+    /// while the game wants that and no other finger is acting as the mouse. A touch leaving without being lifted is
     /// cancelled, releasing the button it held, because the OS never reports
     /// the release of one it cancels. So is every touch when focus is lost.
     pub fn process_event(&mut self, event: &WindowEvent) -> bool {
@@ -265,14 +266,13 @@ impl<A: InputAction> InputManager<A> {
                 state,
                 button,
                 position,
-                primary,
                 ..
             } => {
                 let pixel: Vec2 = Vec2::new(position.x as f32, position.y as f32);
                 match (button, state) {
                     (ButtonSource::Mouse(btn), _) => self.pending_mouse.push((*btn, *state)),
                     (ButtonSource::Touch { finger_id, .. }, ElementState::Pressed) => {
-                        self.touch_down(*finger_id, pixel, *primary);
+                        self.touch_down(*finger_id, pixel);
                     }
                     (ButtonSource::Touch { finger_id, .. }, ElementState::Released) => {
                         self.touch_up(*finger_id, Some(pixel), TouchPhase::Ended);
@@ -948,6 +948,19 @@ mod tests {
         mgr.tick();
         assert!(!mgr.mouse_held(MouseButton::Left));
         assert_eq!(phases(&mgr), vec![(1, TouchPhase::Started)]);
+    }
+
+    #[test]
+    fn a_finger_left_down_from_before_does_not_keep_the_next_from_clicking() {
+        let mut mgr: InputManager<Action> = InputManager::new();
+        mgr.set_mouse_emulation(false);
+        mgr.process_event(&touch(1, ElementState::Pressed, 10.0, 10.0, true));
+        mgr.tick();
+        mgr.set_mouse_emulation(true);
+        mgr.process_event(&touch(2, ElementState::Pressed, 200.0, 50.0, false));
+        mgr.tick();
+        assert!(mgr.mouse_just_pressed(MouseButton::Left));
+        assert_eq!(mgr.mouse_position(), Some(Vec2::new(200.0, 50.0)));
     }
 
     #[test]

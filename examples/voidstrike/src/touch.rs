@@ -21,7 +21,7 @@ const AIM_DEAD: f32 = 0.3;
 const SLACK: f32 = 1.2;
 
 /// Where the sticks rest before a thumb picks them up, from the bottom corners.
-const REST: [Vec2; 2] = [Vec2::new(210.0, 180.0), Vec2::new(420.0, 270.0)];
+const REST: [Vec2; 2] = [Vec2::new(210.0, 180.0), Vec2::new(210.0, 180.0)];
 
 /// What a thumb can press, beside the two sticks.
 ///
@@ -47,14 +47,15 @@ impl Button {
         Button::Upgrades,
     ];
 
-    /// Where its middle is, on a screen with these `bounds`: the ones to hold by
-    /// the right thumb, the ones to tap by the plates at the top.
+    /// Where its middle is, on a screen with these `bounds`: the ones to hold
+    /// around the aiming stick, inwards of the corner it rests in, the ones to tap
+    /// by the plates at the top.
     pub fn center(self, bounds: Bounds) -> Vec2 {
         let (right, bottom, top): (f32, f32, f32) = (bounds.max.x, bounds.max.y, bounds.min.y);
         match self {
-            Button::Charge => Vec2::new(right - 96.0, bottom - 96.0),
-            Button::Ability => Vec2::new(right - 228.0, bottom - 72.0),
-            Button::Swap => Vec2::new(right - 84.0, bottom - 228.0),
+            Button::Charge => Vec2::new(right - 396.0, bottom - 84.0),
+            Button::Ability => Vec2::new(right - 366.0, bottom - 234.0),
+            Button::Swap => Vec2::new(right - 210.0, bottom - 360.0),
             Button::Pause => Vec2::new(right - 282.0, top + 42.0),
             Button::Upgrades => Vec2::new(right - 348.0, top + 42.0),
         }
@@ -357,7 +358,10 @@ mod tests {
         }
 
         let spots: Vec<Vec2> = Button::ALL.map(|b: Button| b.center(bounds())).into();
+        let aim_rest: Vec2 = bounds().max - REST[1];
         for (i, a) in Button::ALL.into_iter().enumerate() {
+            let clear: f32 = (spots[i] - aim_rest).length();
+            assert!(clear > REACH + a.radius() * SLACK, "{a:?} over the aiming stick");
             for b in &Button::ALL[i + 1..] {
                 let gap: f32 = (spots[i] - b.center(bounds())).length();
                 assert!(gap > (a.radius() + b.radius()) * SLACK, "{a:?} {b:?}");

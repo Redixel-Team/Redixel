@@ -21,6 +21,12 @@ tags = ["Roguelite", "Pixel Art", "Space"]
 [package.metadata.android.sdk]
 min_sdk_version = 26
 
+[package.metadata.android.application]
+theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+
+[package.metadata.android.application.activity]
+orientation = "sensorLandscape"
+
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 

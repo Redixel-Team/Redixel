@@ -127,13 +127,19 @@ impl FollowCamera {
         }
     }
 
-    /// Moves towards `target`, leaning to where `cursor` is on the surface.
-    pub fn follow(&mut self, dt: f32, target: Vec2, cursor: Option<Vec2>, surface: Vec2) {
+    /// Moves towards `target`, leaning to where `cursor` is on the surface. Unless
+    /// `loose`, it stays over the map; loose, it may show beyond it, so that a ship
+    /// at the edge is not left under a thumb.
+    pub fn follow(&mut self, dt: f32, target: Vec2, cursor: Option<Vec2>, surface: Vec2, loose: bool) {
         let zoom: f32 = fit_zoom(surface);
         let lean: Vec2 = cursor.map_or(Vec2::ZERO, |pos: Vec2| (pos - surface / 2.0) / zoom * LOOK_AHEAD);
         let caught_up: Vec2 = self.position.lerp(target + lean, (dt * FOLLOW_SPEED).min(1.0));
 
-        self.position = Self::inside_map(caught_up, visible_size(surface));
+        self.position = if loose {
+            caught_up
+        } else {
+            Self::inside_map(caught_up, visible_size(surface))
+        };
     }
 
     /// The nearest position to `position` from which a view `visible` big shows
@@ -398,7 +404,7 @@ mod tests {
             for target in [Vec2::ZERO, ARENA_SIZE, Vec2::new(ARENA_SIZE.x, 0.0)] {
                 let mut camera: FollowCamera = FollowCamera::new();
                 for _ in 0..300 {
-                    camera.follow(1.0 / 60.0, target, Some(Vec2::ZERO), surface);
+                    camera.follow(1.0 / 60.0, target, Some(Vec2::ZERO), surface, false);
                 }
 
                 let view: Camera2d = camera.view(surface);
@@ -424,11 +430,11 @@ mod tests {
         let mut camera: FollowCamera = FollowCamera::new();
         let cursor: Option<Vec2> = Some(Vec2::new(1200.0, 600.0));
         for _ in 0..300 {
-            camera.follow(1.0 / 60.0, arena::center(), cursor, surface);
+            camera.follow(1.0 / 60.0, arena::center(), cursor, surface, false);
         }
 
         let before: Vec2 = camera.position;
-        camera.follow(1.0 / 60.0, arena::center(), cursor, surface);
+        camera.follow(1.0 / 60.0, arena::center(), cursor, surface, false);
         assert!((camera.position - before).length() < 0.01);
     }
 
@@ -495,7 +501,7 @@ mod tests {
         assert!((fit_zoom(surface) * PIXEL - 1.0).abs() < 1e-5);
 
         let mut camera: FollowCamera = FollowCamera::new();
-        camera.follow(0.1, Vec2::new(301.7, 222.2), None, surface);
+        camera.follow(0.1, Vec2::new(301.7, 222.2), None, surface, false);
         let corner: Vec2 = camera
             .shaken_view(surface, Vec2::new(3.3, 1.1))
             .world_to_screen(snapped(Vec2::new(500.5, 333.3)), surface);

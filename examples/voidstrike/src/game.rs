@@ -886,7 +886,7 @@ impl Game for Voidstrike {
         let battle: bool = matches!(self.phase, Phase::Playing);
         ctx.input_mut().set_mouse_emulation(!(self.pad.active && battle));
         let cursor: Option<Vec2> = ctx.input().mouse_position().filter(|_: &Vec2| !self.pad.active);
-        self.camera.follow(dt, self.world.player.pos, cursor, surface_size(ctx));
+        self.camera.follow(dt, self.world.player.pos, cursor, surface_size(ctx), self.pad.active);
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {

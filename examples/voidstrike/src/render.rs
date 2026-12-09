@@ -34,6 +34,15 @@ const DEBRIS: (Layer, f32) = (Layer(-1), 0.65);
 const FENCE_DASH: f32 = 48.0;
 const FENCE_SPEED: f32 = 36.0;
 
+/// How close the ship comes before the fence shows, how far to each side of it
+/// the fence lights up, and how long each step of its fading is.
+const FENCE_REVEAL: f32 = 4.0 * CELL;
+const FENCE_SPAN: f32 = 4.0 * CELL;
+const FENCE_STEP: f32 = 4.0 * PIXEL;
+
+/// How dark space is beyond the map.
+const BEYOND_SHADE: f32 = 0.55;
+
 /// How dark it gets out of the ship's sight.
 const DARKEST: f32 = 246.0 / 255.0;
 
@@ -69,6 +78,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     canvas.camera(Layer::WORLD, view);
     canvas.layer(Layer::WORLD);
     draw_rocks(world, canvas, place, view, visible);
+    draw_beyond(canvas, view, visible);
     draw_fence(world, canvas, place);
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -296,10 +306,11 @@ fn scatter(seed: usize) -> Vec2 {
     Vec2::new(offset(37), offset(53)) * PIXEL
 }
 
-/// Draws the energy fence around the map: a faint line with brighter dashes
-/// running along it.
+/// Draws the energy fence around the map, only where the ship comes near it:
+/// a stretch of running dashes, brightest in front of the ship and fading away
+/// to each side, and thicker once the ship is up against it.
 fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place) {
-    let edge: Color = place.edge;
+    let ship: Vec2 = world.player.pos;
     let start: f32 = ((world.time * FENCE_SPEED) % FENCE_DASH / PIXEL).floor() * PIXEL - FENCE_DASH;
 
     for (along, across, length, inset) in [
@@ -307,19 +318,52 @@ fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place) {
         (Vec2::Y, Vec2::X, ARENA_SIZE.y, ARENA_SIZE.x),
     ] {
         for side in [0.0, inset - PIXEL] {
-            let corner: Vec2 = across * side;
-            canvas.rect(corner, along * length + across * PIXEL, edge.with_alpha(0.35));
+            let gap: f32 = (ship.dot(across) - side).abs();
+            let near: f32 = 1.0 - gap / FENCE_REVEAL;
+            if near <= 0.0 {
+                continue;
+            }
 
-            let mut dash: f32 = start;
-            while dash < length {
-                let (from, to): (f32, f32) = (dash.max(0.0), (dash + FENCE_DASH / 2.0).min(length));
-                if to > from {
-                    canvas.rect(corner + along * from, along * (to - from) + across * PIXEL, edge);
-                }
-                dash += FENCE_DASH;
+            let against: bool = gap < PLAYER_SIZE;
+            let width: f32 = if against { 2.0 * PIXEL } else { PIXEL };
+            let tint: Color = if against {
+                place.edge.lerp(Color::WHITE, 0.3)
+            } else {
+                place.edge
+            };
+            let corner: Vec2 = across * if side == 0.0 { 0.0 } else { inset - width };
+            let middle: f32 = ship.dot(along);
+            let first: f32 = ((middle - FENCE_SPAN).max(0.0) / FENCE_STEP).floor() * FENCE_STEP;
+            let mut from: f32 = first;
+            while from < (middle + FENCE_SPAN).min(length) {
+                let to: f32 = (from + FENCE_STEP).min(length);
+                let taper: f32 = 1.0 - ((from + to) / 2.0 - middle).abs() / FENCE_SPAN;
+                let lit: bool = (from - start).rem_euclid(FENCE_DASH) < FENCE_DASH / 2.0;
+                let glow: f32 = ((near * taper).max(0.0) * 4.0).ceil() / 4.0 * if lit { 1.0 } else { 0.35 };
+                canvas.rect(
+                    corner + along * from,
+                    along * (to - from) + across * width,
+                    tint.with_alpha(glow),
+                );
+                from = to;
             }
         }
     }
+}
+
+/// Shades what `view` shows of space beyond the map, so that it reads as out of
+/// reach.
+fn draw_beyond(canvas: &mut Canvas, view: Camera2d, visible: Vec2) {
+    let reach: Vec2 = view.position.abs() + visible + ARENA_SIZE;
+    let shade: Color = Color::rgba(0.0, 0.0, 0.0, BEYOND_SHADE);
+    canvas.rect(-reach, Vec2::new(reach.x, 2.0 * reach.y + ARENA_SIZE.y), shade);
+    canvas.rect(
+        Vec2::new(ARENA_SIZE.x, -reach.y),
+        Vec2::new(reach.x, 2.0 * reach.y + ARENA_SIZE.y),
+        shade,
+    );
+    canvas.rect(Vec2::new(0.0, -reach.y), Vec2::new(ARENA_SIZE.x, reach.y), shade);
+    canvas.rect(Vec2::new(0.0, ARENA_SIZE.y), Vec2::new(ARENA_SIZE.x, reach.y), shade);
 }
 
 /// Draws what is about to happen: enemies coming through portals, asteroids

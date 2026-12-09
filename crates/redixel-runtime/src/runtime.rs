@@ -773,8 +773,18 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     /// interval has passed, then lets the event loop dispatch window events
     /// again. A frame longer than the interval still gets one dispatch per
     /// frame.
+    ///
+    /// Otherwise each frame asks for the next, and on Windows a request can be
+    /// lost while something else dispatches window messages, leaving the window
+    /// blank until it is resized. Asking again here costs nothing, since
+    /// requests made before the next redraw add up to one.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         if !polls(&self.config) {
+            if cfg!(target_os = "windows")
+                && let AppState::Running(state) = &self.state
+            {
+                state.window.request_redraw();
+            }
             return;
         }
 

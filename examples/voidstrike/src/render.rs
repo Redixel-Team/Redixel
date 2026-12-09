@@ -40,8 +40,10 @@ const FENCE_REVEAL: f32 = 4.0 * CELL;
 const FENCE_SPAN: f32 = 4.0 * CELL;
 const FENCE_STEP: f32 = 4.0 * PIXEL;
 
-/// How dark space is beyond the map.
-const BEYOND_SHADE: f32 = 0.55;
+/// How dark space beyond the map gets, and how close the ship comes before it
+/// starts to darken.
+const BEYOND_SHADE: f32 = 0.35;
+const BEYOND_REVEAL: f32 = 2.0 * FENCE_REVEAL;
 
 /// How dark it gets out of the ship's sight.
 const DARKEST: f32 = 246.0 / 255.0;
@@ -78,7 +80,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     canvas.camera(Layer::WORLD, view);
     canvas.layer(Layer::WORLD);
     draw_rocks(world, canvas, place, view, visible);
-    draw_beyond(canvas, view, visible);
+    draw_beyond(canvas, world.player.pos, view, visible);
     draw_fence(world, canvas, place);
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -352,10 +354,16 @@ fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place) {
 }
 
 /// Shades what `view` shows of space beyond the map, so that it reads as out of
-/// reach.
-fn draw_beyond(canvas: &mut Canvas, view: Camera2d, visible: Vec2) {
+/// reach: the closer the `ship` is to the nearest border, the darker.
+fn draw_beyond(canvas: &mut Canvas, ship: Vec2, view: Camera2d, visible: Vec2) {
+    let gap: Vec2 = ship.min(ARENA_SIZE - ship);
+    let near: f32 = (1.0 - gap.x.min(gap.y) / BEYOND_REVEAL).clamp(0.0, 1.0);
+    if near <= 0.0 {
+        return;
+    }
+
     let reach: Vec2 = view.position.abs() + visible + ARENA_SIZE;
-    let shade: Color = Color::rgba(0.0, 0.0, 0.0, BEYOND_SHADE);
+    let shade: Color = Color::rgba(0.0, 0.0, 0.0, BEYOND_SHADE * near);
     canvas.rect(-reach, Vec2::new(reach.x, 2.0 * reach.y + ARENA_SIZE.y), shade);
     canvas.rect(
         Vec2::new(ARENA_SIZE.x, -reach.y),

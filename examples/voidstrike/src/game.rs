@@ -17,7 +17,9 @@ use crate::{
     ship::Ship,
     touch::{self, Button, Look, TouchPad},
     tree::{self, TreeSpot},
-    view::{Bounds, Canvas, FollowCamera, resolution_for, surface_size, ui_camera, visible_size},
+    view::{
+        Bounds, Canvas, FollowCamera, SLACK_HUD, SLACK_THUMBS, resolution_for, surface_size, ui_camera, visible_size,
+    },
     weapon::WeaponType,
     world::{Cue, Player, PlayerInput, World},
 };
@@ -886,8 +888,9 @@ impl Game for Voidstrike {
         let battle: bool = matches!(self.phase, Phase::Playing);
         ctx.input_mut().set_mouse_emulation(!(self.pad.active && battle));
         let cursor: Option<Vec2> = ctx.input().mouse_position().filter(|_: &Vec2| !self.pad.active);
+        let slack: f32 = if self.pad.active { SLACK_THUMBS } else { SLACK_HUD };
         self.camera
-            .follow(dt, self.world.player.pos, cursor, surface_size(ctx), self.pad.active);
+            .follow(dt, self.world.player.pos, cursor, surface_size(ctx), slack);
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {

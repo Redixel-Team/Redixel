@@ -114,7 +114,13 @@ impl Bounds {
     }
 }
 
-/// The camera over the map: follows the ship and stops at the map's borders.
+/// How far beyond the map the camera may go, as a share of the height in view:
+/// enough for a ship at the edge to clear the HUD, or on a touchscreen the thumbs.
+pub const SLACK_HUD: f32 = 0.25;
+pub const SLACK_THUMBS: f32 = 0.4;
+
+/// The camera over the map: follows the ship and stops a little past the map's
+/// borders.
 pub struct FollowCamera {
     position: Vec2,
 }
@@ -127,29 +133,27 @@ impl FollowCamera {
         }
     }
 
-    /// Moves towards `target`, leaning to where `cursor` is on the surface. Unless
-    /// `loose`, it stays over the map; loose, it may show beyond it, so that a ship
-    /// at the edge is not left under a thumb.
-    pub fn follow(&mut self, dt: f32, target: Vec2, cursor: Option<Vec2>, surface: Vec2, loose: bool) {
+    /// Moves towards `target`, leaning to where `cursor` is on the surface, and
+    /// shows no more beyond the map than `slack` of the height in view: see
+    /// [`SLACK_HUD`] and [`SLACK_THUMBS`].
+    pub fn follow(&mut self, dt: f32, target: Vec2, cursor: Option<Vec2>, surface: Vec2, slack: f32) {
         let zoom: f32 = fit_zoom(surface);
         let lean: Vec2 = cursor.map_or(Vec2::ZERO, |pos: Vec2| (pos - surface / 2.0) / zoom * LOOK_AHEAD);
         let caught_up: Vec2 = self.position.lerp(target + lean, (dt * FOLLOW_SPEED).min(1.0));
+        let visible: Vec2 = visible_size(surface);
 
-        self.position = if loose {
-            caught_up
-        } else {
-            Self::inside_map(caught_up, visible_size(surface))
-        };
+        self.position = Self::inside_map(caught_up, visible, visible.y * slack);
     }
 
     /// The nearest position to `position` from which a view `visible` big shows
-    /// nothing beyond the map, or the map's middle along an axis it does not fill.
-    fn inside_map(position: Vec2, visible: Vec2) -> Vec2 {
+    /// no more than `margin` beyond the map, or the map's middle along an axis
+    /// it does not fill.
+    fn inside_map(position: Vec2, visible: Vec2, margin: f32) -> Vec2 {
         let along = |position: f32, visible: f32, map: f32| -> f32 {
             if visible >= map {
                 map / 2.0
             } else {
-                position.clamp(visible / 2.0, map - visible / 2.0)
+                position.clamp(visible / 2.0 - margin, map - visible / 2.0 + margin)
             }
         };
 
@@ -399,23 +403,29 @@ mod tests {
     ];
 
     #[test]
-    fn the_camera_never_shows_beyond_a_map_larger_than_the_view() {
-        for surface in SURFACES {
+    fn the_camera_shows_no_more_than_its_slack_beyond_a_map_larger_than_the_view() {
+        for (surface, slack) in SURFACES
+            .into_iter()
+            .flat_map(|s: Vec2| [(s, 0.0), (s, SLACK_HUD), (s, SLACK_THUMBS)])
+        {
             for target in [Vec2::ZERO, ARENA_SIZE, Vec2::new(ARENA_SIZE.x, 0.0)] {
                 let mut camera: FollowCamera = FollowCamera::new();
                 for _ in 0..300 {
-                    camera.follow(1.0 / 60.0, target, Some(Vec2::ZERO), surface, false);
+                    camera.follow(1.0 / 60.0, target, Some(Vec2::ZERO), surface, slack);
                 }
 
                 let view: Camera2d = camera.view(surface);
                 let top_left: Vec2 = view.screen_to_world(Vec2::ZERO, surface);
                 let bottom_right: Vec2 = view.screen_to_world(surface, surface);
+                let margin: f32 = (bottom_right.y - top_left.y) * slack + 0.5;
                 for (low, high, map) in [
                     (top_left.x, bottom_right.x, ARENA_SIZE.x),
                     (top_left.y, bottom_right.y, ARENA_SIZE.y),
                 ] {
                     if high - low < map {
-                        assert!(low >= -0.5 && high <= map + 0.5, "{surface:?}: {low}..{high}");
+                        assert!(low >= -margin && high <= map + margin, "{surface:?}: {low}..{high}");
+                        let cornered: bool = target != Vec2::ZERO || low <= 1.0 - margin;
+                        assert!(cornered, "{surface:?} {slack}: {low}..{high}");
                     } else {
                         assert!((low + high - map).abs() < 0.5, "{surface:?}: {low}..{high}");
                     }
@@ -430,11 +440,11 @@ mod tests {
         let mut camera: FollowCamera = FollowCamera::new();
         let cursor: Option<Vec2> = Some(Vec2::new(1200.0, 600.0));
         for _ in 0..300 {
-            camera.follow(1.0 / 60.0, arena::center(), cursor, surface, false);
+            camera.follow(1.0 / 60.0, arena::center(), cursor, surface, 0.0);
         }
 
         let before: Vec2 = camera.position;
-        camera.follow(1.0 / 60.0, arena::center(), cursor, surface, false);
+        camera.follow(1.0 / 60.0, arena::center(), cursor, surface, 0.0);
         assert!((camera.position - before).length() < 0.01);
     }
 
@@ -501,7 +511,7 @@ mod tests {
         assert!((fit_zoom(surface) * PIXEL - 1.0).abs() < 1e-5);
 
         let mut camera: FollowCamera = FollowCamera::new();
-        camera.follow(0.1, Vec2::new(301.7, 222.2), None, surface, false);
+        camera.follow(0.1, Vec2::new(301.7, 222.2), None, surface, 0.0);
         let corner: Vec2 = camera
             .shaken_view(surface, Vec2::new(3.3, 1.1))
             .world_to_screen(snapped(Vec2::new(500.5, 333.3)), surface);

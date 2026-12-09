@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use redixel::prelude::Vec2;
 
 use crate::{
-    arena::{Arena, CELL, FlowField, Slide, center},
+    arena::{Arena, CELL, FlowField, Shape, Slide, center},
     common::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
@@ -17,7 +17,7 @@ use crate::{
     deck::{self, Card, Tier},
     effects::{Effects, ParticleProps},
     enemy::{
-        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
+        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
         plan_wave, toughness,
     },
     quirk::{Flaw, Quirk},
@@ -358,7 +358,8 @@ pub struct Hazard {
 /// or audio. The game feeds it a [`PlayerInput`] and reads back state and cues.
 ///
 /// `hurt` fades from 1 to 0 after the player is hit, for the screen to react to.
-/// `voyage` is set beyond known space, as may be `hole`, where a black hole is.
+/// `voyage` is set beyond known space, as may be `hole`, where a black hole is, and
+/// `guard`, another boss's way of guarding itself for the boss of the wave.
 pub struct World {
     pub arena:         Arena,
     pub player:        Player,
@@ -372,6 +373,7 @@ pub struct World {
     pub hazards:       Vec<Hazard>,
     pub mines:         Vec<Vec2>,
     pub hole:          Option<Vec2>,
+    pub guard:         Option<Guard>,
     pub voyage:        Option<Voyage>,
     pub fx:            Effects,
     pub loadout:       Loadout,
@@ -434,6 +436,7 @@ impl World {
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
+            guard: None,
             voyage: None,
             fx: Effects::new(),
             loadout: Loadout::new(ship),
@@ -518,6 +521,10 @@ impl World {
         self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
+        let boss: Option<EnemyKind> = roster.iter().copied().find(|k: &EnemyKind| k.is_boss());
+        self.guard = boss
+            .filter(|_: &EnemyKind| wave > FINAL_WAVE)
+            .map(|kind: EnemyKind| self.mix(kind));
         if self.ruled_by(Rule::Swarm) {
             let common: Vec<EnemyKind> = roster.iter().copied().filter(|k: &EnemyKind| !k.is_boss()).collect();
             for _ in 0..(common.len() as f32 * SWARM_SHARE) as usize {
@@ -545,6 +552,17 @@ impl World {
             pickup.life = WEAPON_PICKUP_LIFE;
         }
         self.lay_rules();
+    }
+
+    /// Another way for a boss of that `kind` to guard itself than its own.
+    fn mix(&mut self, kind: EnemyKind) -> Guard {
+        let rocky: bool = self
+            .voyage
+            .as_ref()
+            .is_none_or(|v: &Voyage| v.sector.shape != Shape::Open);
+        let fits = |guard: &Guard| -> bool { guard.suits(kind, rocky) };
+        let guards: Vec<Guard> = Guard::ALL.into_iter().filter(fits).collect();
+        guards[self.rng.index(guards.len())]
     }
 
     /// Puts whatever the sector is known for on the map.
@@ -880,6 +898,9 @@ impl World {
             enemy.sicken(SWARM_HEALTH);
         }
         enemy.hasten(FRENZY * self.mutated(Mutation::Frenzy));
+        if kind.is_boss() && self.guard.is_some() {
+            enemy.guard = self.guard;
+        }
 
         let pylons: usize = if kind == EnemyKind::Nemesis {
             FINAL_PYLONS
@@ -975,8 +996,9 @@ impl World {
         }
     }
 
-    /// Pulls everything but bosses, and what is stuck, into the black hole, and
-    /// grinds down whatever gets there.
+    /// Pulls everything but bosses, what is stuck and enemies behind walls into the
+    /// black hole, and grinds down whatever gets there. An enemy pulled through a wall
+    /// would be pinned to it for good.
     fn step_hole(&mut self, dt: f32) {
         let Some(hole) = self.hole else { return };
         let pull = |pos: Vec2| -> Vec2 {
@@ -989,7 +1011,8 @@ impl World {
         let drawn: Vec2 = pull(self.player.pos) * dt;
         self.player.pos = self.arena.slide(self.player.pos, PLAYER_SIZE, drawn).pos;
         for enemy in &mut self.enemies {
-            if enemy.kind.is_boss() || enemy.kind.is_rooted() {
+            let shielded: bool = !self.arena.clear_path(enemy.pos, hole, enemy.kind.stats().size);
+            if enemy.kind.is_boss() || enemy.kind.is_rooted() || shielded {
                 continue;
             }
             let close: bool = (hole - enemy.pos).length() < HOLE_GRASP;
@@ -1575,7 +1598,8 @@ impl World {
             }
         }
 
-        for kind in summons {
+        let room: usize = self.max_alive().saturating_sub(self.enemies.len() + self.portals.len());
+        for kind in summons.into_iter().take(room) {
             self.open_portal(kind);
         }
         for pos in healers {
@@ -1761,11 +1785,7 @@ impl World {
                 for _ in 0..EGG_BROOD {
                     self.spawn(EnemyKind::Spore, enemy.pos);
                 }
-                for hive in self
-                    .enemies
-                    .iter_mut()
-                    .filter(|e: &&mut Enemy| e.kind == EnemyKind::Hive)
-                {
+                for hive in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.broods()) {
                     hive.mend(hive.max_health * EGG_HEAL);
                     self.fx.spawn_beam(enemy.pos, hive.pos, HEAL_COLOR);
                 }
@@ -2018,6 +2038,36 @@ pub mod tests {
                 let hole: Vec2 = far.hole.unwrap();
                 assert!((hole - center()).length() >= HOLE_AWAY.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_black_hole_pins_nothing_to_a_wall_or_a_corner() {
+        let walls: Vec<(usize, usize)> = (12..=18).map(|row: usize| (18, row)).collect();
+        let hole: Vec2 = Vec2::new(17.0 * CELL, 11.5 * CELL);
+        let mut starts: Vec<Vec2> = vec![Vec2::new(17.5 * CELL, 15.5 * CELL)];
+        for x in -2..=2 {
+            for y in 0..=3 {
+                starts.push(Vec2::new(19.0 * CELL + x as f32 * 20.0, 12.5 * CELL + y as f32 * 20.0));
+            }
+        }
+
+        for start in starts {
+            let mut world: World = world_under(Rule::BlackHole, &[]);
+            world.arena = Arena::with_walls(&walls);
+            if world.arena.blocked(start, EnemyKind::Behemoth.stats().size) {
+                continue;
+            }
+            world.flow = FlowField::new(&world.arena, world.player.pos);
+            world.hole = Some(hole);
+            add_enemy(&mut world, EnemyKind::Behemoth, start);
+            for _ in 0..600 {
+                world.player.pos = center();
+                world.player.health = world.loadout.max_health();
+                world.step(DT, &PlayerInput::default());
+            }
+            let gone: bool = world.enemies.iter().all(|e: &Enemy| e.kind != EnemyKind::Behemoth);
+            assert!(gone || (world.enemies[0].pos - start).length() > 2.0 * CELL, "{start:?}");
         }
     }
 
@@ -2468,6 +2518,57 @@ pub mod tests {
                 assert!((left - (1.0 - WORST_HIT)).abs() < 0.001, "{ship:?} kept {left} in wave {wave}");
             }
         }
+    }
+
+    #[test]
+    fn reinforcements_never_crowd_the_map_past_its_limit() {
+        let mut world: World = empty_world();
+        world.start_wave(20);
+        world.queue.clear();
+        add_enemy(&mut world, EnemyKind::Warden, center() + Vec2::X * 400.0);
+        while world.enemies.len() < world.max_alive() - 1 {
+            let x: f32 = 100.0 + 60.0 * world.enemies.len() as f32;
+            add_enemy(&mut world, EnemyKind::Pylon, Vec2::new(x, 100.0));
+        }
+        for _ in 0..60 * 60 {
+            world.player.health = world.loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            assert!(world.enemies.len() + world.portals.len() <= world.max_alive());
+        }
+    }
+
+    #[test]
+    fn bosses_beyond_the_campaign_guard_themselves_another_boss_s_way() {
+        let mut mixed: Vec<(EnemyKind, Guard)> = Vec::new();
+        for seed in 0..200 {
+            let mut world: World = World::beyond(seed, Ship::Vanguard);
+            world.demo = true;
+            let wave: u32 = if seed % 4 == 0 {
+                FINAL_WAVE
+            } else {
+                FINAL_WAVE + BOSS_EVERY
+            };
+            world.start_wave(wave);
+            let kind: EnemyKind = world.queue.iter().copied().find(|k: &EnemyKind| k.is_boss()).unwrap();
+            world.spawn(kind, center() + Vec2::X * 400.0);
+            let boss: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.kind.is_boss()).unwrap();
+
+            if wave == FINAL_WAVE {
+                assert_eq!(boss.guard, kind.guard());
+                continue;
+            }
+            let guard: Guard = boss.guard.unwrap();
+            let rocky: bool = world.voyage.as_ref().unwrap().sector.shape != Shape::Open;
+            assert!(guard.suits(kind, rocky));
+            assert_eq!(
+                boss.needs_pylons(),
+                world.enemies.iter().any(|e: &Enemy| e.kind == EnemyKind::Pylon)
+            );
+            if !mixed.contains(&(kind, guard)) {
+                mixed.push((kind, guard));
+            }
+        }
+        assert_eq!(mixed.len(), 14);
     }
 
     #[test]

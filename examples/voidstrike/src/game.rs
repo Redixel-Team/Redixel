@@ -740,7 +740,8 @@ impl Voidstrike {
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
-                hud::draw_hud(canvas, art, world, bounds);
+                let paused: bool = matches!(self.phase, Phase::Paused { .. });
+                hud::draw_hud(canvas, art, world, bounds, !paused);
             }
             Phase::Cards { table, .. } => {
                 let view: Camera2d = self.camera.view(frame.surface);

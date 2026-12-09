@@ -39,8 +39,10 @@ const HATCH_TIME: f32 = 8.0;
 const EGG_COVER: f32 = 0.18;
 const EGG_LIMIT: f32 = 0.25;
 
-/// How many eggs a hive lays at once, and looks after at a time.
+/// How many eggs a hive lays at once, how long until the next, and how many it
+/// looks after at a time.
 const CLUTCH: u32 = 2;
+const CLUTCH_REST: f32 = 10.0;
 pub const MAX_EGGS: u32 = 4;
 
 /// How long a reaper rams for, how long it reels from hitting a rock, and how
@@ -85,6 +87,46 @@ pub enum EnemyKind {
     Reaper,
     Warden,
     Nemesis,
+}
+
+/// What keeps a boss from being hurt just so.
+///
+/// - `Generators`: untouchable while its pylons stand.
+/// - `Eggs`: shielded by the eggs it lays, which heal it as they hatch.
+/// - `Ram`: barely hurt while it flies, until it rams a rock and reels.
+/// - `Armor`: wears armor with a single gap, and sweeps the map with beams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    Generators,
+    Eggs,
+    Ram,
+    Armor,
+}
+
+impl Guard {
+    pub const ALL: [Guard; 4] = [Guard::Generators, Guard::Eggs, Guard::Ram, Guard::Armor];
+
+    /// Whether a boss of that `kind` can guard itself this way, other than its own,
+    /// and still be fair: ramming takes rocks, and the nemesis hits too hard to also
+    /// hide behind armor or eggs all fight long.
+    pub fn suits(self, kind: EnemyKind, rocky: bool) -> bool {
+        let unfair: bool = match self {
+            Guard::Ram => !rocky,
+            Guard::Armor | Guard::Eggs => kind == EnemyKind::Nemesis,
+            Guard::Generators => false,
+        };
+        kind.is_boss() && Some(self) != kind.guard() && !unfair
+    }
+
+    /// What a boss guarded this way is called, before what it is.
+    fn epithet(self) -> &'static str {
+        match self {
+            Guard::Generators => "WARDED",
+            Guard::Eggs => "BROODING",
+            Guard::Ram => "RAMPAGING",
+            Guard::Armor => "IRONCLAD",
+        }
+    }
 }
 
 /// What an enemy is worth and how it fights, before wave scaling.
@@ -325,14 +367,14 @@ impl EnemyKind {
         bosses[rng.index(bosses.len())]
     }
 
-    /// The special move it makes: how close it has to be, how long it winds up,
-    /// and how long it rests afterwards.
-    fn special(self) -> Option<(f32, f32, f32)> {
+    /// How it guards itself, for a boss that has a single way to. The nemesis
+    /// goes through several.
+    pub fn guard(self) -> Option<Guard> {
         match self {
-            EnemyKind::Gorer => Some((430.0, 0.6, 1.6)),
-            EnemyKind::Gazer => Some((ENEMY_FIRE_RANGE, 1.1, 1.8)),
-            EnemyKind::Reaper => Some((600.0, 0.7, 2.6)),
-            EnemyKind::Nemesis => Some((700.0, 0.6, 2.2)),
+            EnemyKind::Overlord => Some(Guard::Generators),
+            EnemyKind::Hive => Some(Guard::Eggs),
+            EnemyKind::Reaper => Some(Guard::Ram),
+            EnemyKind::Warden => Some(Guard::Armor),
             _ => None,
         }
     }
@@ -404,6 +446,7 @@ impl Ailment {
 /// - `phase`: how far into the fight a boss is, from 1, and `shifting` how much
 ///   longer it is untouchable for, having just moved on to another. `broke` is
 ///   set as it does.
+/// - `guard`: what keeps a boss from being hurt just so, if one thing does.
 /// - `wards`: how many pylons or eggs protect it.
 /// - `dizzy`: how much longer a reaper reels for.
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
@@ -429,6 +472,7 @@ pub struct Enemy {
     pub phase:        u32,
     pub shifting:     f32,
     pub broke:        bool,
+    pub guard:        Option<Guard>,
     pub wards:        u32,
     pub dizzy:        f32,
     pub turn:         f32,
@@ -439,6 +483,7 @@ pub struct Enemy {
     fire_timer:       f32,
     special_timer:    f32,
     summon_timer:     f32,
+    clutch_timer:     f32,
     stun_rest:        f32,
     calm:             f32,
     volley:           u32,
@@ -446,10 +491,13 @@ pub struct Enemy {
 }
 
 impl Enemy {
-    /// Spawns an enemy with its health scaled for `wave`.
+    /// Spawns an enemy with its health scaled for `wave`. What guards a boss stops
+    /// growing with the end of the campaign, for a boss beyond it to be laying eggs
+    /// no faster than they can be broken.
     pub fn new(id: u32, kind: EnemyKind, pos: Vec2, wave: u32, rng: &mut Rng) -> Self {
         let stats: EnemyStats = kind.stats();
-        let health: f32 = stats.health * toughness(wave);
+        let grown: u32 = if kind.is_rooted() { wave.min(FINAL_WAVE) } else { wave };
+        let health: f32 = stats.health * toughness(grown);
 
         Self {
             id,
@@ -471,6 +519,7 @@ impl Enemy {
             phase: 1,
             shifting: 0.0,
             broke: false,
+            guard: kind.guard(),
             wards: 0,
             dizzy: 0.0,
             turn: rng.unit() * TAU,
@@ -481,6 +530,7 @@ impl Enemy {
             fire_timer: stats.fire_interval * (0.5 + rng.unit() * 0.5),
             special_timer: 1.0 + rng.unit(),
             summon_timer: 1.5 + rng.unit(),
+            clutch_timer: 2.0,
             stun_rest: 0.0,
             calm: 0.0,
             volley: 0,
@@ -559,14 +609,46 @@ impl Enemy {
         self.health = (self.health + amount).min(ceiling).max(self.health);
     }
 
+    /// What it is called: a boss with another's way of guarding itself goes by
+    /// both.
+    pub fn name(&self) -> String {
+        let kind: String = format!("{:?}", self.kind).to_uppercase();
+        match self.guard {
+            Some(guard) if self.guard != self.kind.guard() => format!("{} {kind}", guard.epithet()),
+            _ => kind,
+        }
+    }
+
+    /// Whether it is the nemesis, guarding itself one way after another.
+    fn gauntlet(&self) -> bool {
+        self.kind == EnemyKind::Nemesis && self.guard.is_none()
+    }
+
     /// Whether pylons protect it, if there are any.
     pub fn needs_pylons(&self) -> bool {
-        self.kind == EnemyKind::Overlord || (self.kind == EnemyKind::Nemesis && self.phase == 1)
+        self.guard == Some(Guard::Generators) || (self.gauntlet() && self.phase == 1)
     }
 
     /// Whether it wears armor with a single gap in it.
     pub fn armored(&self) -> bool {
-        self.kind == EnemyKind::Warden || (self.kind == EnemyKind::Nemesis && self.phase == 2)
+        self.guard == Some(Guard::Armor) || (self.gauntlet() && self.phase == 2)
+    }
+
+    /// Whether it lays eggs that shield it.
+    pub fn broods(&self) -> bool {
+        self.guard == Some(Guard::Eggs)
+    }
+
+    /// The special move it makes: how close it has to be, how long it winds up,
+    /// and how long it rests afterwards.
+    fn special(&self) -> Option<(f32, f32, f32)> {
+        match self.kind {
+            _ if self.guard == Some(Guard::Ram) => Some((600.0, 0.7, 2.6)),
+            EnemyKind::Nemesis if self.gauntlet() => Some((700.0, 0.6, 2.2)),
+            EnemyKind::Gorer => Some((430.0, 0.6, 1.6)),
+            EnemyKind::Gazer => Some((ENEMY_FIRE_RANGE, 1.1, 1.8)),
+            _ => None,
+        }
     }
 
     /// Whether `from` faces the gap in its armor.
@@ -583,12 +665,12 @@ impl Enemy {
 
     /// The share of the damage coming from `from` that gets through.
     fn exposure(&self, from: Vec2) -> f32 {
-        match self.kind {
+        match self.guard {
             _ if self.shifting > 0.0 || self.deflects(from) => 0.0,
             _ if self.needs_pylons() && self.wards > 0 => 0.0,
-            EnemyKind::Hive => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
-            EnemyKind::Reaper if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
-            EnemyKind::Reaper => REAPER_EXPOSURE.0,
+            Some(Guard::Eggs) => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
+            Some(Guard::Ram) if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
+            Some(Guard::Ram) => REAPER_EXPOSURE.0,
             _ => 1.0,
         }
     }
@@ -604,12 +686,12 @@ impl Enemy {
 
     /// What it takes to hurt it, for a boss that will not be hurt just so.
     pub fn hint(&self) -> Option<&'static str> {
-        match self.kind {
+        match self.guard {
             _ if self.shifting > 0.0 => None,
             _ if self.needs_pylons() && self.wards > 0 => Some("DESTROY THE GENERATORS"),
-            EnemyKind::Hive if self.wards > 0 => Some("BREAK ITS EGGS"),
-            EnemyKind::Reaper if self.dizzy > 0.0 => Some("NOW! HIT IT!"),
-            EnemyKind::Reaper => Some("BAIT IT INTO A ROCK"),
+            Some(Guard::Eggs) if self.wards > 0 => Some("BREAK ITS EGGS"),
+            Some(Guard::Ram) if self.dizzy > 0.0 => Some("NOW! HIT IT!"),
+            Some(Guard::Ram) => Some("BAIT IT INTO A ROCK"),
             _ if self.armored() => Some("SHOOT THROUGH THE GAP"),
             _ => None,
         }
@@ -714,7 +796,7 @@ impl Enemy {
 
     /// Has a reaper that rams a rock, or the edge of the map, reel from it.
     fn crash(&mut self, dt: f32, arena: &Arena, stats: &EnemyStats, intent: &mut Intent) {
-        if self.kind != EnemyKind::Reaper || !matches!(self.mode, Mode::Rush(_)) {
+        if self.guard != Some(Guard::Ram) || !matches!(self.mode, Mode::Rush(_)) {
             return;
         }
 
@@ -738,10 +820,10 @@ impl Enemy {
 
     /// Runs the ramming and sniping moves: wind up, act, rest.
     fn step_special(&mut self, dt: f32, toward: Vec2, clear: bool, distance: f32, intent: &mut Intent) {
-        let Some((range, windup, rest)) = self.kind.special() else {
+        let Some((range, windup, rest)) = self.special() else {
             return;
         };
-        if self.kind == EnemyKind::Nemesis && self.phase < 3 {
+        if self.gauntlet() && self.phase < 3 {
             return;
         }
 
@@ -762,22 +844,18 @@ impl Enemy {
                 Mode::Windup(left - dt)
             }
             Mode::Windup(_) => {
-                self.special_timer = rest
-                    * if self.kind == EnemyKind::Reaper {
-                        self.haste()
-                    } else {
-                        1.0
-                    };
+                let ram: bool = self.guard == Some(Guard::Ram);
+                self.special_timer = rest * if ram { self.haste() } else { 1.0 };
                 match self.kind {
+                    _ if ram => Mode::Rush(REAPER_RUSH),
                     EnemyKind::Gazer => {
                         intent.shots.push(self.aim * 1100.0);
                         Mode::Roam
                     }
-                    EnemyKind::Nemesis if self.phase == 3 => {
+                    EnemyKind::Nemesis => {
                         intent.mimics = true;
                         Mode::Roam
                     }
-                    EnemyKind::Reaper => Mode::Rush(REAPER_RUSH),
                     _ => Mode::Rush(0.5),
                 }
             }
@@ -868,21 +946,29 @@ impl Enemy {
         }
     }
 
-    /// Calls in reinforcements, or for a mender heals the ones already there.
+    /// Calls in reinforcements, or for a mender heals the ones already there, and
+    /// lays eggs if it broods.
     fn summon(&mut self, dt: f32, intent: &mut Intent) {
+        if self.broods() {
+            self.clutch_timer -= dt;
+            if self.clutch_timer <= 0.0 {
+                self.clutch_timer = CLUTCH_REST * self.haste();
+                intent.eggs = CLUTCH;
+            }
+        }
+
         match self.kind {
             EnemyKind::Overlord if self.enraged() && !self.summoned => {
                 self.summoned = true;
                 intent.summons = vec![EnemyKind::Skitter; 4];
             }
-            EnemyKind::Hive | EnemyKind::Warden | EnemyKind::Nemesis | EnemyKind::Mender => {
+            EnemyKind::Warden | EnemyKind::Nemesis | EnemyKind::Mender => {
                 self.summon_timer -= dt;
                 if self.summon_timer > 0.0 {
                     return;
                 }
 
                 let (rest, called): (f32, Vec<EnemyKind>) = match self.kind {
-                    EnemyKind::Hive => (10.0, Vec::new()),
                     EnemyKind::Warden => (11.0, vec![EnemyKind::Spitter, EnemyKind::Skitter]),
                     EnemyKind::Nemesis if self.phase == 3 => (7.0, vec![EnemyKind::Spore; 4]),
                     EnemyKind::Nemesis => (9.0, vec![EnemyKind::Skitter; 2]),
@@ -890,9 +976,6 @@ impl Enemy {
                 };
                 self.summon_timer = rest * self.haste();
                 intent.heals = self.kind == EnemyKind::Mender;
-                if self.kind == EnemyKind::Hive {
-                    intent.eggs = CLUTCH;
-                }
                 intent.summons = called;
             }
             _ => {}
@@ -1143,6 +1226,92 @@ mod tests {
             assert_eq!(shot(&mut armored, gap), 10.0, "{kind:?}");
             assert_eq!(shot(&mut armored, plate), 0.0, "{kind:?}");
         }
+    }
+
+    #[test]
+    fn any_boss_can_guard_itself_another_boss_s_way() {
+        let arena: Arena = Arena::with_walls(&[(16, 10)]);
+        let target: Vec2 = Vec2::new(760.0, 500.0);
+        let flow: FlowField = FlowField::new(&arena, target);
+        let shot = |boss: &mut Enemy, from: Vec2| -> f32 {
+            let before: f32 = boss.health;
+            boss.hurt(10.0, from);
+            before - boss.health
+        };
+
+        for kind in EnemyKind::ALL.into_iter().filter(|k: &EnemyKind| k.is_boss()) {
+            for guard in Guard::ALL {
+                let mut boss: Enemy = boss(kind);
+                boss.guard = Some(guard);
+                let (gap, plate): (Vec2, Vec2) = (
+                    boss.pos + from_angle(boss.turn) * 200.0,
+                    boss.pos - from_angle(boss.turn) * 200.0,
+                );
+                let both: String = format!("{kind:?} {guard:?}");
+                assert_eq!(boss.name().contains(' '), kind.guard() != Some(guard), "{both}");
+                match guard {
+                    Guard::Generators => {
+                        boss.wards = 1;
+                        assert_eq!(shot(&mut boss, gap), 0.0, "{both}");
+                        boss.wards = 0;
+                        assert_eq!(shot(&mut boss, gap), 10.0, "{both}");
+                    }
+                    Guard::Eggs => {
+                        boss.wards = 2;
+                        assert!((0.1..10.0).contains(&shot(&mut boss, gap)), "{both}");
+                        let laid: u32 = (0..200)
+                            .map(|_: i32| boss.step(1.0 / 60.0, target, &arena, &flow).eggs)
+                            .sum();
+                        assert!(laid > 0, "{both}");
+                    }
+                    Guard::Ram => {
+                        assert!(shot(&mut boss, gap) < 5.0, "{both}");
+                        boss.special_timer = 0.0;
+                        boss.pos = Vec2::new(500.0, 500.0);
+                        let mut reeled: bool = false;
+                        for _ in 0..120 {
+                            boss.step(1.0 / 60.0, target, &arena, &flow);
+                            reeled |= boss.dizzy > 0.0;
+                        }
+                        assert!(reeled, "{both}");
+                        boss.dizzy = 1.0;
+                        assert!(shot(&mut boss, gap) > 15.0, "{both}");
+                    }
+                    Guard::Armor => {
+                        assert_eq!(shot(&mut boss, gap), 10.0, "{both}");
+                        assert_eq!(shot(&mut boss, plate), 0.0, "{both}");
+                    }
+                }
+                assert_eq!(boss.needs_pylons(), guard == Guard::Generators, "{both}");
+                assert_eq!(boss.armored(), guard == Guard::Armor, "{both}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_guards_a_boss_stops_growing_with_the_campaign() {
+        let health =
+            |kind: EnemyKind, wave: u32| -> f32 { Enemy::new(0, kind, Vec2::ZERO, wave, &mut Rng::new(1)).max_health };
+        for kind in [EnemyKind::Egg, EnemyKind::Pylon] {
+            assert!(health(kind, FINAL_WAVE) > health(kind, 10));
+            assert_eq!(health(kind, FINAL_WAVE + 15), health(kind, FINAL_WAVE));
+        }
+        assert!(health(EnemyKind::Spitter, FINAL_WAVE + 15) > health(EnemyKind::Spitter, FINAL_WAVE));
+    }
+
+    #[test]
+    fn only_fair_mixes_are_allowed() {
+        let bosses = EnemyKind::ALL.into_iter().filter(|k: &EnemyKind| k.is_boss());
+        let count = |rocky: bool| -> usize {
+            bosses
+                .clone()
+                .flat_map(|kind: EnemyKind| Guard::ALL.map(|guard: Guard| guard.suits(kind, rocky)))
+                .filter(|fair: &bool| *fair)
+                .count()
+        };
+        assert_eq!((count(true), count(false)), (14, 10));
+        assert!(!Guard::Armor.suits(EnemyKind::Nemesis, true) && !Guard::Eggs.suits(EnemyKind::Nemesis, true));
+        assert!(!Guard::Ram.suits(EnemyKind::Hive, false) && !Guard::Generators.suits(EnemyKind::Skitter, true));
     }
 
     #[test]

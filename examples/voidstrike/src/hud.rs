@@ -50,7 +50,9 @@ const PLATE_GAP: f32 = 6.0;
 /// The dark of a plate.
 const PLATE: Color = Color::rgba(0.004, 0.005, 0.014, 0.6);
 
-pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds) {
+/// Draws the interface over the battle, and the banner of the wave unless something
+/// else is in the middle of the screen.
+pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds, banner: bool) {
     draw_shade(canvas, bounds);
 
     let corner: Vec2 = bounds.min + Vec2::splat(PLATE_MARGIN);
@@ -62,7 +64,9 @@ pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds) {
         draw_boss(canvas, boss, bounds, world.time);
     }
 
-    draw_banner(canvas, world, bounds);
+    if banner {
+        draw_banner(canvas, world, bounds);
+    }
 }
 
 /// Draws a plate for something to go on, with its corners cut and one side lit.
@@ -386,7 +390,7 @@ fn draw_boss(canvas: &mut Canvas, boss: &Enemy, bounds: Bounds, time: f32) {
         );
     }
 
-    let name: String = format!("{:?}", boss.kind).to_uppercase();
+    let name: String = boss.name();
     let left: f32 = MID - Style::Small.width(&name) / 2.0;
     headline::draw_shiny(canvas, &name, Vec2::new(left, pos.y - 39.0), Style::Small, own);
     if let Some(hint) = boss.hint() {

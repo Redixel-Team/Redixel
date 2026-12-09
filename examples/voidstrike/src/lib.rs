@@ -18,6 +18,7 @@ pub mod quirk;
 pub mod render;
 pub mod sector;
 pub mod ship;
+pub mod touch;
 pub mod tree;
 pub mod upgrade;
 pub mod view;

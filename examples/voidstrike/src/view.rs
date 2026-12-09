@@ -316,6 +316,12 @@ impl<'a> Canvas<'a> {
         self.shape(&corners, color);
     }
 
+    /// Draws a filled circle, in whole pixels.
+    pub fn disc(&mut self, center: Vec2, radius: f32, color: Color) {
+        let corners: [Vec2; 24] = std::array::from_fn(|i: usize| center + from_angle(TAU * i as f32 / 24.0) * radius);
+        self.shape(&corners, color);
+    }
+
     /// Draws a circle out of dots a pixel across.
     pub fn ring(&mut self, center: Vec2, radius: f32, color: Color) {
         let dots: usize = ((radius * TAU / PIXEL / 1.5) as usize).max(8);

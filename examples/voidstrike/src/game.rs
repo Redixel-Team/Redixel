@@ -1,4 +1,6 @@
-use redixel::prelude::{AudioChannel, Bloom, Camera2d, Color, Game, GameContext, KeyCode, Layer, MouseButton, Vec2};
+use redixel::prelude::{
+    AudioChannel, Bloom, Camera2d, Color, Game, GameContext, KeyCode, Layer, MouseButton, Touch, Vec2,
+};
 
 use crate::{
     art::Art,
@@ -13,6 +15,7 @@ use crate::{
     render,
     sector::{Sector, Voyage},
     ship::Ship,
+    touch::{self, Button, Look, TouchPad},
     tree::{self, TreeSpot},
     view::{Bounds, Canvas, FollowCamera, resolution_for, surface_size, ui_camera, visible_size},
     weapon::WeaponType,
@@ -48,6 +51,9 @@ const WHEEL_REST: f32 = 0.15;
 /// How long the crosshair shows that something was hit, or destroyed, in seconds.
 const HIT_MARK: f32 = 0.12;
 const KILL_MARK: f32 = 0.3;
+
+/// How far ahead of the ship a thumb on the right stick aims.
+const AIM_AHEAD: f32 = 300.0;
 
 /// How much a volume changes at a time.
 const VOLUME_STEP: f32 = 0.1;
@@ -180,6 +186,7 @@ pub struct Voidstrike {
     wheel_rest: f32,
     hit_mark:   f32,
     kill_mark:  f32,
+    pad:        TouchPad,
 }
 
 impl Voidstrike {
@@ -197,6 +204,7 @@ impl Voidstrike {
             wheel_rest: 0.0,
             hit_mark:   0.0,
             kill_mark:  0.0,
+            pad:        TouchPad::default(),
         }
     }
 
@@ -204,6 +212,25 @@ impl Voidstrike {
         let mut world: World = World::new(0, Ship::Vanguard, DEMO_WAVE);
         world.demo = true;
         world
+    }
+
+    /// Follows the thumbs on the screen. Playing by touch starts with the first one,
+    /// and ends with a key to move by.
+    fn follow_thumbs(&mut self, ctx: &mut dyn GameContext<Action>) {
+        let surface: Vec2 = surface_size(ctx);
+        let screen: Camera2d = ui_camera(surface);
+        let touches: Vec<Touch> = ctx.input().touches().to_vec();
+        let playing: bool = matches!(self.phase, Phase::Playing);
+        let to_screen = |pos: Vec2| -> Vec2 { screen.screen_to_world(pos, surface) };
+        self.pad.update(&touches, to_screen, Bounds::new(surface), playing);
+
+        let keys: bool = [Action::Up, Action::Down, Action::Left, Action::Right]
+            .into_iter()
+            .any(|action: Action| ctx.input().held(action));
+        if keys {
+            self.pad.active = false;
+            self.pad.clear();
+        }
     }
 
     /// Draws in whole pixels, whatever size the window is by now.
@@ -214,6 +241,18 @@ impl Voidstrike {
     }
 
     fn read_input(&self, ctx: &dyn GameContext<Action>) -> PlayerInput {
+        if self.pad.active {
+            let aim: Option<Vec2> = self.pad.aim();
+            return PlayerInput {
+                direction: self.pad.steer(),
+                aim:       aim.map(|dir: Vec2| self.world.player.pos + dir * AIM_AHEAD),
+                shoot:     aim.is_some(),
+                charge:    self.pad.held(Button::Charge),
+                ability:   self.pad.held(Button::Ability),
+                swap:      self.pad.tapped(Button::Swap),
+            };
+        }
+
         let axis = |negative: Action, positive: Action| -> f32 {
             f32::from(ctx.input().held(positive)) - f32::from(ctx.input().held(negative))
         };
@@ -450,14 +489,14 @@ impl Voidstrike {
         if self.world.wave_cleared() {
             return self.reward(ctx);
         }
-        if ctx.input().just_pressed(Action::Upgrades) {
+        if ctx.input().just_pressed(Action::Upgrades) || self.pad.tapped(Button::Upgrades) {
             return Phase::Upgrades {
                 age:           0.0,
                 between_waves: false,
             };
         }
 
-        if back || ctx.input().just_pressed(Action::Pause) {
+        if back || ctx.input().just_pressed(Action::Pause) || self.pad.tapped(Button::Pause) {
             Phase::paused(Phase::Playing)
         } else {
             Phase::Playing
@@ -741,7 +780,7 @@ impl Voidstrike {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
                 let paused: bool = matches!(self.phase, Phase::Paused { .. });
-                hud::draw_hud(canvas, art, world, bounds, !paused);
+                hud::draw_hud(canvas, art, world, bounds, (!paused, !self.pad.active));
             }
             Phase::Cards { table, .. } => {
                 let view: Camera2d = self.camera.view(frame.surface);
@@ -826,6 +865,7 @@ impl Game for Voidstrike {
 
         let dt: f32 = (ctx.delta_time() as f32).min(MAX_STEP);
         let scrolling: bool = ctx.input().scroll_delta().y != 0.0;
+        self.follow_thumbs(ctx);
         let phase: Phase = std::mem::replace(&mut self.phase, Phase::Playing);
         self.hit_mark = (self.hit_mark - dt).max(0.0);
         self.kill_mark = (self.kill_mark - dt).max(0.0);
@@ -843,7 +883,9 @@ impl Game for Voidstrike {
             audio.play_track(ctx, track);
         }
 
-        let cursor: Option<Vec2> = ctx.input().mouse_position();
+        let battle: bool = matches!(self.phase, Phase::Playing);
+        ctx.input_mut().set_mouse_emulation(!(self.pad.active && battle));
+        let cursor: Option<Vec2> = ctx.input().mouse_position().filter(|_: &Vec2| !self.pad.active);
         self.camera.follow(dt, self.world.player.pos, cursor, surface_size(ctx));
     }
 
@@ -882,7 +924,19 @@ impl Game for Voidstrike {
         hud::draw_hurt(&mut canvas, world, frame.bounds);
         self.draw_phase(&self.phase, &mut canvas, art, &frame);
 
-        if let Some(cursor) = frame.cursor.filter(|_: &Vec2| matches!(self.phase, Phase::Playing)) {
+        let battle: bool = matches!(self.phase, Phase::Playing);
+        if self.pad.active && battle {
+            let look: Look = Look {
+                color:  world.ship_color(),
+                charge: world.player.charge,
+                spare:  [Some(world.player.base), world.player.special]
+                    .into_iter()
+                    .flatten()
+                    .find(|w: &WeaponType| *w != world.player.weapon()),
+            };
+            touch::draw(&mut canvas, art, &self.pad, frame.bounds, &look);
+        }
+        if let Some(cursor) = frame.cursor.filter(|_: &Vec2| battle && !self.pad.active) {
             let player: &Player = &world.player;
             let weapon: WeaponType = player.weapon();
             let rest: f32 = player.charge_rest / world.loadout.charge_rest();

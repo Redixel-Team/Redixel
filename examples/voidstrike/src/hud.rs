@@ -51,14 +51,20 @@ const PLATE_GAP: f32 = 6.0;
 const PLATE: Color = Color::rgba(0.004, 0.005, 0.014, 0.6);
 
 /// Draws the interface over the battle, and the banner of the wave unless something
-/// else is in the middle of the screen.
-pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds, banner: bool) {
+/// else is in the middle of the screen. `keys` is whether to show which keys to press,
+/// for a game not played by touch.
+pub fn draw_hud(canvas: &mut Canvas, art: &Art, world: &World, bounds: Bounds, (banner, keys): (bool, bool)) {
     draw_shade(canvas, bounds);
 
     let corner: Vec2 = bounds.min + Vec2::splat(PLATE_MARGIN);
-    draw_ship(canvas, art, world, corner);
+    draw_ship(canvas, art, world, corner, keys);
     draw_wave(canvas, art, world, corner.y);
-    draw_score(canvas, world, Vec2::new(bounds.max.x - PLATE_MARGIN - PLATE_WIDTH, corner.y));
+    draw_score(
+        canvas,
+        world,
+        Vec2::new(bounds.max.x - PLATE_MARGIN - PLATE_WIDTH, corner.y),
+        keys,
+    );
 
     if let Some(boss) = world.enemies.iter().find(|e: &&Enemy| e.kind.is_boss()) {
         draw_boss(canvas, boss, bounds, world.time);
@@ -137,7 +143,7 @@ const SHIP_HEIGHT: f32 = 72.0;
 const QUIRK_LINE: f32 = 18.0;
 
 /// Draws the ship, how it is doing, and what it is armed with.
-fn draw_ship(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
+fn draw_ship(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2, keys: bool) {
     let oddly: f32 = if world.player.quirk().is_some() {
         QUIRK_LINE
     } else {
@@ -151,7 +157,7 @@ fn draw_ship(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
         Vec2::new(SHIP_WIDTH - 24.0, PIXEL / 2.0),
         opaque(world.ship_color()).lerp(Color::BLACK, 0.85),
     );
-    draw_weapons(canvas, art, world, pos + Vec2::Y * SHIP_HEIGHT);
+    draw_weapons(canvas, art, world, pos + Vec2::Y * SHIP_HEIGHT, keys);
 }
 
 /// Draws the ship's hull, in blocks, over its energy and charge.
@@ -215,7 +221,7 @@ fn draw_status(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
 }
 
 /// Draws the weapon in hand, and the one to swap it for.
-fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
+fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2, keys: bool) {
     let player: &Player = &world.player;
     let held: WeaponType = player.weapon();
     let color: Color = opaque(held.color());
@@ -245,7 +251,9 @@ fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
     }
     if let Some(spare) = spare {
         let dim: Color = opaque(spare.color()).lerp(Color::BLACK, 0.5);
-        draw_key(canvas, "Q", Vec2::new(left, under), Color::WHITE);
+        if keys {
+            draw_key(canvas, "Q", Vec2::new(left, under), Color::WHITE);
+        }
         canvas.text(spare.name(), Vec2::new(left + 27.0, under + 3.0), Style::Fine, dim);
     }
 }
@@ -312,7 +320,7 @@ fn rule_names(rules: &[Rule]) -> String {
 }
 
 /// Draws the score and, under it, the combo and the points to spend, if any.
-fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2) {
+fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2, keys: bool) {
     const DIGITS: usize = 6;
     const INSET: f32 = 12.0;
 
@@ -342,7 +350,9 @@ fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2) {
     if world.loadout.points > 0 {
         let glow: Color = ship_color.lerp(Color::WHITE, 0.4 + 0.4 * (world.time * 4.0).sin());
         draw_plate(canvas, pos, Vec2::new(PLATE_WIDTH, 33.0), glow);
-        draw_key(canvas, "TAB", pos + Vec2::new(INSET, 6.0), glow);
+        if keys {
+            draw_key(canvas, "TAB", pos + Vec2::new(INSET, 6.0), glow);
+        }
         let points: String = format!("UPGRADES +{}", world.loadout.points);
         canvas.text_right(&points, Vec2::new(right, pos.y + 12.0), Style::Fine, glow);
     }

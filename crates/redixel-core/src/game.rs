@@ -144,6 +144,13 @@ pub trait GameContext<A: InputAction> {
     /// game code never needs to branch on whether the net is configured.
     fn network(&mut self) -> &mut dyn NetworkManager;
 
+    /// Replaces the networking transport, dropping (and so disconnecting) the
+    /// current one: how a game starts hosting, joins a server, or goes back
+    /// offline with a [`NoOpNetwork`](crate::net::NoOpNetwork) after it has
+    /// started. A client's announced tickrate is adopted as usual; once the
+    /// new transport announces none, the configured tickrate applies again.
+    fn set_network(&mut self, network: Box<dyn NetworkManager>);
+
     /// Renders the game at a fixed resolution, scaled to the window afterwards
     /// without distorting it. It persists until changed again.
     ///

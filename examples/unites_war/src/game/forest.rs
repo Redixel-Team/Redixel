@@ -1,5 +1,16 @@
 use super::*;
 
+include!("../../assets/forest/river.rs");
+
+/// Position within the Blender water ribbon. Lane runs from -1 to 1 across the current.
+fn river_point(t: f32, lane: f32) -> Vec2 {
+    let last = RIVER_SECTIONS.len() - 1;
+    let row = t.clamp(0.0, 1.0) * last as f32;
+    let i = (row as usize).min(last - 1);
+    let at = |(left, right, y): (f32, f32, f32)| Vec2::new(left + (lane + 1.0) * 0.5 * (right - left), y);
+    at(RIVER_SECTIONS[i]).lerp(at(RIVER_SECTIONS[i + 1]), row - i as f32)
+}
+
 fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgba8(r, g, b, 255)
 }
@@ -124,16 +135,22 @@ impl UnitesWar {
                 );
             }
         }
-        // The river belongs to the distant valley; the army walks along its near bank.
-        Self::draw_quad(
-            ctx,
-            point(1115.0, 260.0),
-            point(1130.0, 260.0),
-            point(1350.0, 403.0),
-            point(1190.0, 403.0),
-            rgb(107, 174, 169),
-        );
-        Self::draw_line(ctx, point(1122.0, 268.0), point(1270.0, 390.0), 5.0 * scale, rgb(181, 211, 183));
+        for rows in RIVER_SECTIONS.windows(2) {
+            let [(l0, r0, y0), (l1, r1, y1)] = [rows[0], rows[1]];
+            Self::draw_quad(
+                ctx,
+                point(l0, y0),
+                point(r0, y0),
+                point(r1, y1),
+                point(l1, y1),
+                rgb(88, 151, 152),
+            );
+        }
+        for (t, lane, r) in RIVER_ROCKS {
+            let p = river_point(t, lane);
+            Self::ellipse(ctx, point(p.x, p.y), Vec2::new(1.5 * r, 0.6 * r) * scale, rgb(100, 109, 93));
+        }
+        self.draw_river_current(ctx, scale, visible);
         for i in 0..40 {
             let x = i as f32 * 72.0 + 23.0;
             if x < camera - 100.0 || x > camera + visible + 100.0 {
@@ -197,6 +214,76 @@ impl UnitesWar {
         }
     }
 
+    fn draw_river_current(&self, ctx: &mut dyn GameContext<Action>, scale: f32, visible: f32) {
+        let camera = self.clan.camera;
+        if camera > RIVER_BOUNDS.1 || camera + visible < RIVER_BOUNDS.0 {
+            return;
+        }
+        let project = |p: Vec2| (p - Vec2::new(camera, 0.0)) * scale;
+        let time = self.clan.elapsed;
+        let rocks = RIVER_ROCKS.map(|(t, lane, radius)| (river_point(t, lane), radius));
+
+        // Small transverse wavelets travel with the current. Each appears and
+        // fades independently, becoming wider and faster toward the near bank.
+        for i in 0..30 {
+            let phase = (time * (0.047 + (i % 5) as f32 * 0.006) + i as f32 * 0.618034).fract();
+            let t = 0.075 + 0.795 * phase * (0.55 + 0.45 * phase);
+            let lane = ((i * 17 % 31) as f32 / 30.0 - 0.5) * 1.56 + 0.045 * (9.0 * t + i as f32).sin();
+            let p = river_point(t, lane);
+            let span = (0.062 + 0.021 * (i % 4) as f32) * (river_point(t, 1.0).x - river_point(t, 0.0).x);
+            if p.y > Self::ground_at(p.x) - 12.0
+                || rocks
+                    .iter()
+                    .any(|(rock, r)| (p.x - rock.x).abs() < span + 2.3 * r && (p.y - rock.y).abs() < 1.3 * r)
+            {
+                continue;
+            }
+            let shimmer = (phase * std::f32::consts::PI).sin() * (0.72 + 0.28 * (time * 2.1 + i as f32).sin());
+            if i % 4 == 0 {
+                // Longer strands stretch along the bend, between the wavelets.
+                let length = 0.009 + 0.024 * t;
+                let tail = river_point(t - length, lane);
+                let head = river_point(t + length, lane);
+                let half_width = Vec2::new(0.22 + 0.54 * t, 0.0);
+                let tint = Color::from_rgba8(171, 222, 210, (shimmer * 133.0) as u8);
+                Self::draw_quad(
+                    ctx,
+                    project(tail),
+                    project(p + half_width),
+                    project(head),
+                    project(p - half_width),
+                    tint,
+                );
+                continue;
+            }
+            let tint = Color::from_rgba8(202, 232, 211, (shimmer * 170.0) as u8);
+            let crest = project(p);
+            let lift = 0.18 + 0.55 * t;
+            let left = project(p + Vec2::new(-span, -lift));
+            let right = project(p + Vec2::new(span, -lift * 0.45));
+            let base = crest + Vec2::new(0.0, (0.35 + 0.95 * t) * scale);
+            ctx.draw_triangle(left, crest, base, tint);
+            ctx.draw_triangle(crest, right, base, tint);
+        }
+
+        // Twin foam trails split around the exposed stones and open downstream.
+        let river_length = RIVER_SECTIONS[RIVER_SECTIONS.len() - 1].2 - RIVER_SECTIONS[0].2;
+        for (t, lane, r) in RIVER_ROCKS {
+            for wave in 0..2 {
+                let age = (time * 0.57 + t + wave as f32 * 0.5).fract();
+                let alpha = (age * std::f32::consts::PI).sin();
+                let tint = Color::from_rgba8(220, 239, 219, (alpha * 167.0) as u8);
+                let center = river_point(t + (0.4 + age * 2.4) * r / river_length, lane);
+                for side in [-1.0, 1.0] {
+                    let start = center + Vec2::new(side * r * (1.35 + age * 0.7), -0.25 * r);
+                    let tip = center + Vec2::new(side * r * (2.25 + age * 1.3), (0.5 + age) * r);
+                    let mid = start.lerp(tip, 0.5) + Vec2::new(0.2 * side, -0.25) * r;
+                    ctx.draw_triangle(project(start), project(tip), project(mid), tint);
+                }
+            }
+        }
+    }
+
     pub(super) fn draw_forest_world(&self, ctx: &mut dyn GameContext<Action>, width: f32, height: f32) {
         let scale = Self::view_scale(width, height);
         let visible = width / scale;
@@ -204,6 +291,7 @@ impl UnitesWar {
         let point = |x: f32, y: f32| Vec2::new((x - camera) * scale, y * scale);
         if let Some(sprites) = &self.forest_sprites {
             sprites.draw(ctx, camera, width, height);
+            self.draw_river_current(ctx, scale, visible);
         } else {
             self.draw_procedural_forest(ctx, width, height);
         }
@@ -214,6 +302,8 @@ impl UnitesWar {
             let x = Self::castle_x(faction, WORLD_WIDTH);
             self.draw_forest_tower(ctx, point(x, Self::ground_at(x)), scale, castle, faction);
         }
+        self.draw_corpses(ctx, scale, camera, visible);
+        self.draw_spiders(ctx, scale, camera, visible);
         for unit in &self.units {
             if !unit.alive() || unit.pos.x < camera - 75.0 || unit.pos.x > camera + visible + 75.0 {
                 continue;
@@ -245,39 +335,51 @@ impl UnitesWar {
                 );
             }
         }
-        if self.hero.alive() {
-            let foot = point(self.hero.pos.x, Self::ground_at(self.hero.pos.x));
+        for faction in [Faction::Player, Faction::Enemy] {
+            let hero = self.hero(faction);
+            if !hero.alive() {
+                continue;
+            }
+            let foot = point(hero.pos.x, Self::ground_at(hero.pos.x));
             Self::ellipse(
                 ctx,
                 foot + Vec2::new(0.0, -2.0) * scale,
                 Vec2::new(24.0, 5.0) * scale,
-                if self.clan.fury_time > 0.0 {
+                if self.sides[faction].fury_time > 0.0 {
                     rgb(228, 137, 40)
                 } else {
                     rgb(214, 192, 92)
                 },
             );
-            if !self.draw_blender_hero(ctx, foot, scale) {
+            if !self.draw_blender_hero(ctx, faction, foot, scale) {
+                let aim = if self.hero_in_combat(faction, WORLD_WIDTH) {
+                    0.0
+                } else {
+                    1.0
+                };
                 Self::draw_goblin(
                     ctx,
                     foot,
                     scale * 1.25,
                     UnitKind::Archer,
-                    Faction::Player,
-                    Vec2::new(
-                        (self.clan.elapsed * 11.0).sin() * if self.hero_in_combat(WORLD_WIDTH) { 0.0 } else { 1.0 },
-                        self.hero.shot_pause / HERO_SHOT_PAUSE,
-                    ),
-                    self.hero.hit_flash > 0.0,
+                    faction,
+                    Vec2::new((self.clan.elapsed * 11.0).sin() * aim, hero.shot_pause / HERO_SHOT_PAUSE),
+                    hero.hit_flash > 0.0,
                     true,
                 );
             }
+            let health = self.hero(faction).health / self.hero(faction).max_health;
             Self::draw_bar(
                 ctx,
                 foot + Vec2::new(-22.0, -70.0) * scale,
                 Vec2::new(44.0, 5.0) * scale,
-                self.hero.health / self.hero.max_health,
-                rgb(235, 196, 86),
+                health,
+                // Gold for the player's chief, the enemy's red for the rival.
+                if faction == Faction::Player {
+                    rgb(235, 196, 86)
+                } else {
+                    rgb(225, 97, 68)
+                },
             );
         }
         self.draw_cannonballs(ctx, scale);

@@ -141,8 +141,43 @@ impl UnitesWar {
             ':' => [0, 0b00100, 0b00100, 0, 0b00100, 0b00100, 0],
             '.' => [0, 0, 0, 0, 0, 0b00100, 0b00100],
             '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
+            ',' => [0, 0, 0, 0, 0, 0b00100, 0b01000],
             _ => [0; 7],
         }
+    }
+
+    /// A Portuguese accented letter as its plain letter and the two rows of
+    /// its mark: above the letter, with a row of space, or under it for the
+    /// cedilla.
+    pub(super) fn accent(character: char) -> Option<(char, [u8; 2], bool)> {
+        const ACUTE: [u8; 2] = [0b00010, 0b00100];
+        const GRAVE: [u8; 2] = [0b01000, 0b00100];
+        const CIRCUMFLEX: [u8; 2] = [0b00100, 0b01010];
+        const TILDE: [u8; 2] = [0b01101, 0b10110];
+        const CEDILLA: [u8; 2] = [0b00100, 0b01100];
+        let (base, mark) = match character {
+            'Á' | 'á' => ('A', ACUTE),
+            'À' | 'à' => ('A', GRAVE),
+            'Â' | 'â' => ('A', CIRCUMFLEX),
+            'Ã' | 'ã' => ('A', TILDE),
+            'É' | 'é' => ('E', ACUTE),
+            'Ê' | 'ê' => ('E', CIRCUMFLEX),
+            'Í' | 'í' => ('I', ACUTE),
+            'Ó' | 'ó' => ('O', ACUTE),
+            'Ô' | 'ô' => ('O', CIRCUMFLEX),
+            'Õ' | 'õ' => ('O', TILDE),
+            'Ú' | 'ú' => ('U', ACUTE),
+            'Ç' | 'ç' => return Some(('C', CEDILLA, true)),
+            _ => return None,
+        };
+        Some((base, mark, false))
+    }
+
+    /// Whether the font draws `character`: a space draws nothing on purpose.
+    #[cfg(test)]
+    pub(super) fn has_glyph(character: char) -> bool {
+        let base = Self::accent(character).map_or(character, |(base, _, _)| base);
+        base == ' ' || Self::glyph_rows(base) != [0; 7]
     }
 
     pub(super) fn text_width(text: &str, scale: f32) -> f32 {
@@ -156,17 +191,24 @@ impl UnitesWar {
 
     pub(super) fn draw_text(ctx: &mut dyn GameContext<Action>, text: &str, pos: Vec2, scale: f32, color: Color) {
         for (character_index, character) in text.chars().enumerate() {
-            let rows: [u8; 7] = Self::glyph_rows(character);
-            for (row, bits) in rows.into_iter().enumerate() {
+            let origin = pos + Vec2::new(character_index as f32 * 6.0 * scale, 0.0);
+            let mut plot = |row: f32, bits: u8| {
                 for column in 0..5 {
                     if bits & (1 << (4 - column)) != 0 {
-                        ctx.draw_rect(
-                            pos + Vec2::new((character_index as f32 * 6.0 + column as f32) * scale, row as f32 * scale),
-                            Vec2::splat(scale),
-                            color,
-                        );
+                        ctx.draw_rect(origin + Vec2::new(column as f32, row) * scale, Vec2::splat(scale), color);
                     }
                 }
+            };
+            let (base, mark) = match Self::accent(character) {
+                Some((base, rows, below)) => (base, Some((rows, if below { 7.0 } else { -3.0 }))),
+                None => (character, None),
+            };
+            for (row, bits) in Self::glyph_rows(base).into_iter().enumerate() {
+                plot(row as f32, bits);
+            }
+            if let Some((rows, first)) = mark {
+                plot(first, rows[0]);
+                plot(first + 1.0, rows[1]);
             }
         }
     }
@@ -181,127 +223,6 @@ impl UnitesWar {
     ) {
         let x: f32 = center_x - Self::text_width(text, scale) * 0.5;
         Self::draw_text(ctx, text, Vec2::new(x, y), scale, color);
-    }
-
-    pub(super) fn draw_settings(&self, ctx: &mut dyn GameContext<Action>, width: f32, height: f32) {
-        self.draw_forest_world(ctx, width, height);
-        ctx.draw_rect(Vec2::ZERO, Vec2::new(width, height), Color::from_rgba8(12, 18, 18, 135));
-
-        let (panel_pos, panel_size): (Vec2, Vec2) = Self::settings_panel_rect(width, height);
-        Self::draw_prism(
-            ctx,
-            panel_pos,
-            panel_size,
-            Vec2::new(12.0, -10.0),
-            Color::from_rgba8(30, 40, 40, 250),
-        );
-        Self::draw_text_centered(
-            ctx,
-            "CONFIGURACOES",
-            width * 0.5,
-            panel_pos.y + 29.0,
-            2.75,
-            Color::from_rgba8(239, 197, 83, 255),
-        );
-        Self::draw_text_centered(
-            ctx,
-            "RESOLUCAO DA JANELA",
-            width * 0.5,
-            panel_pos.y + 72.0,
-            1.6,
-            Color::from_rgba8(183, 204, 190, 255),
-        );
-        let current_resolution: String = format!(
-            "ATUAL: {} X {}  {}",
-            width as u32,
-            height as u32,
-            if ctx.is_fullscreen() { "TELA CHEIA" } else { "JANELA" }
-        );
-        Self::draw_text_centered(
-            ctx,
-            &current_resolution,
-            width * 0.5,
-            panel_pos.y + 105.0,
-            1.35,
-            Color::from_rgba8(143, 165, 152, 255),
-        );
-
-        let mouse: Option<Vec2> = ctx.input().mouse_position();
-        for (index, resolution) in RESOLUTIONS.into_iter().enumerate() {
-            let (button_pos, button_size): (Vec2, Vec2) = Self::resolution_button_rect(index, width, height);
-            let hovered: bool = mouse.is_some_and(|point| Self::point_in_rect(point, button_pos, button_size));
-            let selected: bool = index == self.selected_resolution;
-            let button_color: Color = match (selected, hovered) {
-                (true, true) => Color::from_rgba8(81, 157, 99, 255),
-                (true, false) => Color::from_rgba8(55, 116, 72, 255),
-                (false, true) => Color::from_rgba8(63, 104, 128, 255),
-                (false, false) => Color::from_rgba8(43, 64, 72, 255),
-            };
-            Self::draw_prism(ctx, button_pos, button_size, Vec2::new(6.0, -5.0), button_color);
-
-            let label: String = if resolution.width == 1920 && resolution.height == 1080 {
-                "1920 X 1080  FULL HD".to_owned()
-            } else {
-                format!("{} X {}", resolution.width, resolution.height)
-            };
-            Self::draw_text_centered(
-                ctx,
-                &label,
-                button_pos.x + button_size.x * 0.5,
-                button_pos.y + 20.0,
-                1.75,
-                if selected {
-                    Color::from_rgba8(249, 220, 137, 255)
-                } else {
-                    Color::WHITE
-                },
-            );
-        }
-
-        for (index, (label, fullscreen)) in [("MODO JANELA", false), ("TELA CHEIA", true)].into_iter().enumerate() {
-            let (button_pos, button_size): (Vec2, Vec2) = Self::window_mode_button_rect(index, width, height);
-            let hovered: bool = mouse.is_some_and(|point| Self::point_in_rect(point, button_pos, button_size));
-            let selected: bool = ctx.is_fullscreen() == fullscreen;
-            Self::draw_prism(
-                ctx,
-                button_pos,
-                button_size,
-                Vec2::new(5.0, -4.0),
-                match (selected, hovered) {
-                    (true, true) => Color::from_rgba8(81, 157, 99, 255),
-                    (true, false) => Color::from_rgba8(55, 116, 72, 255),
-                    (false, true) => Color::from_rgba8(63, 104, 128, 255),
-                    (false, false) => Color::from_rgba8(43, 64, 72, 255),
-                },
-            );
-            Self::draw_text_centered(
-                ctx,
-                label,
-                button_pos.x + button_size.x * 0.5,
-                button_pos.y + 14.0,
-                1.9,
-                if selected {
-                    Color::from_rgba8(249, 220, 137, 255)
-                } else {
-                    Color::WHITE
-                },
-            );
-        }
-
-        let (back_pos, back_size): (Vec2, Vec2) = Self::settings_back_button_rect(width, height);
-        let back_hovered: bool = mouse.is_some_and(|point| Self::point_in_rect(point, back_pos, back_size));
-        Self::draw_prism(
-            ctx,
-            back_pos,
-            back_size,
-            Vec2::new(5.0, -4.0),
-            if back_hovered {
-                Color::from_rgba8(132, 72, 61, 255)
-            } else {
-                Color::from_rgba8(91, 58, 54, 255)
-            },
-        );
-        Self::draw_text_centered(ctx, "VOLTAR", width * 0.5, back_pos.y + 13.0, 1.9, Color::WHITE);
     }
 
     pub(super) fn draw_spell_icon(ctx: &mut dyn GameContext<Action>, center: Vec2, scale: f32, ready: bool) {
@@ -333,21 +254,27 @@ impl UnitesWar {
     }
 
     pub(super) fn draw_end_overlay(&self, ctx: &mut dyn GameContext<Action>, width: f32, height: f32) {
-        if self.state == BattleState::Playing {
+        // The end screen waits for the tower's fall to play out.
+        if self.state == BattleState::Playing || self.impact.finale > 0.0 {
             return;
         }
-        let scale = Self::view_scale(width, height);
+        let s = Self::view_scale(width, height);
         let victory = self.state == BattleState::Victory;
         let gold = Color::from_rgba8(230, 199, 123, 255);
+        let green = Color::from_rgba8(167, 183, 140, 255);
+        let bright = Color::from_rgba8(255, 236, 160, 255);
+        let parchment = Color::from_rgba8(213, 210, 175, 255);
         ctx.draw_rect(Vec2::ZERO, Vec2::new(width, height), Color::from_rgba8(17, 25, 18, 180));
-        let pos = Vec2::new(width * 0.5 - 260.0 * scale, height * 0.24);
-        Self::wood_panel(ctx, pos, Vec2::new(520.0, 250.0) * scale, scale, true);
+        let size = Vec2::new(560.0, 352.0) * s;
+        let pos = Vec2::new(width * 0.5, height * 0.5) - size * 0.5;
+        let center = width * 0.5;
+        Self::wood_panel(ctx, pos, size, s, true);
         Self::draw_text_centered(
             ctx,
             if victory { "VITORIA DO CLA!" } else { "A TORRE CAIU" },
-            width * 0.5,
-            pos.y + 32.0 * scale,
-            3.1 * scale,
+            center,
+            pos.y + 26.0 * s,
+            3.1 * s,
             gold,
         );
         Self::draw_text_centered(
@@ -357,47 +284,115 @@ impl UnitesWar {
             } else {
                 "REUNA SEUS GOBLINS E TENTE NOVAMENTE."
             },
-            width * 0.5,
-            pos.y + 78.0 * scale,
-            1.15 * scale,
+            center,
+            pos.y + 62.0 * s,
+            1.1 * s,
             Color::WHITE,
         );
         Self::draw_text_centered(
             ctx,
             &format!(
-                "{} ABATES   {} XP   {}:{:02}",
-                self.clan.reputation,
+                "{}   {} XP   {}:{:02}",
+                self.clan.difficulty.name(),
                 self.clan.experience[0] as u32,
                 self.clan.elapsed as u32 / 60,
                 self.clan.elapsed as u32 % 60
             ),
-            width * 0.5,
-            pos.y + 122.0 * scale,
-            1.3 * scale,
-            gold,
+            center,
+            pos.y + 86.0 * s,
+            1.1 * s,
+            green,
         );
-        Self::wood_panel(
-            ctx,
-            pos + Vec2::new(80.0, 163.0) * scale,
-            Vec2::new(360.0, 42.0) * scale,
-            scale,
-            false,
-        );
+
+        if let Some(report) = &self.report {
+            // Lines appear one by one, then the renown bar fills.
+            let line_time = 0.28;
+            let (left, right) = (pos.x + 70.0 * s, pos.x + size.x - 70.0 * s);
+            for (i, (label, value)) in report.lines.iter().enumerate() {
+                if report.shown < i as f32 * line_time {
+                    break;
+                }
+                let y = pos.y + (114.0 + i as f32 * 17.0) * s;
+                Self::draw_text(ctx, label, Vec2::new(left, y), 1.0 * s, parchment);
+                let amount = format!("+{value}");
+                Self::draw_text(
+                    ctx,
+                    &amount,
+                    Vec2::new(right - Self::text_width(&amount, 1.0 * s), y),
+                    1.0 * s,
+                    gold,
+                );
+            }
+            let lines_done = report.lines.len() as f32 * line_time;
+            let fill = ((report.shown - lines_done) / 1.3).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - fill).powi(3);
+            let shown_reputation = report.before as f32 + report.total() as f32 * eased;
+            if report.shown >= lines_done {
+                Self::draw_text_centered(
+                    ctx,
+                    &format!("+{} DE REPUTACAO", report.total()),
+                    center,
+                    pos.y + 204.0 * s,
+                    1.5 * s,
+                    bright,
+                );
+            }
+
+            let rank = profile::rank_index(shown_reputation as u32);
+            let promoted = rank > profile::rank_index(report.before);
+            let name = if promoted {
+                format!("NOVO RENOME: {}", profile::RANKS[rank].name)
+            } else {
+                profile::RANKS[rank].name.to_string()
+            };
+            Self::draw_text_centered(
+                ctx,
+                &name,
+                center,
+                pos.y + 234.0 * s,
+                1.2 * s,
+                if promoted { bright } else { gold },
+            );
+            let bar = Vec2::new(400.0, 14.0) * s;
+            Self::draw_bar(
+                ctx,
+                Vec2::new(center - bar.x * 0.5, pos.y + 252.0 * s),
+                bar,
+                profile::rank_progress(shown_reputation),
+                if promoted { bright } else { gold },
+            );
+            let next = if fill >= 1.0 && report.ranked_up() {
+                {
+                    let earned = &profile::RANKS[profile::rank_index(report.before) + 1..=rank];
+                    let rewards: Vec<_> = earned.iter().map(|rank| rank.reward).collect();
+                    format!("DESBLOQUEADO: {}", rewards.join(" E "))
+                }
+            } else if let Some(next) = profile::RANKS.get(rank + 1) {
+                format!(
+                    "FALTAM {} PARA: {}",
+                    next.reputation.saturating_sub(shown_reputation as u32),
+                    next.reward
+                )
+            } else {
+                "RENOME MAXIMO. A MATA E DO SEU CLA.".to_string()
+            };
+            Self::draw_text_centered(ctx, &next, center, pos.y + 274.0 * s, 0.95 * s, parchment);
+        }
+
+        let ready = self
+            .report
+            .as_ref()
+            .is_none_or(|report| report.shown >= END_SCREEN_INPUT_DELAY);
+        let button = Vec2::new(360.0, 36.0) * s;
+        Self::wood_panel(ctx, Vec2::new(center - button.x * 0.5, pos.y + 296.0 * s), button, s, false);
         Self::draw_text_centered(
             ctx,
             "CLIQUE OU R PARA JOGAR NOVAMENTE",
-            width * 0.5,
-            pos.y + 178.0 * scale,
-            1.1 * scale,
-            gold,
+            center,
+            pos.y + 310.0 * s,
+            1.1 * s,
+            if ready { gold } else { green },
         );
-        Self::draw_text_centered(
-            ctx,
-            "ESC VOLTA AO MENU",
-            width * 0.5,
-            pos.y + 224.0 * scale,
-            scale,
-            Color::from_rgba8(167, 183, 140, 255),
-        );
+        Self::draw_text_centered(ctx, "ESC VOLTA AO MENU", center, pos.y + size.y + 10.0 * s, s, green);
     }
 }

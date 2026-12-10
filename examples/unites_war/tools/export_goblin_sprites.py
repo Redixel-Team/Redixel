@@ -136,7 +136,7 @@ def main():
         print(f"ATTACK_FRAME {index + 1}/{len(attack_frames)}", flush=True)
 
     metadata = {
-        "source": "source.blend",
+        "source": Path(bpy.data.filepath).name,
         "source_sha256": hashlib.sha256(Path(bpy.data.filepath).read_bytes()).hexdigest(),
         "blender_version": bpy.app.version_string,
         "action": action.name,

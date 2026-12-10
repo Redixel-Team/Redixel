@@ -44,7 +44,6 @@ pub(super) enum CommandTab {
     Army,
     Research,
     Magic,
-    Hero,
     Tower,
 }
 
@@ -77,6 +76,8 @@ impl Research {
 pub(super) enum Spell {
     Lightning,
     Meteor,
+    /// Calls a giant spider down to fight for the army; see spider.rs.
+    Spider,
 }
 
 impl Spell {
@@ -84,6 +85,7 @@ impl Spell {
         match self {
             Self::Lightning => 0.0,
             Self::Meteor => METEOR_UNLOCK_XP,
+            Self::Spider => spider::SPIDER_UNLOCK_XP,
         }
     }
 }
@@ -92,18 +94,19 @@ pub(super) struct ClanWar {
     pub(super) experience:      [f32; 2],
     pub(super) reputation:      u32,
     pub(super) difficulty:      Difficulty,
+    /// The player's chief, chosen before the battle.
+    pub(super) hero_kind:       HeroKind,
+    /// The rival army's chief.
+    pub(super) rival_hero_kind: HeroKind,
     pub(super) camera:          f32,
     pub(super) elapsed:         f32,
     pub(super) tab:             CommandTab,
     pub(super) panel_open:      bool,
     pub(super) selected_spell:  Option<Spell>,
-    pub(super) meteor_cooldown: f32,
-    pub(super) fury_cooldown:   f32,
-    pub(super) fury_time:       f32,
-    pub(super) hero_respawn:    f32,
-    pub(super) paused:          bool,
-    pub(super) notice:          String,
-    pub(super) notice_time:     f32,
+
+    pub(super) paused:      bool,
+    pub(super) notice:      String,
+    pub(super) notice_time: f32,
 }
 
 impl Default for ClanWar {
@@ -112,18 +115,17 @@ impl Default for ClanWar {
             experience:      [0.0; 2],
             reputation:      0,
             difficulty:      Difficulty::default(),
-            camera:          0.0,
+            hero_kind:       HeroKind::default(),
+            rival_hero_kind: HeroKind::default(),
+            camera:          CAMERA_MIN,
             elapsed:         0.0,
             tab:             CommandTab::Army,
             panel_open:      false,
             selected_spell:  None,
-            meteor_cooldown: 0.0,
-            fury_cooldown:   0.0,
-            fury_time:       0.0,
-            hero_respawn:    0.0,
-            paused:          false,
-            notice:          "RECRUTE GOBLINS. DESTRUA A TORRE RIVAL.".into(),
-            notice_time:     8.0,
+
+            paused:      false,
+            notice:      "RECRUTE GOBLINS. DESTRUA A TORRE RIVAL.".into(),
+            notice_time: 8.0,
         }
     }
 }
@@ -135,6 +137,7 @@ impl UnitKind {
             Self::Guard => "GUARDIAO",
             Self::Archer => "ARQUEIRO",
             Self::Brute => "OGRO",
+            Self::Knight => "CAVALEIRO",
         }
     }
     pub(super) fn unlock_xp(self) -> f32 {
@@ -142,12 +145,13 @@ impl UnitKind {
             Self::Runner | Self::Guard => 0.0,
             Self::Archer => 120.0,
             Self::Brute => 360.0,
+            Self::Knight => 240.0,
         }
     }
     pub(super) fn population(self) -> usize {
         match self {
             Self::Brute => 3,
-            Self::Guard => 2,
+            Self::Guard | Self::Knight => 2,
             _ => 1,
         }
     }
@@ -192,10 +196,6 @@ impl UnitesWar {
         self.faction_research_cost(Faction::Player, research)
     }
 
-    pub(super) fn buy_research(&mut self, research: Research) -> bool {
-        self.buy_faction_research(Faction::Player, research)
-    }
-
     pub(super) fn buy_faction_research(&mut self, faction: Faction, research: Research) -> bool {
         let level = self.research_level(faction, research);
         let cost = self.faction_research_cost(faction, research);
@@ -231,7 +231,9 @@ impl UnitesWar {
         for unit in &mut self.units {
             unit.pos.y = Self::ground_at(unit.pos.x) - unit.kind.stats().size.y * 0.5;
         }
-        self.hero.pos.y = Self::ground_at(self.hero.pos.x) - HERO_SIZE.y * 0.5;
+        for hero in self.sides.iter_mut().map(|side| &mut side.hero) {
+            hero.pos.y = Self::ground_at(hero.pos.x) - HERO_SIZE.y * 0.5;
+        }
     }
 
     pub(super) fn view_scale(width: f32, height: f32) -> f32 {
@@ -244,14 +246,15 @@ impl UnitesWar {
 
     pub(super) fn move_camera(&mut self, delta: f32, width: f32, height: f32) {
         let visible = width / Self::view_scale(width, height);
-        self.clan.camera = (self.clan.camera + delta).clamp(0.0, (WORLD_WIDTH - visible).max(0.0));
+        self.clan.camera = (self.clan.camera + delta).clamp(CAMERA_MIN, (WORLD_WIDTH - visible).max(CAMERA_MIN));
     }
 
     pub(super) fn select_spell(&mut self, spell: Spell) {
         let xp = spell.unlock_xp();
         let cooldown = match spell {
-            Spell::Lightning => self.spell_cooldown,
-            Spell::Meteor => self.clan.meteor_cooldown,
+            Spell::Lightning => self.sides[Faction::Player].lightning_cooldown,
+            Spell::Meteor => self.sides[Faction::Player].meteor_cooldown,
+            Spell::Spider => self.spider_cooldown(Faction::Player),
         };
         if self.clan.experience[0] < xp {
             self.announce(format!("REQUER {} XP", xp as u32));
@@ -261,6 +264,12 @@ impl UnitesWar {
             self.announce("MAGIA RECARREGANDO");
             return;
         }
+        if spell == Spell::Spider {
+            // No target: the spider comes down at the base at once.
+            self.clan.selected_spell = None;
+            self.command(Order::Spider);
+            return;
+        }
         self.clan.selected_spell = if self.clan.selected_spell == Some(spell) {
             None
         } else {
@@ -268,70 +277,105 @@ impl UnitesWar {
         };
     }
 
+    /// Casts the spell chosen in the Magias panel at the clicked point.
     pub(super) fn cast_selected_spell(&mut self, target: Vec2) -> bool {
-        if self.state != BattleState::Playing || !(0.0..=WORLD_WIDTH).contains(&target.x) {
-            return false;
-        }
-        let target = Vec2::new(target.x, Self::ground_at(target.x) - 24.0);
-        let success = match self.clan.selected_spell {
-            Some(Spell::Lightning) => self.cast_spell(target, WORLD_WIDTH, WORLD_HEIGHT),
-            Some(Spell::Meteor) if self.clan.meteor_cooldown <= 0.0 && self.clan.experience[0] >= METEOR_UNLOCK_XP => {
-                let targets: Vec<usize> = self
-                    .units
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, u)| {
-                        u.alive() && u.faction == Faction::Enemy && (u.pos.x - target.x).abs() < METEOR_RADIUS
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                for index in targets {
-                    self.apply_damage(index, METEOR_DAMAGE, 0.3);
-                }
-                if (Self::castle_x(Faction::Enemy, WORLD_WIDTH) - target.x).abs() < METEOR_RADIUS {
-                    self.sides[Faction::Enemy].castle.health -= METEOR_TOWER_DAMAGE;
-                }
-                self.effects.push(AttackEffect {
-                    start:    target + Vec2::new(-180.0, -370.0),
-                    end:      target,
-                    life:     0.65,
-                    max_life: 0.65,
-                    color:    Color::from_rgba8(255, 158, 53, 255),
-                    kind:     AttackEffectKind::Meteor,
-                });
-                self.clan.meteor_cooldown = METEOR_COOLDOWN;
-                true
-            }
-            _ => false,
+        let order = match self.clan.selected_spell {
+            Some(Spell::Lightning) => Order::Lightning(target.x),
+            Some(Spell::Meteor) => Order::Meteor(target.x),
+            _ => return false,
         };
+        let success = self.command(order);
         if success {
             self.clan.selected_spell = None;
         }
         success
     }
 
-    pub(super) fn cast_fury(&mut self) -> bool {
-        if !self.hero.alive() || self.clan.fury_cooldown > 0.0 {
+    /// `faction` drops a meteor at `x`: it hurts the other army and its tower.
+    pub(super) fn cast_meteor(&mut self, faction: Faction, x: f32) -> bool {
+        if self.sides[faction].meteor_cooldown > 0.0
+            || self.clan.experience[Self::faction_index(faction)] < METEOR_UNLOCK_XP
+        {
             return false;
         }
-        self.clan.fury_time = FURY_DURATION;
-        self.clan.fury_cooldown = FURY_COOLDOWN;
-        self.announce("GRITO DE GUERRA! DANO DO CHEFE DOBRADO");
+        let rival = faction.opposite();
+        let target = Vec2::new(x, Self::ground_at(x) - 24.0);
+        let targets: Vec<usize> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.alive() && u.faction == rival && (u.pos.x - target.x).abs() < METEOR_RADIUS)
+            .map(|(i, _)| i)
+            .collect();
+        // The damage numbers and the shake wait for the rock to land.
+        let landing = 0.65 * 0.55;
+        for index in targets {
+            let (pos, health) = (self.units[index].pos, self.units[index].health);
+            self.apply_damage(index, METEOR_DAMAGE, 0.3);
+            let dealt = METEOR_DAMAGE.min(health);
+            self.float_number(pos - Vec2::new(0.0, 26.0), dealt, Color::from_rgba8(255, 176, 86, 255), landing);
+        }
+        if let Some(pos) = self.spider_at(rival)
+            && (pos.x - target.x).abs() < METEOR_RADIUS
+        {
+            let dealt = self.damage_spider(rival, METEOR_DAMAGE, 0.3);
+            self.float_number(pos - Vec2::new(0.0, 40.0), dealt, Color::from_rgba8(255, 176, 86, 255), landing);
+        }
+        let pos = self.hero(rival).pos;
+        if self.hero(rival).alive() && (pos.x - target.x).abs() < METEOR_RADIUS {
+            let dealt = self.apply_hero_damage(rival, METEOR_DAMAGE, 0.3);
+            self.float_number(pos - Vec2::new(0.0, 30.0), dealt, Color::from_rgba8(255, 176, 86, 255), landing);
+        }
+        self.kick_later(landing, target.x, 0.7, 0.09, Some(Sfx::Explosion));
+        if (Self::castle_x(rival, WORLD_WIDTH) - target.x).abs() < METEOR_RADIUS {
+            self.sides[rival].castle.health -= METEOR_TOWER_DAMAGE;
+        }
+        // The rock falls from the caster's side of the sky.
+        let fall = Vec2::new(-180.0 * faction.direction(), -370.0);
+        self.effects.push(AttackEffect {
+            start:    target + fall,
+            end:      target,
+            life:     0.65,
+            max_life: 0.65,
+            color:    Color::from_rgba8(255, 158, 53, 255),
+            kind:     AttackEffectKind::Meteor,
+        });
+        self.sides[faction].meteor_cooldown = METEOR_COOLDOWN;
+        true
+    }
+
+    pub(super) fn cast_fury(&mut self, faction: Faction) -> bool {
+        let side = &mut self.sides[faction];
+        if !side.hero.alive() || side.fury_cooldown > 0.0 {
+            return false;
+        }
+        let rage = side.growth.fury_bonus();
+        side.fury_time = FURY_DURATION + 3.0 * rage;
+        side.fury_cooldown = FURY_COOLDOWN - 5.0 * rage;
+        self.announce(match faction {
+            Faction::Player => "GRITO DE GUERRA! DANO DO CHEFE DOBRADO",
+            Faction::Enemy => "GRITO DE GUERRA DO CHEFE INIMIGO!",
+        });
         true
     }
 
     pub(super) fn update_clan(&mut self, dt: f32) {
         self.clan.elapsed += dt;
         self.clan.notice_time = (self.clan.notice_time - dt).max(0.0);
-        self.clan.meteor_cooldown = (self.clan.meteor_cooldown - dt).max(0.0);
-        self.clan.fury_time = (self.clan.fury_time - dt).max(0.0);
-        self.clan.fury_cooldown = (self.clan.fury_cooldown - dt).max(0.0);
-        if self.hero.summoned && !self.hero.alive() {
-            self.clan.hero_respawn += dt;
-            if self.clan.hero_respawn >= HERO_RETURN_COOLDOWN {
-                self.hero = Hero::new();
-                self.clan.hero_respawn = 0.0;
-                self.announce("O CHEFE SE RECUPEROU. CONVOQUE COM 5.");
+        for faction in [Faction::Player, Faction::Enemy] {
+            let side = &mut self.sides[faction];
+            side.fury_time = (side.fury_time - dt).max(0.0);
+            side.fury_cooldown = (side.fury_cooldown - dt).max(0.0);
+            if !side.hero.summoned || side.hero.alive() {
+                continue;
+            }
+            side.hero_respawn += dt;
+            if side.hero_respawn >= HERO_RETURN_COOLDOWN {
+                self.sides[faction].hero = self.new_hero(faction);
+                self.sides[faction].hero_respawn = 0.0;
+                if faction == Faction::Player {
+                    self.announce("O CHEFE SE RECUPEROU. CONVOQUE COM 5.");
+                }
             }
         }
     }

@@ -3,9 +3,12 @@ use std::collections::VecDeque;
 use redixel::prelude::*;
 
 mod arrows;
+mod battle_menu;
 mod cannons;
+mod deaths;
 mod tower_upgrades;
 use cannons::{CannonSprites, Cannonball};
+use deaths::{Corpse, DeathSprites};
 use tower_upgrades::TowerUpgrade;
 #[cfg(test)]
 mod character_combat_tests;
@@ -17,33 +20,64 @@ mod forest;
 mod forest_sprites;
 mod goblin_sprites;
 mod sidebar;
+mod spider;
 use sidebar::UiIcons;
+use spider::{Spider, SpiderSprites};
+mod volume;
 mod war_hud;
 use clan::*;
+mod hero_bar;
+mod hero_growth;
+mod heroes;
+mod impact;
+mod options;
+mod orders;
+mod profile;
 mod render;
-
+mod settings;
 use character_sprites::ArmySprites;
 use forest_sprites::ForestSprites;
 use goblin_sprites::RunnerSprites;
+use hero_growth::HeroGrowth;
+use heroes::HeroKind;
+use impact::{Impact, Sfx, SoundBank};
+use options::{CameraSpeed, Options};
+use orders::Order;
+use profile::{BattleReport, Profile};
+use settings::SettingsTab;
 
 const STARTING_COINS: f32 = 120.0;
 const PASSIVE_COIN_RATE: f32 = 6.0;
 const MAX_COINS: f32 = 9_999.0;
-const CASTLE_MAX_HEALTH: f32 = 1_000.0;
+const CASTLE_MAX_HEALTH: f32 = 2_000.0;
 const CASTLE_WIDTH: f32 = 92.0;
 const CASTLE_ATTACK_RANGE: f32 = 235.0;
 const SPELL_COOLDOWN: f32 = 15.0;
+/// Clicks are ignored this long after a battle ends, so the end screen is seen.
+const END_SCREEN_INPUT_DELAY: f32 = 0.8;
 const SPELL_RADIUS: f32 = 135.0;
 const SPELL_DAMAGE: f32 = 85.0;
 const TOOLBAR_HEIGHT: f32 = 104.0;
 const HUD_BASE_WIDTH: f32 = 960.0;
 const HUD_BASE_HEIGHT: f32 = 540.0;
 const HUD_MAX_SCALE: f32 = 2.0;
+/// The iron strip down the left edge of the battle screen, in base pixels.
+/// The camera can back off this far past the world's edge, so the strip never
+/// hides the player's tower.
+const LEFT_STRIP_WIDTH: f32 = 48.0;
+const CAMERA_MIN: f32 = -LEFT_STRIP_WIDTH;
 const RECRUIT_INTERVAL: f32 = 0.85;
 const MENU_BUTTON_WIDTH: f32 = 250.0;
 const MENU_BUTTON_HEIGHT: f32 = 52.0;
 const MENU_BUTTON_GAP: f32 = 12.0;
-const HERO_MAX_HEALTH: f32 = 115.0;
+const HERO_MAX_HEALTH: f32 = 250.0;
+/// The chiefs' sounds play this much lower than the troops'.
+const HERO_VOICE_PITCH: f32 = 0.72;
+/// Gold for bringing down a chief, plus more for each of its levels; the XP
+/// is four times the gold, as for troops.
+const CHIEF_BOUNTY: f32 = 60.0;
+const CHIEF_BOUNTY_PER_LEVEL: f32 = 10.0;
+const CHIEF_REPUTATION: u32 = 3;
 const HERO_DAMAGE: f32 = 48.0;
 // Kept low enough that the chief cannot raze an undefended tower before its
 // cannon wins the duel; Fury does not apply to towers.
@@ -58,11 +92,6 @@ const HERO_ARROW_RELEASE: Vec2 = Vec2::new(22.0, -20.0);
 const HERO_RETURN_COOLDOWN: f32 = 30.0;
 const HERO_SIZE: Vec2 = Vec2::new(31.0, 49.0);
 const RUNNER_ATTACK_ANIMATION: f32 = goblin_sprites::ATTACK_SECONDS;
-const HERO_ATTACK_ANIMATION: f32 = if character_sprites::HERO_ATTACK_SECONDS < HERO_ATTACK_COOLDOWN * 0.9 {
-    character_sprites::HERO_ATTACK_SECONDS
-} else {
-    HERO_ATTACK_COOLDOWN * 0.9
-};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Resolution {
     width:  u32,
@@ -98,13 +127,9 @@ pub(crate) enum Action {
     RecruitGuard,
     RecruitArcher,
     RecruitBrute,
+    RecruitKnight,
     SummonHero,
     Lightning,
-    TowerPanel,
-    TroopsPanel,
-    UpgradesPanel,
-    MagicPanel,
-    HeroPanel,
     Confirm,
     Click,
     Restart,
@@ -114,6 +139,7 @@ pub(crate) enum Action {
     Home,
     Pause,
     Meteor,
+    Spider,
     Fury,
     TestRunner,
     TestMap,
@@ -148,17 +174,27 @@ enum UnitKind {
     Guard,
     Archer,
     Brute,
+    /// The goblin on a boar: quick and hard-hitting, it charges into the
+    /// first enemy it reaches.
+    Knight,
 }
 
+/// A boar knight that ran at least this far strikes its next blow as a charge.
+const CHARGE_RUN: f32 = 70.0;
+/// A charge deals this many times the knight's damage...
+const CHARGE_DAMAGE: f32 = 3.0;
+/// ...and pushes a troop or chief this far back.
+const CHARGE_PUSH: f32 = 22.0;
+
 impl UnitKind {
-    const ALL: [Self; 4] = [Self::Runner, Self::Guard, Self::Archer, Self::Brute];
+    const ALL: [Self; 5] = [Self::Runner, Self::Guard, Self::Archer, Self::Brute, Self::Knight];
 
     fn stats(self) -> UnitStats {
         match self {
             Self::Runner => UnitStats {
                 cost:     30.0,
                 bounty:   12.0,
-                health:   72.0,
+                health:   108.0,
                 damage:   10.0,
                 speed:    72.0,
                 range:    27.0,
@@ -168,7 +204,7 @@ impl UnitKind {
             Self::Guard => UnitStats {
                 cost:     50.0,
                 bounty:   20.0,
-                health:   155.0,
+                health:   230.0,
                 damage:   21.0,
                 speed:    43.0,
                 range:    31.0,
@@ -190,12 +226,24 @@ impl UnitKind {
                 bounty:   42.0,
                 // Population is the binding limit late in a battle, so the
                 // three-slot ogre needs more value per slot than an archer.
-                health:   400.0,
+                health:   600.0,
                 damage:   50.0,
                 speed:    27.0,
                 range:    39.0,
                 cooldown: 1.42,
                 size:     Vec2::new(45.0, 61.0),
+            },
+            // The fastest troop: it pays for its speed with less health than
+            // a guard per slot, and hits hardest on the charge.
+            Self::Knight => UnitStats {
+                cost:     90.0,
+                bounty:   36.0,
+                health:   330.0,
+                damage:   30.0,
+                speed:    80.0,
+                range:    50.0,
+                cooldown: 1.2,
+                size:     Vec2::new(52.0, 58.0),
             },
         }
     }
@@ -206,10 +254,12 @@ impl UnitKind {
             (Self::Guard, Faction::Player) => Color::from_rgba8(66, 160, 91, 255),
             (Self::Archer, Faction::Player) => Color::from_rgba8(106, 194, 164, 255),
             (Self::Brute, Faction::Player) => Color::from_rgba8(64, 118, 61, 255),
+            (Self::Knight, Faction::Player) => Color::from_rgba8(141, 170, 84, 255),
             (Self::Runner, Faction::Enemy) => Color::from_rgba8(235, 119, 77, 255),
             (Self::Guard, Faction::Enemy) => Color::from_rgba8(194, 72, 58, 255),
             (Self::Archer, Faction::Enemy) => Color::from_rgba8(220, 135, 75, 255),
             (Self::Brute, Faction::Enemy) => Color::from_rgba8(137, 55, 52, 255),
+            (Self::Knight, Faction::Enemy) => Color::from_rgba8(196, 104, 64, 255),
         }
     }
 
@@ -244,6 +294,10 @@ struct Unit {
     animation_time:   f32,
     moving:           bool,
     hit_flash:        f32,
+    /// How far a boar knight has run since its last blow; see CHARGE_RUN.
+    run_up:           f32,
+    /// The blow in progress is a charge.
+    charging:         bool,
 }
 
 impl Unit {
@@ -263,6 +317,8 @@ impl Unit {
             animation_time: 0.0,
             moving: false,
             hit_flash: 0.0,
+            run_up: 0.0,
+            charging: false,
         }
     }
 
@@ -311,6 +367,8 @@ struct Hero {
     attack_pending:   bool,
     animation_time:   f32,
     moving:           bool,
+    /// Its fall has been paid to the army that brought it down.
+    bounty_paid:      bool,
 }
 
 impl Hero {
@@ -330,6 +388,7 @@ impl Hero {
             attack_pending:   false,
             animation_time:   0.0,
             moving:           false,
+            bounty_paid:      false,
         }
     }
 
@@ -353,21 +412,41 @@ impl Castle {
 /// Everything one army owns. Both factions follow the same rules, so the
 /// state is stored once per side and addressed with `sides[faction]`.
 struct Side {
-    coins:         f32,
-    castle:        Castle,
-    research:      [u8; 2],
-    recruit_queue: VecDeque<UnitKind>,
-    recruit_timer: f32,
+    coins:              f32,
+    castle:             Castle,
+    research:           [u8; 2],
+    recruit_queue:      VecDeque<UnitKind>,
+    recruit_timer:      f32,
+    /// Seconds until each spell can be cast again.
+    lightning_cooldown: f32,
+    meteor_cooldown:    f32,
+    spider_cooldown:    f32,
+    /// The army's chief, and what it has grown into this battle.
+    hero:               Hero,
+    growth:             HeroGrowth,
+    /// Time left of the chief's war cry, and until it can be shouted again.
+    fury_time:          f32,
+    fury_cooldown:      f32,
+    /// Time since the chief fell or went home; it returns after a while.
+    hero_respawn:       f32,
 }
 
 impl Side {
     fn new() -> Self {
         Self {
-            coins:         STARTING_COINS,
-            castle:        Castle::new(),
-            research:      [0; 2],
-            recruit_queue: VecDeque::new(),
-            recruit_timer: 0.0,
+            coins:              STARTING_COINS,
+            castle:             Castle::new(),
+            research:           [0; 2],
+            recruit_queue:      VecDeque::new(),
+            recruit_timer:      0.0,
+            lightning_cooldown: 0.0,
+            meteor_cooldown:    0.0,
+            spider_cooldown:    0.0,
+            hero:               Hero::new(),
+            growth:             HeroGrowth::default(),
+            fury_time:          0.0,
+            fury_cooldown:      0.0,
+            hero_respawn:       0.0,
         }
     }
 }
@@ -431,8 +510,11 @@ struct AttackEffect {
 #[derive(Clone, Copy)]
 enum AttackTarget {
     Unit(usize),
-    Hero,
+    /// This army's chief.
+    Hero(Faction),
     Castle(Faction),
+    /// This army's spider; see spider.rs.
+    Spider(Faction),
 }
 
 struct AttackIntent {
@@ -441,17 +523,25 @@ struct AttackIntent {
 }
 
 pub(crate) struct UnitesWar {
-    forest_sprites:         Option<ForestSprites>,
-    runner_sprites:         Option<RunnerSprites>,
-    army_sprites:           Option<ArmySprites>,
-    cannon_sprites:         Option<CannonSprites>,
-    arrow_sprites:          Option<ArrowSprites>,
-    ui_icons:               Option<UiIcons>,
-    clan:                   ClanWar,
-    units:                  Vec<Unit>,
-    hero:                   Hero,
+    forest_sprites: Option<ForestSprites>,
+    runner_sprites: Option<RunnerSprites>,
+    army_sprites:   Option<ArmySprites>,
+    death_sprites:  Option<DeathSprites>,
+    cannon_sprites: Option<CannonSprites>,
+    arrow_sprites:  Option<ArrowSprites>,
+    ui_icons:       Option<UiIcons>,
+    sound_bank:     Option<SoundBank>,
+    spider_sprites: Option<SpiderSprites>,
+    /// Spiders called by either army, alive, leaving or dead.
+    spiders:        Vec<Spider>,
+    /// Shake, hit pauses, numbers, coins and sounds; see impact.rs.
+    impact:         Impact,
+    clan:           ClanWar,
+    units:          Vec<Unit>,
+    /// Fallen troops playing their death clip; see deaths.rs.
+    corpses:        Vec<Corpse>,
+
     sides:                  Sides,
-    spell_cooldown:         f32,
     enemy_think_timer:      f32,
     enemy_investment_timer: f32,
     effects:                Vec<AttackEffect>,
@@ -462,22 +552,38 @@ pub(crate) struct UnitesWar {
     state:                  BattleState,
     rng:                    u32,
     selected_resolution:    usize,
+    /// Renown kept between battles, and what the last battle earned.
+    profile:                Profile,
+    report:                 Option<BattleReport>,
+    /// The player's options, kept in opcoes.txt.
+    options:                Options,
+    settings_tab:           SettingsTab,
+    /// The battle's Esc menu, when open: whether the battle was paused
+    /// before it opened.
+    battle_menu:            Option<bool>,
+    /// The screen closing the settings goes back to.
+    settings_return:        ScreenState,
 }
 
 impl UnitesWar {
     pub(crate) fn new() -> Self {
         Self {
-            forest_sprites:         None,
-            runner_sprites:         None,
-            army_sprites:           None,
-            cannon_sprites:         None,
-            arrow_sprites:          None,
-            ui_icons:               None,
-            clan:                   ClanWar::default(),
-            units:                  Vec::new(),
-            hero:                   Hero::new(),
+            forest_sprites: None,
+            runner_sprites: None,
+            army_sprites:   None,
+            death_sprites:  None,
+            cannon_sprites: None,
+            arrow_sprites:  None,
+            ui_icons:       None,
+            sound_bank:     None,
+            spider_sprites: None,
+            spiders:        Vec::new(),
+            impact:         Impact::default(),
+            clan:           ClanWar::default(),
+            units:          Vec::new(),
+            corpses:        Vec::new(),
+
             sides:                  Sides([Side::new(), Side::new()]),
-            spell_cooldown:         0.0,
             enemy_think_timer:      1.2,
             enemy_investment_timer: 0.0,
             effects:                Vec::new(),
@@ -488,28 +594,107 @@ impl UnitesWar {
             state:                  BattleState::Playing,
             rng:                    0xC1A4_5EED,
             selected_resolution:    1,
+            profile:                Profile::default(),
+            report:                 None,
+            options:                Options::default(),
+            settings_tab:           SettingsTab::default(),
+            battle_menu:            None,
+            settings_return:        ScreenState::Menu,
         }
     }
 
     fn reset(&mut self) {
         let difficulty = self.clan.difficulty;
+        let hero_kind = self.clan.hero_kind;
         let selected_resolution: usize = self.selected_resolution;
         let runner_sprites = self.runner_sprites;
         let army_sprites = self.army_sprites.take();
+        let death_sprites = self.death_sprites.take();
         let forest_sprites = self.forest_sprites;
         let cannon_sprites = self.cannon_sprites;
         let arrow_sprites = self.arrow_sprites;
         let ui_icons = self.ui_icons;
+        let sound_bank = self.sound_bank;
+        let spider_sprites = self.spider_sprites.take();
+        let profile = std::mem::take(&mut self.profile);
+        let options = std::mem::take(&mut self.options);
+        let settings_tab = self.settings_tab;
+        // The click that started the battle is still to be heard.
+        let sounds = std::mem::take(&mut self.impact.sounds);
+        // The dice carry on, so a restart is a different battle.
+        let rng = self.rng;
         *self = Self::new();
+        self.rng = rng;
+        self.profile = profile;
+        self.options = options;
+        self.settings_tab = settings_tab;
+        self.impact.sounds = sounds;
+        self.apply_renown();
         self.forest_sprites = forest_sprites;
         self.cannon_sprites = cannon_sprites;
         self.arrow_sprites = arrow_sprites;
         self.ui_icons = ui_icons;
+        self.sound_bank = sound_bank;
+        self.spider_sprites = spider_sprites;
         self.runner_sprites = runner_sprites;
         self.army_sprites = army_sprites;
+        self.death_sprites = death_sprites;
         self.clan.difficulty = difficulty;
+        self.clan.hero_kind = hero_kind;
+        // The enemy leads a chief drawn at random each battle.
+        let pick = (self.next_random() >> 16) as usize % HeroKind::ALL.len();
+        self.clan.rival_hero_kind = HeroKind::ALL[pick];
         self.selected_resolution = selected_resolution;
         self.screen = ScreenState::Battle;
+    }
+
+    /// The player's permanent bonuses from clan renown; see profile.rs.
+    fn apply_renown(&mut self) {
+        let player = &mut self.sides[Faction::Player];
+        player.coins += self.profile.bonus_coins();
+        player.castle.max_health += self.profile.bonus_castle_health();
+        player.castle.health = player.castle.max_health;
+        self.sides[Faction::Player].hero = self.new_hero(Faction::Player);
+    }
+
+    fn new_hero(&self, faction: Faction) -> Hero {
+        let mut hero = Hero::new();
+        hero.max_health = self.hero_max_health(faction);
+        hero.health = hero.max_health;
+        hero
+    }
+
+    fn recruit_interval(&self, faction: Faction) -> f32 {
+        match faction {
+            Faction::Player => self.profile.recruit_interval(),
+            Faction::Enemy => RECRUIT_INTERVAL,
+        }
+    }
+
+    /// Banks the finished battle's reputation for the end screen.
+    fn finish_battle(&mut self) {
+        let castle = &self.sides[Faction::Player].castle;
+        let tower_health = castle.health / castle.max_health;
+        self.report = Some(self.profile.record_battle(
+            self.state == BattleState::Victory,
+            self.clan.difficulty,
+            self.clan.reputation,
+            tower_health,
+        ));
+    }
+
+    /// A won battle that ranks the clan up twice, to preview the end screen.
+    /// It uses an unsaved profile: the player's renown is left untouched.
+    fn start_end_test(&mut self) {
+        self.profile = Profile::default();
+        self.profile.reputation = 40;
+        self.start_battle();
+        self.clan.reputation = 23;
+        self.clan.elapsed = 312.0;
+        self.clan.experience[0] = 640.0;
+        self.sides[Faction::Enemy].castle.health = 0.0;
+        self.state = BattleState::Victory;
+        self.finish_battle();
     }
 
     fn start_battle(&mut self) {
@@ -521,6 +706,11 @@ impl UnitesWar {
     }
 
     fn open_settings(&mut self) {
+        self.open_settings_from(ScreenState::Menu);
+    }
+
+    fn open_settings_from(&mut self, screen: ScreenState) {
+        self.settings_return = screen;
         self.screen = ScreenState::Settings;
     }
 
@@ -607,6 +797,7 @@ impl UnitesWar {
             return false;
         }
         let cost: f32 = kind.stats().cost;
+        let interval = self.recruit_interval(faction);
         let side: &mut Side = &mut self.sides[faction];
         if side.coins < cost {
             return false;
@@ -614,7 +805,7 @@ impl UnitesWar {
 
         side.coins -= cost;
         if side.recruit_queue.is_empty() {
-            side.recruit_timer = RECRUIT_INTERVAL;
+            side.recruit_timer = interval;
         }
         side.recruit_queue.push_back(kind);
         true
@@ -647,41 +838,60 @@ impl UnitesWar {
         };
 
         let spawned: bool = self.spawn_unit(faction, kind, width, height);
+        let interval = self.recruit_interval(faction);
         let side: &mut Side = &mut self.sides[faction];
         if spawned {
-            side.recruit_timer = if side.recruit_queue.is_empty() {
-                0.0
-            } else {
-                RECRUIT_INTERVAL
-            };
+            side.recruit_timer = if side.recruit_queue.is_empty() { 0.0 } else { interval };
         } else {
             side.recruit_queue.push_front(kind);
         }
     }
 
-    fn cast_spell(&mut self, target: Vec2, width: f32, height: f32) -> bool {
-        if self.state != BattleState::Playing || self.spell_cooldown > 0.0 {
+    /// `faction` strikes the other army around `target` with lightning.
+    fn cast_lightning(&mut self, faction: Faction, target: Vec2) -> bool {
+        if self.state != BattleState::Playing || self.sides[faction].lightning_cooldown > 0.0 {
             return false;
         }
 
-        if target.y < 0.0 || target.y >= height || target.x < 0.0 || target.x > width {
+        if target.y < 0.0 || target.y >= WORLD_HEIGHT || target.x < 0.0 || target.x > WORLD_WIDTH {
             return false;
         }
 
-        self.spell_cooldown = SPELL_COOLDOWN;
+        self.sides[faction].lightning_cooldown = match faction {
+            Faction::Player => self.profile.spell_cooldown(),
+            Faction::Enemy => SPELL_COOLDOWN,
+        };
+        let rival = faction.opposite();
         let targets: Vec<usize> = self
             .units
             .iter()
             .enumerate()
-            .filter(|(_, unit)| {
-                unit.faction == Faction::Enemy && unit.alive() && (unit.pos - target).length() <= SPELL_RADIUS
-            })
+            .filter(|(_, unit)| unit.faction == rival && unit.alive() && (unit.pos - target).length() <= SPELL_RADIUS)
             .map(|(index, _)| index)
             .collect();
         let damage: f32 = SPELL_DAMAGE;
-        for index in targets {
-            self.apply_damage(index, damage, 0.18);
+        if let Some(pos) = self.spider_at(rival)
+            && (pos - target).length() <= SPELL_RADIUS
+        {
+            let dealt = self.damage_spider(rival, damage, 0.18);
+            self.float_number(pos - Vec2::new(0.0, 40.0), dealt, Color::from_rgba8(206, 236, 255, 255), 0.0);
         }
+        let pos = self.hero(rival).pos;
+        if self.hero(rival).alive() && (pos - target).length() <= SPELL_RADIUS {
+            let dealt = self.apply_hero_damage(rival, damage, 0.18);
+            self.float_number(pos - Vec2::new(0.0, 30.0), dealt, Color::from_rgba8(206, 236, 255, 255), 0.0);
+        }
+        for index in targets {
+            let (pos, health) = (self.units[index].pos, self.units[index].health);
+            self.apply_damage(index, damage, 0.18);
+            self.float_number(
+                pos - Vec2::new(0.0, 26.0),
+                damage.min(health),
+                Color::from_rgba8(206, 236, 255, 255),
+                0.0,
+            );
+        }
+        self.kick(target.x, 0.32, 0.05, Some(Sfx::Zap));
 
         for offset in [-24.0_f32, 0.0, 22.0] {
             self.effects.push(AttackEffect {
@@ -703,46 +913,6 @@ impl UnitesWar {
         (Vec2::new(x, y), Vec2::new(MENU_BUTTON_WIDTH, MENU_BUTTON_HEIGHT) * scale)
     }
 
-    fn settings_panel_rect(width: f32, height: f32) -> (Vec2, Vec2) {
-        let size: Vec2 = Vec2::new((width - 32.0).min(720.0), (height - 28.0).min(520.0));
-        (Vec2::new((width - size.x) * 0.5, (height - size.y) * 0.5), size)
-    }
-
-    fn resolution_button_rect(index: usize, width: f32, height: f32) -> (Vec2, Vec2) {
-        let (panel_pos, panel_size): (Vec2, Vec2) = Self::settings_panel_rect(width, height);
-        let columns: usize = 2;
-        let gap: f32 = 12.0;
-        let grid_pos: Vec2 = panel_pos + Vec2::new(28.0, 143.0);
-        let button_width: f32 = (panel_size.x - 56.0 - gap) / columns as f32;
-        let button_size: Vec2 = Vec2::new(button_width, 58.0);
-        let column: f32 = (index % columns) as f32;
-        let row: f32 = (index / columns) as f32;
-        (
-            grid_pos + Vec2::new(column * (button_size.x + gap), row * (button_size.y + gap)),
-            button_size,
-        )
-    }
-
-    fn window_mode_button_rect(index: usize, width: f32, height: f32) -> (Vec2, Vec2) {
-        let (panel_pos, panel_size): (Vec2, Vec2) = Self::settings_panel_rect(width, height);
-        let gap: f32 = 12.0;
-        let button_width: f32 = (panel_size.x - 56.0 - gap) * 0.5;
-        let button_size: Vec2 = Vec2::new(button_width, 45.0);
-        (
-            panel_pos + Vec2::new(28.0 + index as f32 * (button_width + gap), 373.0),
-            button_size,
-        )
-    }
-
-    fn settings_back_button_rect(width: f32, height: f32) -> (Vec2, Vec2) {
-        let (panel_pos, panel_size): (Vec2, Vec2) = Self::settings_panel_rect(width, height);
-        let size: Vec2 = Vec2::new(190.0_f32.min(panel_size.x - 56.0), 43.0);
-        (
-            Vec2::new(panel_pos.x + (panel_size.x - size.x) * 0.5, panel_pos.y + panel_size.y - 61.0),
-            size,
-        )
-    }
-
     fn stage_select_panel_rect(width: f32, height: f32) -> (Vec2, Vec2) {
         let size: Vec2 = Vec2::new((width - 36.0).min(1060.0), (height - 34.0).min(690.0));
         (Vec2::new((width - size.x) * 0.5, (height - size.y) * 0.46), size)
@@ -761,162 +931,260 @@ impl UnitesWar {
         point.x >= pos.x && point.x <= pos.x + size.x && point.y >= pos.y && point.y <= pos.y + size.y
     }
 
-    fn summon_hero(&mut self, width: f32, height: f32) -> bool {
-        if self.screen != ScreenState::Battle || self.state != BattleState::Playing || self.hero.summoned {
+    /// The chief of `faction`'s army.
+    fn hero(&self, faction: Faction) -> &Hero {
+        &self.sides[faction].hero
+    }
+
+    fn hero_mut(&mut self, faction: Faction) -> &mut Hero {
+        &mut self.sides[faction].hero
+    }
+
+    /// The kind of chief `faction` fields: the player's pick in the menu, or
+    /// the rival's.
+    fn hero_kind(&self, faction: Faction) -> HeroKind {
+        match faction {
+            Faction::Player => self.clan.hero_kind,
+            Faction::Enemy => self.clan.rival_hero_kind,
+        }
+    }
+
+    /// How far `x` lies ahead of `faction`'s chief, towards the rival tower.
+    fn ahead_of_hero(&self, faction: Faction, x: f32) -> f32 {
+        (x - self.hero(faction).pos.x) * faction.direction()
+    }
+
+    fn summon_hero(&mut self, faction: Faction, width: f32, height: f32) -> bool {
+        if self.screen != ScreenState::Battle || self.state != BattleState::Playing || self.hero(faction).summoned {
             return false;
         }
-        if self.clan.experience[0] < HERO_UNLOCK_XP {
-            self.announce(format!("O CHEFE REQUER {} XP", HERO_UNLOCK_XP as u32));
+        if self.clan.experience[Self::faction_index(faction)] < HERO_UNLOCK_XP {
+            if faction == Faction::Player {
+                self.announce(format!("O CHEFE REQUER {} XP", HERO_UNLOCK_XP as u32));
+            }
             return false;
         }
 
-        self.hero.summoned = true;
-        self.hero.move_direction = 1.0;
-        self.hero.shot_pause = 0.0;
-        self.hero.pos = Vec2::new(
-            Self::spawn_x(Faction::Player, width),
-            Self::ground_y(height) - HERO_SIZE.y * 0.5,
-        );
+        let pos = Vec2::new(Self::spawn_x(faction, width), Self::ground_y(height) - HERO_SIZE.y * 0.5);
+        if faction == Faction::Enemy {
+            let name = self.hero_kind(faction).name();
+            self.announce(format!("O INIMIGO CONVOCOU O {name}!"));
+        }
+        let hero = self.hero_mut(faction);
+        hero.summoned = true;
+        hero.move_direction = 1.0;
+        hero.shot_pause = 0.0;
+        hero.pos = pos;
         true
     }
 
-    fn set_hero_direction(&mut self, direction: f32) -> bool {
-        if !self.hero.alive() || direction.abs() <= f32::EPSILON {
+    /// `direction` is 1 to march on the rival tower and -1 to walk home.
+    fn set_hero_direction(&mut self, faction: Faction, direction: f32) -> bool {
+        if !self.hero(faction).alive() || direction.abs() <= f32::EPSILON {
             return false;
         }
 
-        self.hero.move_direction = direction.signum();
+        self.hero_mut(faction).move_direction = direction.signum();
         true
     }
 
-    fn update_hero_movement(&mut self, dt: f32, width: f32, _height: f32) {
-        self.hero.moving = false;
-        self.hero.pos.y = Self::ground_at(self.hero.pos.x) - HERO_SIZE.y * 0.5;
-        if !self.hero.alive()
-            || (self.hero.move_direction > 0.0
-                && (self.hero.shot_pause > 0.0 || self.hero.attack_animation > 0.0 || self.hero_in_combat(width)))
+    fn update_hero_movement(&mut self, faction: Faction, dt: f32, width: f32, _height: f32) {
+        let in_combat = self.hero_in_combat(faction, width);
+        let forward = faction.direction();
+        let home: f32 = Self::castle_x(faction, width);
+        let far: f32 = Self::castle_x(faction.opposite(), width) - forward * CASTLE_WIDTH * 0.72;
+        let (min_x, max_x) = if forward > 0.0 {
+            (home, far.max(home))
+        } else {
+            (far.min(home), home)
+        };
+        let hero = self.hero_mut(faction);
+        hero.moving = false;
+        hero.pos.y = Self::ground_at(hero.pos.x) - HERO_SIZE.y * 0.5;
+        if !hero.alive()
+            || (hero.move_direction > 0.0 && (hero.shot_pause > 0.0 || hero.attack_animation > 0.0 || in_combat))
         {
             return;
         }
 
-        let min_x: f32 = Self::castle_x(Faction::Player, width);
-        let max_x: f32 = Self::castle_x(Faction::Enemy, width) - CASTLE_WIDTH * 0.72;
-        let previous_x = self.hero.pos.x;
-        self.hero.pos.x =
-            (self.hero.pos.x + self.hero.move_direction * HERO_MOVE_SPEED * dt).clamp(min_x, max_x.max(min_x));
-        self.hero.pos.y = Self::ground_at(self.hero.pos.x) - HERO_SIZE.y * 0.5;
-        self.hero.moving = (self.hero.pos.x - previous_x).abs() > f32::EPSILON;
-        if self.hero.move_direction < 0.0 && self.hero.pos.x <= min_x {
-            self.hero.in_castle = true;
-            self.hero.moving = false;
-            self.hero.attack_pending = false;
-            self.hero.attack_animation = 0.0;
-            self.hero.shot_pause = 0.0;
-            self.clan.hero_respawn = 0.0;
-            self.clan.fury_time = 0.0;
-            self.announce("CHEFE NO CASTELO. NOVA CONVOCACAO EM 30 S.");
+        let previous_x = hero.pos.x;
+        hero.pos.x = (hero.pos.x + hero.move_direction * forward * HERO_MOVE_SPEED * dt).clamp(min_x, max_x);
+        hero.pos.y = Self::ground_at(hero.pos.x) - HERO_SIZE.y * 0.5;
+        hero.moving = (hero.pos.x - previous_x).abs() > f32::EPSILON;
+        if hero.move_direction < 0.0 && (hero.pos.x - home) * forward <= 0.0 {
+            hero.in_castle = true;
+            hero.moving = false;
+            hero.attack_pending = false;
+            hero.attack_animation = 0.0;
+            hero.shot_pause = 0.0;
+            let side = &mut self.sides[faction];
+            side.hero_respawn = 0.0;
+            side.fury_time = 0.0;
+            if faction == Faction::Player {
+                self.announce("CHEFE NO CASTELO. NOVA CONVOCACAO EM 30 S.");
+            }
         }
     }
 
-    fn update_hero_attack(&mut self, dt: f32, width: f32) {
-        self.hero.attack_cooldown = (self.hero.attack_cooldown - dt).max(0.0);
-        self.hero.shot_pause = (self.hero.shot_pause - dt).max(0.0);
-        self.hero.attack_animation = (self.hero.attack_animation - dt).max(0.0);
-        if self.hero.alive() {
-            self.hero.animation_time += dt;
+    fn update_hero_attack(&mut self, faction: Faction, dt: f32, width: f32) {
+        let hero = self.hero_mut(faction);
+        hero.attack_cooldown = (hero.attack_cooldown - dt).max(0.0);
+        hero.shot_pause = (hero.shot_pause - dt).max(0.0);
+        hero.attack_animation = (hero.attack_animation - dt).max(0.0);
+        if hero.alive() {
+            hero.animation_time += dt;
         }
-        if !self.hero.alive() || self.hero.move_direction < 0.0 {
-            self.hero.attack_pending = false;
-            self.hero.attack_animation = 0.0;
-            self.hero.shot_pause = 0.0;
+        if !hero.alive() || hero.move_direction < 0.0 {
+            hero.attack_pending = false;
+            hero.attack_animation = 0.0;
+            hero.shot_pause = 0.0;
             return;
         }
-        if self.hero.attack_pending {
-            if !self.hero_in_combat(width) {
-                self.hero.attack_pending = false;
-                self.hero.attack_animation = 0.0;
-                self.hero.shot_pause = 0.0;
-            } else if self.hero.attack_animation
-                <= HERO_ATTACK_ANIMATION * (1.0 - character_sprites::HERO_HIT_FRACTION) + 0.00001
-            {
-                self.hero.attack_pending = false;
-                if self.fire_hero(width) {
+        let animation = self.hero_attack_animation(faction);
+        let in_combat = self.hero_in_combat(faction, width);
+        let hit_fraction = self.hero_kind(faction).hit_fraction();
+        let hero = self.hero(faction);
+        if hero.attack_pending {
+            if !in_combat {
+                let hero = self.hero_mut(faction);
+                hero.attack_pending = false;
+                hero.attack_animation = 0.0;
+                hero.shot_pause = 0.0;
+            } else if hero.attack_animation <= animation * (1.0 - hit_fraction) + 0.00001 {
+                self.hero_mut(faction).attack_pending = false;
+                if self.fire_hero(faction, width) {
                     // Preserve the original interval from the start of one
                     // draw to the next, including the time spent winding up.
-                    self.hero.attack_cooldown =
-                        (HERO_ATTACK_COOLDOWN - (HERO_ATTACK_ANIMATION - self.hero.attack_animation)).max(0.0);
+                    let cooldown = self.hero_attack_cooldown(faction);
+                    let hero = self.hero_mut(faction);
+                    hero.attack_cooldown = (cooldown - (animation - hero.attack_animation)).max(0.0);
                 }
             }
-        } else if self.hero.attack_cooldown <= 0.0 && self.hero.attack_animation <= 0.0 && self.hero_in_combat(width) {
-            self.hero.attack_pending = true;
-            self.hero.attack_animation = HERO_ATTACK_ANIMATION;
-            self.hero.shot_pause = HERO_ATTACK_ANIMATION;
+        } else if hero.attack_cooldown <= 0.0 && hero.attack_animation <= 0.0 && in_combat {
+            let hero = self.hero_mut(faction);
+            hero.attack_pending = true;
+            hero.attack_animation = animation;
+            hero.shot_pause = animation;
         }
     }
 
-    fn hero_target(&self) -> Option<usize> {
+    /// The nearest rival troop in front of `faction`'s chief, within range.
+    fn hero_target(&self, faction: Faction) -> Option<usize> {
+        let rival = faction.opposite();
+        let forward = faction.direction();
         self.units
             .iter()
             .enumerate()
-            .filter(|(_, unit)| unit.faction == Faction::Enemy && unit.alive())
-            .filter(|(_, unit)| (0.0..=HERO_RANGE).contains(&(unit.pos.x - self.hero.pos.x)))
-            .min_by(|(_, a), (_, b)| a.pos.x.total_cmp(&b.pos.x))
+            .filter(|(_, unit)| unit.faction == rival && unit.alive())
+            .filter(|(_, unit)| (0.0..=HERO_RANGE).contains(&self.ahead_of_hero(faction, unit.pos.x)))
+            .min_by(|(_, a), (_, b)| (a.pos.x * forward).total_cmp(&(b.pos.x * forward)))
             .map(|(index, _)| index)
     }
 
-    fn enemy_castle_in_hero_range(&self, width: f32) -> bool {
-        let enemy_castle_x: f32 = Self::castle_x(Faction::Enemy, width);
-        self.sides[Faction::Enemy].castle.health > 0.0
-            && enemy_castle_x >= self.hero.pos.x
-            && enemy_castle_x - self.hero.pos.x <= HERO_RANGE
+    fn rival_castle_in_hero_range(&self, faction: Faction, width: f32) -> bool {
+        let rival = faction.opposite();
+        self.sides[rival].castle.health > 0.0
+            && (0.0..=HERO_RANGE).contains(&self.ahead_of_hero(faction, Self::castle_x(rival, width)))
     }
 
-    fn hero_in_combat(&self, width: f32) -> bool {
-        self.hero_target().is_some() || self.enemy_castle_in_hero_range(width)
+    /// The rival chief, when it stands ahead of `faction`'s chief and in range.
+    fn rival_hero_in_range(&self, faction: Faction) -> bool {
+        let rival = self.hero(faction.opposite());
+        rival.alive() && (0.0..=HERO_RANGE).contains(&self.ahead_of_hero(faction, rival.pos.x))
     }
 
-    fn fire_hero(&mut self, width: f32) -> bool {
-        if self.state != BattleState::Playing || !self.hero.alive() || self.hero.attack_cooldown > 0.0 {
+    fn hero_in_combat(&self, faction: Faction, width: f32) -> bool {
+        self.hero_target(faction).is_some()
+            || self.rival_hero_in_range(faction)
+            || self.hero_spider_in_range(faction)
+            || self.rival_castle_in_hero_range(faction, width)
+    }
+
+    fn fire_hero(&mut self, faction: Faction, width: f32) -> bool {
+        let hero = self.hero(faction);
+        if self.state != BattleState::Playing || !hero.alive() || hero.attack_cooldown > 0.0 {
             return false;
         }
 
-        let fury = if self.clan.fury_time > 0.0 { 2.0 } else { 1.0 };
-        let (target, damage) = if let Some(target) = self.hero_target() {
-            (AttackTarget::Unit(target), HERO_DAMAGE * fury)
-        } else if self.enemy_castle_in_hero_range(width) {
-            (AttackTarget::Castle(Faction::Enemy), HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER)
+        let rival = faction.opposite();
+        let forward = faction.direction();
+        let side = &self.sides[faction];
+        let fury = if side.fury_time > 0.0 { 2.0 } else { 1.0 };
+        let sharp = side.growth.damage();
+        // The nearest of the enemies ahead: troops, then the rival chief, then
+        // their spider when they stand at the same spot.
+        let ahead = [
+            self.hero_target(faction)
+                .map(|i| (AttackTarget::Unit(i), self.units[i].pos.x)),
+            self.rival_hero_in_range(faction)
+                .then(|| (AttackTarget::Hero(rival), self.hero(rival).pos.x)),
+            self.hero_spider_in_range(faction)
+                .then(|| (AttackTarget::Spider(rival), self.spider_at(rival).map_or(0.0, |pos| pos.x))),
+        ];
+        let nearest = ahead
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| (a.1 * forward).total_cmp(&(b.1 * forward)));
+        let (target, damage) = if let Some((target, _)) = nearest {
+            (target, HERO_DAMAGE * fury * sharp)
+        } else if self.rival_castle_in_hero_range(faction, width) {
+            (AttackTarget::Castle(rival), HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER * sharp)
         } else {
             return false;
         };
 
-        let arrow_color: Color = match self.hero.aim_style {
+        let arrow_color: Color = match hero.aim_style {
             0 => Color::from_rgba8(205, 133, 255, 255),
             1 => Color::from_rgba8(108, 224, 210, 255),
             _ => Color::from_rgba8(248, 194, 78, 255),
         };
-        // The hero leads moving targets and shoots in an arc; see arrows.rs.
-        self.launch_aimed_arrow(
-            self.hero.pos + HERO_ARROW_RELEASE,
-            Faction::Player,
-            target,
-            damage,
-            arrow_color,
-            ArrowLook::Hero,
-            width,
+        let kind = self.hero_kind(faction);
+        // The release point is drawn for a chief facing right.
+        let offset = kind.release();
+        let release = hero.pos + Vec2::new(offset.x * forward, offset.y);
+        // One sound per attack, also when Tiro duplo adds a second shot.
+        match kind {
+            // Deeper than a troop's: a chief's bow and fire are heavier.
+            HeroKind::Archer => self.play_pitched(Sfx::Arrow, 1.3, HERO_VOICE_PITCH),
+            HeroKind::Mage => self.play_pitched(Sfx::Fireball, 1.0, HERO_VOICE_PITCH),
+        }
+        // Tiro duplo: each extra shot leaves a little above the last.
+        let shots = std::iter::once((target, damage)).chain(
+            self.hero_extra_targets(faction, target)
+                .into_iter()
+                .map(|extra| (extra, Self::twin_damage(damage))),
         );
-        self.hero.attack_cooldown = HERO_ATTACK_COOLDOWN;
-        self.hero.shot_pause = HERO_SHOT_PAUSE;
-        self.hero.aim_style = (self.hero.aim_style + 1) % 3;
+        for (i, (target, damage)) in shots.collect::<Vec<_>>().into_iter().enumerate() {
+            let start = release - Vec2::new(0.0, 4.0 * i as f32);
+            match kind {
+                // The archer leads moving targets and shoots in an arc; see arrows.rs.
+                HeroKind::Archer => {
+                    self.launch_aimed_arrow(start, faction, target, damage, arrow_color, ArrowLook::Hero, width);
+                }
+                HeroKind::Mage => self.launch_fireball(start, faction, target, damage, width),
+            }
+        }
+        let cooldown = self.hero_attack_cooldown(faction);
+        let hero = self.hero_mut(faction);
+        hero.attack_cooldown = cooldown;
+        hero.shot_pause = HERO_SHOT_PAUSE;
+        hero.aim_style = (hero.aim_style + 1) % 3;
         true
     }
 
-    fn apply_hero_damage(&mut self, damage: f32, flash_time: f32) -> f32 {
-        if !self.hero.alive() {
+    fn apply_hero_damage(&mut self, faction: Faction, damage: f32, flash_time: f32) -> f32 {
+        let hero = self.hero_mut(faction);
+        if !hero.alive() {
             return 0.0;
         }
-        let applied: f32 = damage.min(self.hero.health);
-        self.hero.health = (self.hero.health - damage).max(0.0);
-        self.hero.hit_flash = self.hero.hit_flash.max(flash_time);
+        let applied: f32 = damage.min(hero.health);
+        hero.health = (hero.health - damage).max(0.0);
+        hero.hit_flash = hero.hit_flash.max(flash_time);
+        if !hero.alive() {
+            // The chief's cry, deeper than a troop's.
+            let x = hero.pos.x;
+            self.play_at(x, Sfx::Death, HERO_VOICE_PITCH * 0.9);
+        }
         applied
     }
 
@@ -927,6 +1195,11 @@ impl UnitesWar {
         target.health -= amount;
         target.hit_flash = hit_flash;
         amount
+    }
+
+    /// A battlefield x kept between the two towers.
+    fn within_towers(x: f32, width: f32) -> f32 {
+        x.clamp(Self::castle_x(Faction::Player, width), Self::castle_x(Faction::Enemy, width))
     }
 
     fn update_units(&mut self, dt: f32, width: f32) {
@@ -955,9 +1228,13 @@ impl UnitesWar {
                                 && *faction != unit.faction
                                 && (pos.x - unit.pos.x).abs() <= stats.range + size.x * 0.5
                         })
-                        || (unit.faction == Faction::Enemy
-                            && self.hero.alive()
-                            && (self.hero.pos.x - unit.pos.x).abs() <= stats.range + HERO_SIZE.x * 0.5)
+                        || {
+                            let rival = self.hero(unit.faction.opposite());
+                            rival.alive() && (rival.pos.x - unit.pos.x).abs() <= stats.range + HERO_SIZE.x * 0.5
+                        }
+                        || self
+                            .spider_candidate(unit.pos.x, unit.faction, stats.range)
+                            .is_some_and(|(_, distance, width)| distance <= stats.range + width * 0.5)
                         || (Self::castle_x(unit.faction.opposite(), width) - unit.pos.x).abs()
                             <= stats.range + CASTLE_WIDTH * 0.5)
             })
@@ -983,7 +1260,12 @@ impl UnitesWar {
             // Restore their spacing before choosing attacks from the new position.
             let original_x = snapshot[index].1.x;
             for (other_index, (other_faction, other_pos, other_size, alive)) in snapshot.iter().enumerate() {
-                if other_index == index || !*alive || *other_faction != faction || !holding_line[other_index] {
+                if other_index == index
+                    || !*alive
+                    || *other_faction != faction
+                    || !holding_line[other_index]
+                    || self.units[other_index].kind == UnitKind::Archer
+                {
                     continue;
                 }
                 let ahead = (other_pos.x - original_x) * faction.direction();
@@ -1006,11 +1288,19 @@ impl UnitesWar {
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
 
-            if faction == Faction::Enemy && self.hero.alive() {
-                let hero_distance: f32 = (self.hero.pos.x - pos.x).abs();
+            let rival_hero = self.hero(faction.opposite());
+            if rival_hero.alive() {
+                let hero_distance: f32 = (rival_hero.pos.x - pos.x).abs();
                 if nearest.is_none_or(|(_, distance, _)| hero_distance < distance) {
-                    nearest = Some((AttackTarget::Hero, hero_distance, HERO_SIZE.x));
+                    nearest = Some((AttackTarget::Hero(faction.opposite()), hero_distance, HERO_SIZE.x));
                 }
+            }
+
+            // An enemy spider in the way is fought like a troop.
+            if let Some(spider) = self.spider_candidate(pos.x, faction, stats.range)
+                && nearest.is_none_or(|(_, distance, _)| spider.1 < distance)
+            {
+                nearest = Some(spider);
             }
 
             if faction == Faction::Enemy
@@ -1058,7 +1348,9 @@ impl UnitesWar {
                 if other_index == index || !*alive || *other_faction != faction {
                     continue;
                 }
-                if !holding_line[other_index] {
+                // Archers take no room in the line: they may stand inside each
+                // other and never hold up the troops behind them.
+                if !holding_line[other_index] || self.units[other_index].kind == UnitKind::Archer {
                     continue;
                 }
                 let ahead = (other_pos.x - pos.x) * direction;
@@ -1085,9 +1377,14 @@ impl UnitesWar {
             }
             travel = travel.min(castle_gap);
             if travel > 0.001 && !self.enemy_archer_waits_for_cover(index) {
-                self.units[index].pos.x += direction * travel;
-                self.units[index].animation_time += dt;
-                self.units[index].moving = true;
+                let unit = &mut self.units[index];
+                unit.pos.x += direction * travel;
+                unit.animation_time += dt;
+                unit.moving = true;
+                unit.run_up += travel;
+            } else {
+                // Held up behind its own line, a knight loses its run-up.
+                self.units[index].run_up = 0.0;
             }
         }
 
@@ -1101,8 +1398,17 @@ impl UnitesWar {
             let faction: Faction = self.units[intent.attacker].faction;
             let stats: UnitStats = kind.stats();
             if self.units[intent.attacker].pending_attack.is_none() {
-                let damage = stats.damage * (1.0 + self.research_level(faction, Research::Weapons) as f32 * 0.2);
+                let mut damage = stats.damage * (1.0 + self.research_level(faction, Research::Weapons) as f32 * 0.2);
                 let unit = &mut self.units[intent.attacker];
+                // A knight that ran in charges a living foe; the tower only
+                // takes its usual blow.
+                unit.charging = kind == UnitKind::Knight
+                    && unit.run_up >= CHARGE_RUN
+                    && !matches!(intent.target, AttackTarget::Castle(_));
+                unit.run_up = 0.0;
+                if unit.charging {
+                    damage *= CHARGE_DAMAGE;
+                }
                 unit.attack_cooldown = stats.cooldown;
                 unit.attack_duration = character_sprites::attack_seconds(kind).min(stats.cooldown * 0.9);
                 unit.attack_animation = unit.attack_duration;
@@ -1113,12 +1419,20 @@ impl UnitesWar {
                 continue;
             }
             let damage = unit.pending_attack.take().expect("An attack was started above");
+            let charging = std::mem::take(&mut unit.charging);
 
             if kind == UnitKind::Archer {
-                self.launch_arrow(
+                // Heard as loud as the archer is close to the view.
+                self.kick(attacker_pos.x, 0.0, 0.0, Some(Sfx::Arrow));
+                // The same arc as the chief's: it leads a moving target and
+                // can miss one that stops; see arrows.rs.
+                self.launch_aimed_arrow(
                     attacker_pos + Vec2::new(faction.direction() * 10.0, -7.0),
-                    vec![(intent.target, damage)],
+                    faction,
+                    intent.target,
+                    damage,
                     Color::from_rgba8(247, 218, 122, 255),
+                    ArrowLook::Troop,
                     width,
                 );
                 continue;
@@ -1134,15 +1448,24 @@ impl UnitesWar {
                     }
                     let end: Vec2 = self.units[target_index].pos;
                     self.apply_damage(target_index, damage, 0.11);
-
+                    if charging {
+                        let x = self.units[target_index].pos.x + faction.direction() * CHARGE_PUSH;
+                        self.units[target_index].pos.x = Self::within_towers(x, width);
+                    }
                     end
                 }
-                AttackTarget::Hero => {
-                    if faction != Faction::Enemy || !self.hero.alive() {
+                AttackTarget::Hero(owner) => {
+                    if owner == faction || !self.hero(owner).alive() {
                         continue;
                     }
-                    let end: Vec2 = self.hero.pos;
-                    self.apply_hero_damage(damage, 0.11);
+                    let end: Vec2 = self.hero(owner).pos;
+                    self.apply_hero_damage(owner, damage, 0.11);
+                    if charging && !self.hero(owner).in_castle {
+                        let x = Self::within_towers(end.x + faction.direction() * CHARGE_PUSH, width);
+                        let hero = self.hero_mut(owner);
+                        hero.pos.x = x;
+                        hero.pos.y = Self::ground_at(x) - HERO_SIZE.y * 0.5;
+                    }
                     end
                 }
                 AttackTarget::Castle(target_faction) => {
@@ -1150,12 +1473,18 @@ impl UnitesWar {
                     castle.health -= damage;
                     Vec2::new(Self::castle_x(target_faction, width), attacker_pos.y)
                 }
+                AttackTarget::Spider(owner) => {
+                    let Some(end) = self.spider_at(owner) else { continue };
+                    self.damage_spider(owner, damage, 0.11);
+                    end
+                }
             };
 
             let effect_kind: AttackEffectKind = match kind {
                 UnitKind::Archer => unreachable!("Arrows are launched separately"),
                 UnitKind::Brute => AttackEffectKind::HeavyImpact,
-                UnitKind::Runner | UnitKind::Guard => AttackEffectKind::MeleeImpact,
+                UnitKind::Knight if charging => AttackEffectKind::HeavyImpact,
+                UnitKind::Runner | UnitKind::Guard | UnitKind::Knight => AttackEffectKind::MeleeImpact,
             };
             let effect_life: f32 = match effect_kind {
                 AttackEffectKind::HeavyImpact => 0.22,
@@ -1165,6 +1494,15 @@ impl UnitesWar {
                 | AttackEffectKind::Lightning
                 | AttackEffectKind::Meteor => unreachable!(),
             };
+            // Each melee troop sounds its own blow, as loud as it is near the view.
+            match kind {
+                UnitKind::Brute => self.kick(end.x, 0.12, 0.035, Some(Sfx::Thud)),
+                UnitKind::Guard => self.kick(end.x, 0.0, 0.0, Some(Sfx::ShieldBash)),
+                UnitKind::Runner => self.kick(end.x, 0.0, 0.0, Some(Sfx::Slash)),
+                UnitKind::Knight if charging => self.kick(end.x, 0.14, 0.04, Some(Sfx::Lance)),
+                UnitKind::Knight => self.kick(end.x, 0.0, 0.0, Some(Sfx::Lance)),
+                UnitKind::Archer => unreachable!("Arrows are launched separately"),
+            }
             let effect_color = kind.color(faction).lerp(Color::WHITE, 0.48);
             self.effects.push(AttackEffect {
                 start: attacker_pos,
@@ -1177,11 +1515,39 @@ impl UnitesWar {
         }
     }
 
+    /// A chief that fell this step pays gold and XP to the army that brought
+    /// it down; a stronger chief is worth more.
+    fn collect_chiefs(&mut self) {
+        for faction in [Faction::Player, Faction::Enemy] {
+            let hero = self.hero(faction);
+            if !hero.summoned || hero.in_castle || hero.health > 0.0 || hero.bounty_paid {
+                continue;
+            }
+            let pos = hero.pos;
+            let bounty = CHIEF_BOUNTY + CHIEF_BOUNTY_PER_LEVEL * self.sides[faction].growth.level as f32;
+            self.hero_mut(faction).bounty_paid = true;
+            let winner = faction.opposite();
+            self.clan.experience[Self::faction_index(winner)] += bounty * 4.0;
+            self.add_coins(winner, bounty);
+            match winner {
+                Faction::Player => {
+                    self.clan.reputation += CHIEF_REPUTATION;
+                    self.reward_kill(pos - Vec2::new(0.0, 24.0), bounty);
+                    self.announce(format!("CHEFE INIMIGO DERROTADO! +{} OURO", bounty as u32));
+                }
+                Faction::Enemy => self.announce("SEU CHEFE CAIU. O INIMIGO GANHOU OURO E XP."),
+            }
+        }
+    }
+
     fn collect_defeated_units(&mut self) -> (f32, f32) {
         let mut player_reward: f32 = 0.0;
         let mut enemy_reward: f32 = 0.0;
 
         let old_xp = self.clan.experience[0];
+        self.collect_spiders();
+        self.collect_chiefs();
+        let mut kills = Vec::new();
         for unit in self.units.iter().filter(|unit: &&Unit| !unit.alive()) {
             let progress = ((unit.pos.x - 70.0) / (WORLD_WIDTH - 140.0)).clamp(0.0, 1.0);
             let advance = if unit.faction == Faction::Enemy {
@@ -1196,6 +1562,7 @@ impl UnitesWar {
                 Faction::Enemy => {
                     player_reward += reward;
                     self.clan.reputation += 1;
+                    kills.push((unit.pos, reward));
                 }
                 Faction::Player => enemy_reward += reward,
             }
@@ -1203,16 +1570,22 @@ impl UnitesWar {
         for (threshold, label) in [
             (UnitKind::Archer.unlock_xp(), "ARQUEIROS LIBERADOS"),
             (HERO_UNLOCK_XP, "CHEFE DO CLA LIBERADO - TECLA 5"),
+            (UnitKind::Knight.unlock_xp(), "CAVALEIROS JAVALI LIBERADOS - TECLA 6"),
             (UnitKind::Brute.unlock_xp(), "OGROS LIBERADOS"),
             (METEOR_UNLOCK_XP, "METEORO LIBERADO - TECLA E"),
         ] {
             if old_xp < threshold && self.clan.experience[0] >= threshold {
                 self.announce(label);
+                self.play(Sfx::Unlock, 1.0);
             }
         }
 
+        for (pos, reward) in kills {
+            self.reward_kill(pos, reward);
+        }
         self.add_coins(Faction::Player, player_reward);
         self.add_coins(Faction::Enemy, enemy_reward);
+        self.bury_fallen();
         self.units.retain(Unit::alive);
         (player_reward, enemy_reward)
     }
@@ -1223,7 +1596,7 @@ impl UnitesWar {
     }
 
     fn update_economy(&mut self, dt: f32) {
-        self.add_coins(Faction::Player, PASSIVE_COIN_RATE * dt);
+        self.add_coins(Faction::Player, (PASSIVE_COIN_RATE + self.profile.bonus_income()) * dt);
         self.add_coins(Faction::Enemy, PASSIVE_COIN_RATE * self.clan.difficulty.income() * dt);
     }
 
@@ -1234,6 +1607,20 @@ impl UnitesWar {
         self.effects.retain(|effect: &AttackEffect| effect.life > 0.0);
     }
 
+    /// One fixed step of a running battle.
+    fn step_battle(&mut self, dt: f32) {
+        if self.screen != ScreenState::Battle || self.state != BattleState::Playing || self.clan.paused {
+            return;
+        }
+        if self.impact.hitstop > 0.0 {
+            // A heavy hit holds the battle for a moment.
+            self.impact.hitstop = (self.impact.hitstop - dt).max(0.0);
+        } else {
+            self.update_battle(dt, WORLD_WIDTH, WORLD_HEIGHT);
+        }
+        self.align_forest_units();
+    }
+
     fn update_battle(&mut self, dt: f32, width: f32, height: f32) {
         if self.state != BattleState::Playing || self.clan.paused {
             return;
@@ -1241,18 +1628,28 @@ impl UnitesWar {
         let active_arrows = self.arrows.len();
         let active_cannonballs = self.cannonballs.len();
         self.update_effects(dt);
+        self.update_corpses(dt);
         self.update_clan(dt);
-        self.update_hero_attack(dt, width);
-        self.update_hero_movement(dt, width, height);
+        for faction in [Faction::Player, Faction::Enemy] {
+            self.update_hero_attack(faction, dt, width);
+            self.update_hero_movement(faction, dt, width, height);
+        }
+        self.update_hero_regeneration(dt);
         self.update_economy(dt);
         self.update_tower_repairs(dt);
-        self.spell_cooldown = (self.spell_cooldown - dt).max(0.0);
-        self.hero.hit_flash = (self.hero.hit_flash - dt).max(0.0);
+        for side in self.sides.iter_mut() {
+            side.lightning_cooldown = (side.lightning_cooldown - dt).max(0.0);
+            side.meteor_cooldown = (side.meteor_cooldown - dt).max(0.0);
+        }
+        for side in self.sides.iter_mut() {
+            side.hero.hit_flash = (side.hero.hit_flash - dt).max(0.0);
+        }
 
         self.update_recruit_queue(Faction::Player, dt, width, height);
         self.update_recruit_queue(Faction::Enemy, dt, width, height);
         self.update_enemy_ai(dt, width);
         self.update_units(dt, width);
+        self.update_spiders(dt);
         self.update_castle_attack(Faction::Player, dt, width);
         self.update_castle_attack(Faction::Enemy, dt, width);
         self.update_arrows(dt, width, active_arrows);
@@ -1262,9 +1659,13 @@ impl UnitesWar {
         if self.sides[Faction::Enemy].castle.health <= 0.0 {
             self.sides[Faction::Enemy].castle.health = 0.0;
             self.state = BattleState::Victory;
+            self.finish_battle();
+            self.start_finale(Faction::Enemy);
         } else if self.sides[Faction::Player].castle.health <= 0.0 {
             self.sides[Faction::Player].castle.health = 0.0;
             self.state = BattleState::Defeat;
+            self.finish_battle();
+            self.start_finale(Faction::Player);
         }
     }
 }
@@ -1276,31 +1677,36 @@ impl Game for UnitesWar {
         self.forest_sprites = Some(ForestSprites::load(ctx));
         self.runner_sprites = Some(RunnerSprites::load(ctx));
         self.army_sprites = Some(ArmySprites::load(ctx));
+        self.death_sprites = Some(DeathSprites::load(ctx));
         self.cannon_sprites = Some(CannonSprites::load(ctx));
         self.arrow_sprites = Some(ArrowSprites::load(ctx));
+        self.sound_bank = Some(SoundBank::load(ctx));
+        impact::start_music(ctx);
+        self.spider_sprites = Some(SpiderSprites::load(ctx));
         self.ui_icons = Some(UiIcons::load(ctx));
+        self.profile = Profile::load();
+        self.options = Options::load();
         self.selected_resolution = Self::closest_resolution(ctx.surface_width(), ctx.surface_height());
         ctx.input_mut().bind(Action::RecruitRunner, KeyCode::Digit1.into());
         ctx.input_mut().bind(Action::RecruitGuard, KeyCode::Digit2.into());
         ctx.input_mut().bind(Action::RecruitArcher, KeyCode::Digit3.into());
         ctx.input_mut().bind(Action::RecruitBrute, KeyCode::Digit4.into());
         ctx.input_mut().bind(Action::SummonHero, KeyCode::Digit5.into());
+        ctx.input_mut().bind(Action::RecruitKnight, KeyCode::Digit6.into());
         ctx.input_mut().bind(Action::Lightning, KeyCode::KeyQ.into());
-        ctx.input_mut().bind(Action::TowerPanel, KeyCode::KeyU.into());
-        ctx.input_mut().bind(Action::TroopsPanel, KeyCode::KeyT.into());
-        ctx.input_mut().bind(Action::UpgradesPanel, KeyCode::KeyM.into());
-        ctx.input_mut().bind(Action::MagicPanel, KeyCode::KeyG.into());
-        ctx.input_mut().bind(Action::HeroPanel, KeyCode::KeyC.into());
         ctx.input_mut().bind(Action::Confirm, KeyCode::Enter.into());
         ctx.input_mut().bind(Action::Confirm, KeyCode::NumpadEnter.into());
         ctx.input_mut().bind(Action::Restart, KeyCode::KeyR.into());
         ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
         ctx.input_mut().bind(Action::Click, MouseButton::Left.into());
         ctx.input_mut().bind(Action::CameraRight, KeyCode::ArrowRight.into());
+        ctx.input_mut().bind(Action::CameraRight, KeyCode::KeyD.into());
         ctx.input_mut().bind(Action::CameraLeft, KeyCode::ArrowLeft.into());
+        ctx.input_mut().bind(Action::CameraLeft, KeyCode::KeyA.into());
         ctx.input_mut().bind(Action::Home, KeyCode::Home.into());
         ctx.input_mut().bind(Action::Pause, KeyCode::Space.into());
         ctx.input_mut().bind(Action::Meteor, KeyCode::KeyE.into());
+        ctx.input_mut().bind(Action::Spider, KeyCode::KeyS.into());
         ctx.input_mut().bind(Action::Fury, KeyCode::KeyW.into());
         ctx.input_mut().bind(Action::TestRunner, KeyCode::F6.into());
         ctx.input_mut().bind(Action::TestMap, KeyCode::F7.into());
@@ -1310,10 +1716,25 @@ impl Game for UnitesWar {
             self.start_cannon_test();
         } else if std::env::args().any(|arg| arg == "--test-army") {
             self.start_army_test();
+        } else if std::env::args().any(|arg| arg == "--test-mage") {
+            self.clan.hero_kind = HeroKind::Mage;
+            self.start_army_test();
         } else if std::env::args().any(|arg| arg == "--test-map") {
             self.start_map_test();
         } else if std::env::args().any(|arg| arg == "--test-runner") {
             self.start_runner_test();
+        } else if std::env::args().any(|arg| arg == "--test-end") {
+            self.start_end_test();
+        } else if std::env::args().any(|arg| arg == "--test-finale") {
+            self.start_finale_test();
+        } else if std::env::args().any(|arg| arg == "--test-heroes") {
+            self.open_stage_select();
+        } else if std::env::args().any(|arg| arg == "--test-settings") {
+            self.open_settings();
+        } else if std::env::args().any(|arg| arg == "--test-spider") {
+            self.start_spider_test();
+        } else if std::env::args().any(|arg| arg == "--test-chiefs") {
+            self.start_chiefs_test();
         }
         log::info!("Unites War: 1-4 recruit | 5 chief | arrows camera | Q/E spells | W fury | Space pause");
     }
@@ -1322,6 +1743,20 @@ impl Game for UnitesWar {
         let width: f32 = ctx.surface_width() as f32;
         let height: f32 = ctx.surface_height() as f32;
         let dt: f32 = (ctx.delta_time() as f32).min(0.05);
+        // Sounds the last update asked for.
+        for (i, (sfx, volume, pitch)) in std::mem::take(&mut self.impact.sounds).into_iter().enumerate() {
+            if let Some(bank) = self.sound_bank {
+                // A slight pitch change keeps repeats from sounding identical,
+                // without drawing from the battle's random numbers.
+                let jitter = 0.94 + (self.impact.clock * 977.0 + i as f32 * 0.37).fract() * 0.12;
+                ctx.play_sound_with(bank.id(sfx), volume, pitch * jitter);
+            }
+        }
+
+        // A running battle ticks them in update_impact.
+        if self.screen != ScreenState::Battle || self.clan.paused {
+            self.tick_sound_gaps(dt);
+        }
 
         if ctx.input().just_pressed(Action::TestArmy) {
             self.start_army_test();
@@ -1352,8 +1787,10 @@ impl Game for UnitesWar {
                 let (settings_pos, settings_size): (Vec2, Vec2) = Self::menu_button_rect(1, width, height);
                 let (exit_pos, exit_size): (Vec2, Vec2) = Self::menu_button_rect(2, width, height);
                 if Self::point_in_rect(mouse, play_pos, play_size) {
+                    self.click();
                     self.open_stage_select();
                 } else if Self::point_in_rect(mouse, settings_pos, settings_size) {
+                    self.click();
                     self.open_settings();
                 } else if Self::point_in_rect(mouse, exit_pos, exit_size) {
                     ctx.exit();
@@ -1363,38 +1800,18 @@ impl Game for UnitesWar {
         }
 
         if self.screen == ScreenState::Settings {
-            if ctx.input().just_pressed(Action::Exit) {
-                self.screen = ScreenState::Menu;
-                return;
-            }
+            self.handle_settings_keys(ctx);
             if ctx.input().just_pressed(Action::Click)
                 && let Some(mouse) = ctx.input().mouse_position()
             {
-                for (index, fullscreen) in [false, true].into_iter().enumerate() {
-                    let (button_pos, button_size): (Vec2, Vec2) = Self::window_mode_button_rect(index, width, height);
-                    if Self::point_in_rect(mouse, button_pos, button_size) {
-                        self.apply_window_mode(fullscreen, ctx);
-                        return;
-                    }
-                }
-
-                for index in 0..RESOLUTIONS.len() {
-                    let (button_pos, button_size): (Vec2, Vec2) = Self::resolution_button_rect(index, width, height);
-                    if Self::point_in_rect(mouse, button_pos, button_size) {
-                        self.apply_resolution(index, ctx);
-                        return;
-                    }
-                }
-
-                let (back_pos, back_size): (Vec2, Vec2) = Self::settings_back_button_rect(width, height);
-                if Self::point_in_rect(mouse, back_pos, back_size) {
-                    self.screen = ScreenState::Menu;
-                }
+                self.handle_settings_click(mouse, width, height, ctx);
             }
             return;
         }
 
         if self.screen == ScreenState::StageSelect {
+            // How long the player lingers here makes each battle's dice differ.
+            self.rng ^= (ctx.elapsed_time() * 1000.0) as u32;
             if ctx.input().just_pressed(Action::Exit) {
                 self.screen = ScreenState::Menu;
                 return;
@@ -1406,9 +1823,18 @@ impl Game for UnitesWar {
             if ctx.input().just_pressed(Action::Click)
                 && let Some(mouse) = ctx.input().mouse_position()
             {
+                for (index, kind) in HeroKind::ALL.into_iter().enumerate() {
+                    let (pos, size) = Self::hero_choice_rect(index, width, height);
+                    if Self::point_in_rect(mouse, pos, size) {
+                        self.click();
+                        self.clan.hero_kind = kind;
+                        return;
+                    }
+                }
                 for (index, difficulty) in Difficulty::ALL.into_iter().enumerate() {
                     let (pos, size) = Self::difficulty_rect(index, width, height);
                     if Self::point_in_rect(mouse, pos, size) {
+                        self.click();
                         self.clan.difficulty = difficulty;
                         self.start_battle();
                         return;
@@ -1416,17 +1842,25 @@ impl Game for UnitesWar {
                 }
                 let (back_pos, back_size): (Vec2, Vec2) = Self::stage_back_button_rect(width, height);
                 if Self::point_in_rect(mouse, back_pos, back_size) {
+                    self.click();
                     self.screen = ScreenState::Menu;
                 }
             }
             return;
         }
 
+        if self.battle_menu_open() {
+            self.handle_battle_menu(ctx, width, height);
+            return;
+        }
         if ctx.input().just_pressed(Action::Exit) {
             if self.clan.selected_spell.take().is_none() {
                 if self.clan.panel_open {
                     self.clan.panel_open = false;
+                } else if self.state == BattleState::Playing {
+                    self.open_battle_menu();
                 } else {
+                    // The battle is over: Esc leaves its end screen.
                     self.screen = ScreenState::Menu;
                 }
             }
@@ -1436,33 +1870,33 @@ impl Game for UnitesWar {
             self.reset();
             return;
         }
-        for (action, tab) in [
-            (Action::TroopsPanel, CommandTab::Army),
-            (Action::UpgradesPanel, CommandTab::Research),
-            (Action::MagicPanel, CommandTab::Magic),
-            (Action::HeroPanel, CommandTab::Hero),
-            (Action::TowerPanel, CommandTab::Tower),
-        ] {
-            if ctx.input().just_pressed(action) {
-                self.toggle_sidebar(tab);
-            }
-        }
         if ctx.input().just_pressed(Action::Pause) && self.state == BattleState::Playing {
             self.clan.paused = !self.clan.paused;
         }
         let mouse = ctx.input().mouse_position();
-        let edge = mouse.filter(|p| self.is_battlefield_point(*p, width, height));
-        let pan = if ctx.input().is_down(Action::CameraRight) || edge.is_some_and(|p| p.x > width - 14.0) {
+        let edge = mouse
+            .filter(|_| self.options.edge_scroll)
+            .map_or(0.0, |p| self.edge_pan(p, width, height));
+        let pan = if ctx.input().is_down(Action::CameraRight) {
             1.0
-        } else if ctx.input().is_down(Action::CameraLeft) || edge.is_some_and(|p| p.x < 14.0) {
+        } else if ctx.input().is_down(Action::CameraLeft) {
             -1.0
         } else {
-            0.0
+            edge
         };
-        self.move_camera(pan * 460.0 * dt, width, height);
+        self.move_camera(pan * self.options.camera_speed.pixels_per_second() * dt, width, height);
         if ctx.input().just_pressed(Action::Home) {
-            self.clan.camera = 0.0;
+            self.clan.camera = CAMERA_MIN;
         }
+        if let Some(report) = &mut self.report
+            && self.impact.finale <= 0.0
+        {
+            report.shown += dt;
+        }
+        if !self.clan.paused {
+            self.update_impact(dt);
+        }
+        self.update_finale(dt, width, height);
         if ctx.input().just_pressed(Action::Click)
             && let Some(mouse) = mouse
         {
@@ -1472,16 +1906,17 @@ impl Game for UnitesWar {
             return;
         }
         if ctx.input().just_pressed(Action::SummonHero) {
-            self.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
+            self.command(Order::SummonHero);
         }
         for (action, kind) in [
             (Action::RecruitRunner, UnitKind::Runner),
             (Action::RecruitGuard, UnitKind::Guard),
             (Action::RecruitArcher, UnitKind::Archer),
             (Action::RecruitBrute, UnitKind::Brute),
+            (Action::RecruitKnight, UnitKind::Knight),
         ] {
             if ctx.input().just_pressed(action) {
-                self.enqueue_player_recruit(kind);
+                self.command(Order::Recruit(kind));
             }
         }
         if ctx.input().just_pressed(Action::Lightning) {
@@ -1490,32 +1925,50 @@ impl Game for UnitesWar {
         if ctx.input().just_pressed(Action::Meteor) {
             self.select_spell(Spell::Meteor);
         }
-        if ctx.input().just_pressed(Action::Fury) {
-            self.cast_fury();
+        if ctx.input().just_pressed(Action::Spider) {
+            self.select_spell(Spell::Spider);
         }
-        self.update_battle(dt, WORLD_WIDTH, WORLD_HEIGHT);
-        self.align_forest_units();
+        if ctx.input().just_pressed(Action::Fury) {
+            self.command(Order::Fury);
+        }
+    }
+
+    /// The battle advances in fixed steps, apart from the frame rate, so a
+    /// host can run it the same way for both players.
+    fn on_fixed_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        self.step_battle(ctx.fixed_delta() as f32);
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         let width: f32 = ctx.surface_width() as f32;
         let height: f32 = ctx.surface_height() as f32;
-        if self.screen == ScreenState::Menu {
-            self.draw_war_menu(ctx, width, height);
-            return;
+        // The camera persists between frames: only a battle shakes the world.
+        let battle = self.screen == ScreenState::Battle;
+        ctx.set_camera_2d(Layer::WORLD, battle.then(|| self.world_camera(width, height)));
+        match self.screen {
+            ScreenState::Menu => self.draw_war_menu(ctx, width, height),
+            ScreenState::Settings => self.draw_settings(ctx, width, height),
+            ScreenState::StageSelect => self.draw_war_stage_select(ctx, width, height),
+            ScreenState::Battle => {
+                self.draw_forest_world(ctx, width, height);
+                self.draw_floaters(ctx, width, height);
+                ctx.set_layer(Layer::UI);
+                self.draw_war_hud(ctx, width, height);
+                self.draw_coins(ctx, width, height);
+                self.draw_end_overlay(ctx, width, height);
+                if self.battle_menu_open() {
+                    self.draw_battle_menu(ctx, width, height);
+                }
+            }
         }
-        if self.screen == ScreenState::Settings {
-            self.draw_settings(ctx, width, height);
-            return;
+        if self.options.show_fps {
+            ctx.set_layer(Layer::UI);
+            let s = Self::view_scale(width, height);
+            let fps = format!("FPS {}", ctx.fps().round() as u32);
+            let at = Vec2::new(8.0, 44.0) * s;
+            Self::draw_text(ctx, &fps, at + Vec2::splat(s), 1.2 * s, Color::from_rgba8(0, 0, 0, 160));
+            Self::draw_text(ctx, &fps, at, 1.2 * s, Color::from_rgba8(150, 240, 160, 255));
         }
-        if self.screen == ScreenState::StageSelect {
-            self.draw_war_stage_select(ctx, width, height);
-            return;
-        }
-
-        self.draw_forest_world(ctx, width, height);
-        self.draw_war_hud(ctx, width, height);
-        self.draw_end_overlay(ctx, width, height);
     }
 }
 

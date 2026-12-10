@@ -32,21 +32,6 @@ fn settings_offer_common_resolutions_through_full_hd() {
         })
     );
     assert_eq!(UnitesWar::closest_resolution(1278, 718), 1);
-
-    let first: (Vec2, Vec2) = UnitesWar::resolution_button_rect(0, 960.0, 540.0);
-    let second: (Vec2, Vec2) = UnitesWar::resolution_button_rect(1, 960.0, 540.0);
-    let third: (Vec2, Vec2) = UnitesWar::resolution_button_rect(2, 960.0, 540.0);
-    assert!(second.0.x > first.0.x);
-    assert_eq!(second.0.y, first.0.y);
-    assert_eq!(third.0.x, first.0.x);
-    assert!(third.0.y > first.0.y);
-
-    let windowed: (Vec2, Vec2) = UnitesWar::window_mode_button_rect(0, 960.0, 540.0);
-    let fullscreen: (Vec2, Vec2) = UnitesWar::window_mode_button_rect(1, 960.0, 540.0);
-    let back: (Vec2, Vec2) = UnitesWar::settings_back_button_rect(960.0, 540.0);
-    assert!(fullscreen.0.x > windowed.0.x);
-    assert_eq!(fullscreen.0.y, windowed.0.y);
-    assert!(windowed.0.y + windowed.1.y < back.0.y);
 }
 
 #[test]
@@ -84,21 +69,24 @@ fn clan_chief_can_advance_and_retreat_within_the_battlefield() {
     game.clan.experience[0] = HERO_UNLOCK_XP;
     let width: f32 = 1280.0;
     let height: f32 = 720.0;
-    assert!(!game.hero.alive());
-    assert!(game.summon_hero(width, height));
-    let initial_x: f32 = game.hero.pos.x;
+    assert!(!game.sides[Faction::Player].hero.alive());
+    assert!(game.summon_hero(Faction::Player, width, height));
+    let initial_x: f32 = game.sides[Faction::Player].hero.pos.x;
 
-    game.update_hero_movement(0.5, width, height);
-    assert!(game.hero.pos.x > initial_x);
+    game.update_hero_movement(Faction::Player, 0.5, width, height);
+    assert!(game.sides[Faction::Player].hero.pos.x > initial_x);
 
-    assert!(game.set_hero_direction(-1.0));
-    game.update_hero_movement(0.5, width, height);
-    assert!((game.hero.pos.x - initial_x).abs() < 0.001);
+    assert!(game.set_hero_direction(Faction::Player, -1.0));
+    game.update_hero_movement(Faction::Player, 0.5, width, height);
+    assert!((game.sides[Faction::Player].hero.pos.x - initial_x).abs() < 0.001);
 
-    game.update_hero_movement(100.0, width, height);
-    assert_eq!(game.hero.pos.x, UnitesWar::castle_x(Faction::Player, width));
-    assert!(game.hero.in_castle);
-    assert!(!game.hero.alive());
+    game.update_hero_movement(Faction::Player, 100.0, width, height);
+    assert_eq!(
+        game.sides[Faction::Player].hero.pos.x,
+        UnitesWar::castle_x(Faction::Player, width)
+    );
+    assert!(game.sides[Faction::Player].hero.in_castle);
+    assert!(!game.sides[Faction::Player].hero.alive());
 }
 
 #[test]
@@ -107,11 +95,11 @@ fn clan_chief_cannot_be_summoned_twice_while_active() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
 
-    assert!(!game.hero.summoned);
-    assert!(game.summon_hero(1280.0, 720.0));
-    assert!(game.hero.alive());
-    assert_eq!(game.hero.move_direction, 1.0);
-    assert!(!game.summon_hero(1280.0, 720.0));
+    assert!(!game.sides[Faction::Player].hero.summoned);
+    assert!(game.summon_hero(Faction::Player, 1280.0, 720.0));
+    assert!(game.sides[Faction::Player].hero.alive());
+    assert_eq!(game.sides[Faction::Player].hero.move_direction, 1.0);
+    assert!(!game.summon_hero(Faction::Player, 1280.0, 720.0));
 }
 
 #[test]
@@ -120,28 +108,28 @@ fn clan_chief_holds_position_until_combat_ends() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     let width: f32 = 1280.0;
-    assert!(game.summon_hero(width, 720.0));
-    let initial_x: f32 = game.hero.pos.x;
+    assert!(game.summon_hero(Faction::Player, width, 720.0));
+    let initial_x: f32 = game.sides[Faction::Player].hero.pos.x;
     game.units.push(Unit::new(
         UnitKind::Guard,
         Faction::Enemy,
-        Vec2::new(initial_x + HERO_RANGE - 10.0, game.hero.pos.y),
+        Vec2::new(initial_x + HERO_RANGE - 10.0, game.sides[Faction::Player].hero.pos.y),
     ));
 
-    assert!(game.fire_hero(width));
-    assert_eq!(game.hero.shot_pause, HERO_SHOT_PAUSE);
+    assert!(game.fire_hero(Faction::Player, width));
+    assert_eq!(game.sides[Faction::Player].hero.shot_pause, HERO_SHOT_PAUSE);
 
-    game.update_hero_movement(0.1, width, 720.0);
-    assert_eq!(game.hero.pos.x, initial_x);
+    game.update_hero_movement(Faction::Player, 0.1, width, 720.0);
+    assert_eq!(game.sides[Faction::Player].hero.pos.x, initial_x);
 
-    game.hero.shot_pause = 0.0;
+    game.sides[Faction::Player].hero.shot_pause = 0.0;
     assert!(game.units[0].alive());
-    game.update_hero_movement(0.1, width, 720.0);
-    assert_eq!(game.hero.pos.x, initial_x);
+    game.update_hero_movement(Faction::Player, 0.1, width, 720.0);
+    assert_eq!(game.sides[Faction::Player].hero.pos.x, initial_x);
 
     game.units[0].health = 0.0;
-    game.update_hero_movement(0.1, width, 720.0);
-    assert!(game.hero.pos.x > initial_x);
+    game.update_hero_movement(Faction::Player, 0.1, width, 720.0);
+    assert!(game.sides[Faction::Player].hero.pos.x > initial_x);
 }
 
 #[test]
@@ -150,13 +138,13 @@ fn clan_chief_holds_position_while_attacking_the_enemy_castle() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     let width: f32 = 1280.0;
-    assert!(game.summon_hero(width, 720.0));
-    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, width) - HERO_RANGE + 1.0;
-    let initial_x: f32 = game.hero.pos.x;
+    assert!(game.summon_hero(Faction::Player, width, 720.0));
+    game.sides[Faction::Player].hero.pos.x = UnitesWar::castle_x(Faction::Enemy, width) - HERO_RANGE + 1.0;
+    let initial_x: f32 = game.sides[Faction::Player].hero.pos.x;
 
-    game.update_hero_movement(0.5, width, 720.0);
+    game.update_hero_movement(Faction::Player, 0.5, width, 720.0);
 
-    assert_eq!(game.hero.pos.x, initial_x);
+    assert_eq!(game.sides[Faction::Player].hero.pos.x, initial_x);
 }
 
 #[test]
@@ -169,8 +157,8 @@ fn clan_chief_arrow_hits_only_the_first_enemy() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(1280.0, 720.0));
-    game.hero.pos = Vec2::new(200.0, 400.0);
+    assert!(game.summon_hero(Faction::Player, 1280.0, 720.0));
+    game.sides[Faction::Player].hero.pos = Vec2::new(200.0, 400.0);
     for index in 0..5 {
         game.units.push(Unit::new(
             UnitKind::Guard,
@@ -180,10 +168,10 @@ fn clan_chief_arrow_hits_only_the_first_enemy() {
     }
     let health_before: Vec<f32> = game.units.iter().map(|unit| unit.health).collect();
 
-    assert!(game.fire_hero(1280.0));
+    assert!(game.fire_hero(Faction::Player, 1280.0));
     game.update_arrows(1.0, 1280.0, game.arrows.len());
-    assert_eq!(game.hero.aim_style, 1);
-    assert_eq!(game.hero.attack_cooldown, HERO_ATTACK_COOLDOWN);
+    assert_eq!(game.sides[Faction::Player].hero.aim_style, 1);
+    assert_eq!(game.sides[Faction::Player].hero.attack_cooldown, HERO_ATTACK_COOLDOWN);
     for (index, unit) in game.units.iter().enumerate() {
         if index == 0 {
             assert!(unit.health < health_before[index]);
@@ -192,12 +180,12 @@ fn clan_chief_arrow_hits_only_the_first_enemy() {
         }
     }
 
-    game.hero.attack_cooldown = 0.0;
-    assert!(game.fire_hero(1280.0));
-    assert_eq!(game.hero.aim_style, 2);
-    game.hero.attack_cooldown = 0.0;
-    assert!(game.fire_hero(1280.0));
-    assert_eq!(game.hero.aim_style, 0);
+    game.sides[Faction::Player].hero.attack_cooldown = 0.0;
+    assert!(game.fire_hero(Faction::Player, 1280.0));
+    assert_eq!(game.sides[Faction::Player].hero.aim_style, 2);
+    game.sides[Faction::Player].hero.attack_cooldown = 0.0;
+    assert!(game.fire_hero(Faction::Player, 1280.0));
+    assert_eq!(game.sides[Faction::Player].hero.aim_style, 0);
 }
 
 #[test]
@@ -206,11 +194,11 @@ fn clan_chief_deals_bonus_damage_to_the_enemy_castle() {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     let width: f32 = 1280.0;
-    assert!(game.summon_hero(width, 720.0));
-    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, width) - HERO_RANGE + 1.0;
+    assert!(game.summon_hero(Faction::Player, width, 720.0));
+    game.sides[Faction::Player].hero.pos.x = UnitesWar::castle_x(Faction::Enemy, width) - HERO_RANGE + 1.0;
     let health_before: f32 = game.sides[Faction::Enemy].castle.health;
 
-    assert!(game.fire_hero(width));
+    assert!(game.fire_hero(Faction::Player, width));
     game.update_arrows(1.0, 1280.0, game.arrows.len());
     assert!(
         (game.sides[Faction::Enemy].castle.health - (health_before - HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER)).abs()
@@ -219,15 +207,18 @@ fn clan_chief_deals_bonus_damage_to_the_enemy_castle() {
 }
 
 #[test]
-fn clan_chief_has_low_health_and_can_be_defeated() {
+fn clan_chief_is_frailer_than_an_ogre_and_can_be_defeated() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(1280.0, 720.0));
-    assert!(game.hero.max_health < UnitKind::Guard.stats().health);
-    assert_eq!(game.apply_hero_damage(HERO_MAX_HEALTH * 2.0, 0.1), HERO_MAX_HEALTH);
-    assert!(!game.hero.alive());
-    assert!(!game.fire_hero(1280.0));
+    assert!(game.summon_hero(Faction::Player, 1280.0, 720.0));
+    assert!(game.sides[Faction::Player].hero.max_health < UnitKind::Brute.stats().health);
+    assert_eq!(
+        game.apply_hero_damage(Faction::Player, HERO_MAX_HEALTH * 2.0, 0.1),
+        HERO_MAX_HEALTH
+    );
+    assert!(!game.sides[Faction::Player].hero.alive());
+    assert!(!game.fire_hero(Faction::Player, 1280.0));
 }
 
 #[test]
@@ -235,21 +226,21 @@ fn clan_chief_waits_for_a_target_before_firing_automatically() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(1280.0, 720.0));
+    assert!(game.summon_hero(Faction::Player, 1280.0, 720.0));
 
-    assert!(!game.fire_hero(1280.0));
-    assert_eq!(game.hero.attack_cooldown, 0.0);
-    assert_eq!(game.hero.aim_style, 0);
+    assert!(!game.fire_hero(Faction::Player, 1280.0));
+    assert_eq!(game.sides[Faction::Player].hero.attack_cooldown, 0.0);
+    assert_eq!(game.sides[Faction::Player].hero.aim_style, 0);
 
     game.units.push(Unit::new(
         UnitKind::Runner,
         Faction::Enemy,
-        game.hero.pos + Vec2::new(HERO_RANGE + 1.0, 0.0),
+        game.sides[Faction::Player].hero.pos + Vec2::new(HERO_RANGE + 1.0, 0.0),
     ));
-    assert!(!game.fire_hero(1280.0));
+    assert!(!game.fire_hero(Faction::Player, 1280.0));
 
-    game.units[0].pos.x = game.hero.pos.x + HERO_RANGE;
-    assert!(game.fire_hero(1280.0));
+    game.units[0].pos.x = game.sides[Faction::Player].hero.pos.x + HERO_RANGE;
+    assert!(game.fire_hero(Faction::Player, 1280.0));
 }
 
 #[test]
@@ -257,18 +248,18 @@ fn enemy_troops_can_attack_the_clan_chief() {
     let mut game: UnitesWar = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(1280.0, 720.0));
-    game.hero.pos = Vec2::new(300.0, 400.0);
+    assert!(game.summon_hero(Faction::Player, 1280.0, 720.0));
+    game.sides[Faction::Player].hero.pos = Vec2::new(300.0, 400.0);
     game.units
         .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(330.0, 400.0)));
     game.units[0].attack_cooldown = 0.0;
-    let health_before: f32 = game.hero.health;
+    let health_before: f32 = game.sides[Faction::Player].hero.health;
 
     game.update_units(0.0, 1280.0);
     let windup = game.units[0].attack_duration * character_sprites::hit_fraction(game.units[0].kind);
     game.update_units(windup, 1280.0);
 
-    assert!(game.hero.health < health_before);
+    assert!(game.sides[Faction::Player].hero.health < health_before);
 }
 
 #[test]
@@ -467,12 +458,12 @@ fn spell_only_damages_enemies_in_radius() {
     let enemy_health: f32 = game.units[0].health;
     let ally_health: f32 = game.units[1].health;
 
-    assert!(game.cast_spell(Vec2::new(600.0, 400.0), 1280.0, 720.0));
+    assert!(game.cast_lightning(Faction::Player, Vec2::new(600.0, 400.0)));
     assert!(game.units[0].health < enemy_health);
     assert_eq!(game.units[1].health, ally_health);
     assert_eq!(game.sides[Faction::Player].coins, 0.0);
-    assert_eq!(game.spell_cooldown, SPELL_COOLDOWN);
-    assert!(!game.cast_spell(Vec2::new(600.0, 400.0), 1280.0, 720.0));
+    assert_eq!(game.sides[Faction::Player].lightning_cooldown, SPELL_COOLDOWN);
+    assert!(!game.cast_lightning(Faction::Player, Vec2::new(600.0, 400.0)));
 }
 
 #[test]
@@ -612,12 +603,12 @@ fn progression_unlocks_units_and_chief_without_spending_experience() {
     game.sides[Faction::Player].coins = 1000.0;
     assert!(game.enqueue_player_recruit(UnitKind::Runner));
     assert!(!game.enqueue_player_recruit(UnitKind::Archer));
-    assert!(!game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    assert!(!game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     game.clan.experience[0] = 120.0;
     assert!(game.enqueue_player_recruit(UnitKind::Archer));
     assert!(!game.enqueue_player_recruit(UnitKind::Brute));
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     assert_eq!(game.clan.experience[0], HERO_UNLOCK_XP);
     game.clan.experience[0] = 360.0;
     assert!(game.enqueue_player_recruit(UnitKind::Brute));
@@ -685,7 +676,7 @@ fn armor_preserves_health_ratio_and_applies_to_future_units() {
     game.spawn_unit(Faction::Player, UnitKind::Guard, WORLD_WIDTH, WORLD_HEIGHT);
     game.units[0].health *= 0.5;
     let base = game.units[0].max_health;
-    assert!(game.buy_research(Research::Armor));
+    assert!(game.command(Order::Research(Research::Armor)));
     assert!((game.units[0].max_health - base * 1.2).abs() < 0.01);
     assert!((game.units[0].health / game.units[0].max_health - 0.5).abs() < 0.001);
     game.spawn_unit(Faction::Player, UnitKind::Guard, WORLD_WIDTH, WORLD_HEIGHT);
@@ -699,14 +690,14 @@ fn research_costs_scale_and_stop_at_three_levels() {
     game.sides[Faction::Player].coins = MAX_COINS;
     for cost in [100.0, 210.0, 320.0] {
         let coins = game.sides[Faction::Player].coins;
-        assert!(game.buy_research(Research::Weapons));
+        assert!(game.command(Order::Research(Research::Weapons)));
         assert_eq!(game.sides[Faction::Player].coins, coins - cost);
     }
     let coins = game.sides[Faction::Player].coins;
-    assert!(!game.buy_research(Research::Weapons));
+    assert!(!game.command(Order::Research(Research::Weapons)));
     assert_eq!(game.sides[Faction::Player].coins, coins);
     game.sides[Faction::Player].coins = 0.0;
-    assert!(!game.buy_research(Research::Armor));
+    assert!(!game.command(Order::Research(Research::Armor)));
 }
 
 #[test]
@@ -750,7 +741,7 @@ fn camera_transforms_spell_target_consistently_across_resolutions() {
         game.move_camera(10000.0, width, height);
         assert_eq!(game.clan.camera, WORLD_WIDTH - 960.0);
         game.move_camera(-10000.0, width, height);
-        assert_eq!(game.clan.camera, 0.0);
+        assert_eq!(game.clan.camera, CAMERA_MIN);
         game.clan.camera = 900.0;
     }
 }
@@ -777,16 +768,16 @@ fn hud_clicks_do_not_cast_selected_spell_and_field_uses_camera() {
     game.clan.panel_open = true;
     game.select_spell(Spell::Lightning);
     game.handle_war_click(Vec2::new(20.0, 20.0), 960.0, 540.0);
-    assert_eq!(game.spell_cooldown, 0.0);
+    assert_eq!(game.sides[Faction::Player].lightning_cooldown, 0.0);
     let (p, z) = UnitesWar::button_rect(0, 960.0, 540.0);
     game.handle_war_click(p + z * 0.5, 960.0, 540.0);
     assert_eq!(game.sides[Faction::Player].recruit_queue.len(), 1);
-    assert_eq!(game.spell_cooldown, 0.0);
+    assert_eq!(game.sides[Faction::Player].lightning_cooldown, 0.0);
     game.units
         .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(1200.0, 360.0)));
     game.handle_war_click(Vec2::new(400.0, 320.0), 960.0, 540.0);
     assert!(game.units[0].health < game.units[0].max_health);
-    assert_eq!(game.spell_cooldown, SPELL_COOLDOWN);
+    assert_eq!(game.sides[Faction::Player].lightning_cooldown, SPELL_COOLDOWN);
     assert!(game.clan.selected_spell.is_none());
 }
 
@@ -810,8 +801,8 @@ fn meteor_requires_xp_and_only_damages_enemies_in_area() {
     assert_eq!(game.units[0].health, brute - 170.0);
     assert_eq!(game.units[1].health, brute);
     assert_eq!(game.units[2].health, brute);
-    assert_eq!(game.sides[Faction::Enemy].castle.health, 900.0);
-    assert_eq!(game.clan.meteor_cooldown, 32.0);
+    assert_eq!(game.sides[Faction::Enemy].castle.health, CASTLE_MAX_HEALTH - 100.0);
+    assert_eq!(game.sides[Faction::Player].meteor_cooldown, 32.0);
     game.select_spell(Spell::Meteor);
     assert_eq!(game.clan.selected_spell, None);
 }
@@ -821,52 +812,55 @@ fn chief_can_recall_under_attack_enter_castle_and_return_after_30_seconds() {
     let mut game = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
-    game.hero.pos.x = 500.0;
+    game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
+    game.sides[Faction::Player].hero.pos.x = 500.0;
     game.units
         .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(520.0, 300.0)));
-    assert!(game.hero_in_combat(WORLD_WIDTH));
-    game.set_hero_direction(-1.0);
-    game.update_hero_movement(0.1, WORLD_WIDTH, WORLD_HEIGHT);
-    assert!(game.hero.pos.x < 500.0);
-    game.hero.pos.x = 140.0;
-    game.hero.health = 40.0;
+    assert!(game.hero_in_combat(Faction::Player, WORLD_WIDTH));
+    game.set_hero_direction(Faction::Player, -1.0);
+    game.update_hero_movement(Faction::Player, 0.1, WORLD_WIDTH, WORLD_HEIGHT);
+    assert!(game.sides[Faction::Player].hero.pos.x < 500.0);
+    game.sides[Faction::Player].hero.pos.x = 140.0;
+    game.sides[Faction::Player].hero.health = 40.0;
     game.update_clan(1.0);
-    assert_eq!(game.hero.health, 40.0);
-    assert!(game.hero.alive());
-    game.update_hero_movement(5.0, WORLD_WIDTH, WORLD_HEIGHT);
-    assert!(game.hero.in_castle);
-    assert!(!game.hero.alive());
-    assert_eq!(game.hero.pos.x, UnitesWar::castle_x(Faction::Player, WORLD_WIDTH));
-    assert!(!game.set_hero_direction(1.0));
-    assert_eq!(game.apply_hero_damage(100.0, 0.1), 0.0);
+    assert_eq!(game.sides[Faction::Player].hero.health, 40.0);
+    assert!(game.sides[Faction::Player].hero.alive());
+    game.update_hero_movement(Faction::Player, 5.0, WORLD_WIDTH, WORLD_HEIGHT);
+    assert!(game.sides[Faction::Player].hero.in_castle);
+    assert!(!game.sides[Faction::Player].hero.alive());
+    assert_eq!(
+        game.sides[Faction::Player].hero.pos.x,
+        UnitesWar::castle_x(Faction::Player, WORLD_WIDTH)
+    );
+    assert!(!game.set_hero_direction(Faction::Player, 1.0));
+    assert_eq!(game.apply_hero_damage(Faction::Player, 100.0, 0.1), 0.0);
     game.update_clan(29.0);
-    assert!(!game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    assert!(!game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     game.update_clan(1.0);
-    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
-    assert_eq!(game.hero.health, HERO_MAX_HEALTH);
+    assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
+    assert_eq!(game.sides[Faction::Player].hero.health, HERO_MAX_HEALTH);
 }
 
 #[test]
 fn fury_doubles_hero_damage_and_expires() {
     let mut game = UnitesWar::new();
     game.start_battle();
-    assert!(!game.cast_fury());
+    assert!(!game.cast_fury(Faction::Player));
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
-    let x = game.hero.pos.x + 50.0;
+    game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
+    let x = game.sides[Faction::Player].hero.pos.x + 50.0;
     game.units
         .push(Unit::new(UnitKind::Brute, Faction::Enemy, Vec2::new(x, 280.0)));
-    assert!(game.cast_fury());
-    assert!(!game.cast_fury());
+    assert!(game.cast_fury(Faction::Player));
+    assert!(!game.cast_fury(Faction::Player));
     let brute = UnitKind::Brute.stats().health;
-    game.fire_hero(WORLD_WIDTH);
+    game.fire_hero(Faction::Player, WORLD_WIDTH);
     assert_eq!(game.units[0].health, brute);
     game.update_arrows(1.0, WORLD_WIDTH, game.arrows.len());
     assert_eq!(game.units[0].health, brute - HERO_DAMAGE * 2.0);
     game.update_clan(8.0);
-    assert_eq!(game.clan.fury_time, 0.0);
-    assert!(game.clan.fury_cooldown > 0.0);
+    assert_eq!(game.sides[Faction::Player].fury_time, 0.0);
+    assert!(game.sides[Faction::Player].fury_cooldown > 0.0);
 }
 
 #[test]
@@ -924,7 +918,7 @@ fn restart_preserves_preferences_and_clears_battle_progress() {
     assert_eq!(game.clan.experience, [0.0; 2]);
     assert_eq!(game.sides[Faction::Player].research, [0; 2]);
     assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
-    assert_eq!(game.clan.camera, 0.0);
+    assert_eq!(game.clan.camera, CAMERA_MIN);
     assert!(!game.clan.paused);
     assert!(game.clan.selected_spell.is_none());
     assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
@@ -983,7 +977,7 @@ fn a_recruited_army_can_complete_a_battle() {
                 UnitKind::Guard
             };
             game.enqueue_player_recruit(kind);
-            game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
+            game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
         }
         game.update_battle(0.05, WORLD_WIDTH, WORLD_HEIGHT);
         game.align_forest_units();
@@ -1008,13 +1002,13 @@ fn hero_arrow_does_not_continue_into_castle_behind_target() {
     let mut game = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
+    game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
     let x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH);
-    game.hero.pos = Vec2::new(x - 150.0, 300.0);
+    game.sides[Faction::Player].hero.pos = Vec2::new(x - 150.0, 300.0);
     game.units
         .push(Unit::new(UnitKind::Guard, Faction::Enemy, Vec2::new(x - 80.0, 300.0)));
     let castle_health = game.sides[Faction::Enemy].castle.health;
-    assert!(game.fire_hero(WORLD_WIDTH));
+    assert!(game.fire_hero(Faction::Player, WORLD_WIDTH));
     game.update_arrows(2.0, WORLD_WIDTH, game.arrows.len());
     assert!(game.units[0].health < game.units[0].max_health);
     assert_eq!(game.sides[Faction::Enemy].castle.health, castle_health);
@@ -1026,17 +1020,17 @@ fn hero_recall_cooldown_freezes_when_paused_and_clears_on_restart() {
     let mut game = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
-    game.set_hero_direction(-1.0);
-    game.update_hero_movement(10.0, WORLD_WIDTH, WORLD_HEIGHT);
+    game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
+    game.set_hero_direction(Faction::Player, -1.0);
+    game.update_hero_movement(Faction::Player, 10.0, WORLD_WIDTH, WORLD_HEIGHT);
     game.clan.paused = true;
     game.update_battle(40.0, WORLD_WIDTH, WORLD_HEIGHT);
-    assert_eq!(game.clan.hero_respawn, 0.0);
-    assert!(!game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    assert_eq!(game.sides[Faction::Player].hero_respawn, 0.0);
+    assert!(!game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     game.reset();
-    assert!(!game.hero.in_castle);
-    assert!(!game.hero.summoned);
-    assert_eq!(game.clan.hero_respawn, 0.0);
+    assert!(!game.sides[Faction::Player].hero.in_castle);
+    assert!(!game.sides[Faction::Player].hero.summoned);
+    assert_eq!(game.sides[Faction::Player].hero_respawn, 0.0);
 }
 
 #[test]
@@ -1044,13 +1038,13 @@ fn defeated_hero_still_requires_30_seconds_before_resummoning() {
     let mut game = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
-    game.apply_hero_damage(HERO_MAX_HEALTH, 0.1);
+    game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
+    game.apply_hero_damage(Faction::Player, HERO_MAX_HEALTH, 0.1);
     game.update_clan(29.99);
-    assert!(!game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
+    assert!(!game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     game.update_clan(0.02);
-    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
-    assert_eq!(game.hero.health, HERO_MAX_HEALTH);
+    assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
+    assert_eq!(game.sides[Faction::Player].hero.health, HERO_MAX_HEALTH);
 }
 
 #[test]
@@ -1127,7 +1121,8 @@ fn overlapping_reinforcements_separate_when_front_enters_combat() {
 #[test]
 fn enemy_reinforcements_hold_the_line_on_every_difficulty() {
     for difficulty in Difficulty::ALL {
-        for front_kind in UnitKind::ALL {
+        // Archers take no room in the line: see `archers_never_block_the_line`.
+        for front_kind in UnitKind::ALL.into_iter().filter(|&kind| kind != UnitKind::Archer) {
             let mut game = UnitesWar::new();
             game.clan.difficulty = difficulty;
             game.units
@@ -1148,6 +1143,29 @@ fn enemy_reinforcements_hold_the_line_on_every_difficulty() {
             game.update_units(0.01, WORLD_WIDTH);
             assert!((game.units[1].pos.x - previous).abs() < 0.001);
         }
+    }
+}
+
+#[test]
+fn archers_never_block_the_line() {
+    for faction in [Faction::Player, Faction::Enemy] {
+        let d = faction.direction();
+        let mut game = UnitesWar::new();
+        // Two archers stacked, a runner close behind them and nobody ahead.
+        for (kind, x) in [
+            (UnitKind::Archer, 1200.0),
+            (UnitKind::Archer, 1200.0),
+            (UnitKind::Runner, 1200.0 - d * 20.0),
+        ] {
+            game.units.push(Unit::new(kind, faction, Vec2::new(x, 300.0)));
+        }
+        let runner = game.units[2].pos.x;
+        game.update_units(0.5, WORLD_WIDTH);
+        assert!((game.units[2].pos.x - runner) * d > 0.0, "{faction:?}: the runner walks on");
+        assert_eq!(
+            game.units[0].pos.x, game.units[1].pos.x,
+            "{faction:?}: archers may share a spot"
+        );
     }
 }
 
@@ -1177,16 +1195,17 @@ fn chief_solo_siege(use_fury: bool) -> UnitesWar {
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
     game.enemy_think_timer = 1.0e9;
-    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
-    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - CASTLE_ATTACK_RANGE - 5.0;
+    assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
+    game.sides[Faction::Player].hero.pos.x =
+        UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - CASTLE_ATTACK_RANGE - 5.0;
     let mut fury_used = false;
     for _ in 0..(120 * 60) {
-        if use_fury && !fury_used && game.enemy_castle_in_hero_range(WORLD_WIDTH) {
-            fury_used = game.cast_fury();
+        if use_fury && !fury_used && game.rival_castle_in_hero_range(Faction::Player, WORLD_WIDTH) {
+            fury_used = game.cast_fury(Faction::Player);
         }
         game.update_battle(1.0 / 60.0, WORLD_WIDTH, WORLD_HEIGHT);
         game.align_forest_units();
-        if game.state != BattleState::Playing || !game.hero.alive() {
+        if game.state != BattleState::Playing || !game.sides[Faction::Player].hero.alive() {
             break;
         }
     }
@@ -1199,7 +1218,7 @@ fn chief_alone_cannot_raze_an_undefended_tower() {
     for use_fury in [false, true] {
         let game = chief_solo_siege(use_fury);
         assert_eq!(game.state, BattleState::Playing, "fury: {use_fury}");
-        assert!(!game.hero.alive());
+        assert!(!game.sides[Faction::Player].hero.alive());
         assert!(game.sides[Faction::Enemy].castle.health > 0.0);
         // The chief still matters: a lone siege removes a large share of the tower.
         assert!(game.sides[Faction::Enemy].castle.health < CASTLE_MAX_HEALTH * 0.5);
@@ -1211,11 +1230,11 @@ fn fury_boosts_damage_to_troops_but_not_to_towers() {
     let mut game = UnitesWar::new();
     game.start_battle();
     game.clan.experience[0] = HERO_UNLOCK_XP;
-    assert!(game.summon_hero(WORLD_WIDTH, WORLD_HEIGHT));
-    game.hero.pos.x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - HERO_RANGE + 1.0;
-    assert!(game.cast_fury());
+    assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
+    game.sides[Faction::Player].hero.pos.x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - HERO_RANGE + 1.0;
+    assert!(game.cast_fury(Faction::Player));
     let health_before = game.sides[Faction::Enemy].castle.health;
-    assert!(game.fire_hero(WORLD_WIDTH));
+    assert!(game.fire_hero(Faction::Player, WORLD_WIDTH));
     game.update_arrows(1.0, WORLD_WIDTH, game.arrows.len());
     assert!(
         (health_before - game.sides[Faction::Enemy].castle.health - HERO_DAMAGE * HERO_TOWER_DAMAGE_MULTIPLIER).abs()
@@ -1270,9 +1289,42 @@ fn research_cannot_be_bought_while_paused() {
     game.start_battle();
     game.sides[Faction::Player].coins = 1000.0;
     game.clan.paused = true;
-    assert!(!game.buy_research(Research::Weapons));
+    assert!(!game.command(Order::Research(Research::Weapons)));
     assert_eq!(game.sides[Faction::Player].coins, 1000.0);
     assert_eq!(game.sides[Faction::Player].research, [0; 2]);
     game.clan.paused = false;
-    assert!(game.buy_research(Research::Weapons));
+    assert!(game.command(Order::Research(Research::Weapons)));
+}
+
+#[test]
+fn a_finished_battle_banks_renown_and_the_next_battle_uses_it() {
+    let mut game = UnitesWar::new();
+    game.start_battle();
+    game.clan.reputation = 20;
+    game.sides[Faction::Enemy].castle.health = 0.0;
+    game.update_battle(0.016, WORLD_WIDTH, WORLD_HEIGHT);
+    assert_eq!(game.state, BattleState::Victory);
+    let report = game
+        .report
+        .as_ref()
+        .expect("the end screen shows what the battle earned");
+    // Kills, the battle, a Warrior victory, the first one, an intact tower.
+    assert_eq!((report.before, report.after), (0, 20 + 5 + 40 + 50 + 15));
+    assert!(report.ranked_up());
+    assert_eq!(game.profile.reputation, 130);
+    assert_eq!(game.profile.victories, [0, 1, 0]);
+
+    // A click right as the battle ends does not skip the end screen.
+    let click = Vec2::new(10.0, 10.0);
+    game.handle_war_click(click, HUD_BASE_WIDTH, HUD_BASE_HEIGHT);
+    assert_eq!(game.state, BattleState::Victory);
+    game.report.as_mut().unwrap().shown = END_SCREEN_INPUT_DELAY;
+    game.handle_war_click(click, HUD_BASE_WIDTH, HUD_BASE_HEIGHT);
+    assert_eq!(game.state, BattleState::Playing);
+    assert!(game.report.is_none());
+
+    // The new rank's bonus applies to the player only.
+    assert_eq!(game.profile.reputation, 130);
+    assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS + 30.0);
+    assert_eq!(game.sides[Faction::Enemy].coins, STARTING_COINS);
 }

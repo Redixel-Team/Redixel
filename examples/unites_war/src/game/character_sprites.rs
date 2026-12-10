@@ -27,13 +27,33 @@ mod ogre {
     use super::SpriteData;
     include!("../../assets/ogro/frames.rs");
 }
+mod knight {
+    use super::SpriteData;
+    include!("../../assets/cavaleiro_javali/frames.rs");
+}
 mod hero {
     use super::SpriteData;
     include!("../../assets/arqueiro_heroi/frames.rs");
 }
+mod mage {
+    use super::SpriteData;
+    include!("../../assets/mago/frames.rs");
+}
 
-pub(super) const HERO_ATTACK_SECONDS: f32 = hero::DATA.attack_seconds;
-pub(super) const HERO_HIT_FRACTION: f32 = hero::DATA.hit_fraction;
+fn hero_data(kind: HeroKind) -> &'static SpriteData {
+    match kind {
+        HeroKind::Archer => &hero::DATA,
+        HeroKind::Mage => &mage::DATA,
+    }
+}
+
+pub(super) fn hero_attack_seconds(kind: HeroKind) -> f32 {
+    hero_data(kind).attack_seconds
+}
+
+pub(super) fn hero_hit_fraction(kind: HeroKind) -> f32 {
+    hero_data(kind).hit_fraction
+}
 
 fn unit_data(kind: UnitKind) -> Option<&'static SpriteData> {
     match kind {
@@ -41,6 +61,7 @@ fn unit_data(kind: UnitKind) -> Option<&'static SpriteData> {
         UnitKind::Guard => Some(&guard::DATA),
         UnitKind::Archer => Some(&archer::DATA),
         UnitKind::Brute => Some(&ogre::DATA),
+        UnitKind::Knight => Some(&knight::DATA),
     }
 }
 
@@ -136,7 +157,9 @@ pub(super) struct ArmySprites {
     archer: CharacterSprites,
     guard:  CharacterSprites,
     ogre:   CharacterSprites,
+    knight: CharacterSprites,
     hero:   CharacterSprites,
+    mage:   CharacterSprites,
 }
 
 impl ArmySprites {
@@ -145,7 +168,9 @@ impl ArmySprites {
             archer: CharacterSprites::load(ctx, &archer::DATA),
             guard:  CharacterSprites::load(ctx, &guard::DATA),
             ogre:   CharacterSprites::load(ctx, &ogre::DATA),
+            knight: CharacterSprites::load(ctx, &knight::DATA),
             hero:   CharacterSprites::load(ctx, &hero::DATA),
+            mage:   CharacterSprites::load(ctx, &mage::DATA),
         }
     }
 
@@ -155,6 +180,14 @@ impl ArmySprites {
             UnitKind::Guard => Some(&self.guard),
             UnitKind::Archer => Some(&self.archer),
             UnitKind::Brute => Some(&self.ogre),
+            UnitKind::Knight => Some(&self.knight),
+        }
+    }
+
+    fn hero(&self, kind: HeroKind) -> &CharacterSprites {
+        match kind {
+            HeroKind::Archer => &self.hero,
+            HeroKind::Mage => &self.mage,
         }
     }
 }
@@ -199,27 +232,39 @@ impl UnitesWar {
         true
     }
 
-    pub(super) fn draw_blender_hero(&self, ctx: &mut dyn GameContext<Action>, foot: Vec2, scale: f32) -> bool {
+    pub(super) fn draw_blender_hero(
+        &self,
+        ctx: &mut dyn GameContext<Action>,
+        faction: Faction,
+        foot: Vec2,
+        scale: f32,
+    ) -> bool {
         let Some(army) = &self.army_sprites else { return false };
-        let texture = army.hero.texture(
-            self.hero.animation_time,
-            self.hero.moving,
-            self.hero.attack_animation,
-            HERO_ATTACK_ANIMATION,
+        let sprites = army.hero(self.hero_kind(faction));
+        let hero = self.hero(faction);
+        let texture = sprites.texture(
+            hero.animation_time,
+            hero.moving,
+            hero.attack_animation,
+            self.hero_attack_animation(faction),
             HERO_MOVE_SPEED,
             HERO_SIZE.y,
         );
-        let direction = if self.hero.moving && self.hero.attack_animation <= 0.0 {
-            self.hero.move_direction
+        // Faces the rival tower, or home while walking back.
+        let direction = if hero.moving && hero.attack_animation <= 0.0 {
+            hero.move_direction * faction.direction()
         } else {
-            1.0
+            faction.direction()
         };
-        let tint = if self.hero.hit_flash > 0.0 {
+        // The same warm tint as the enemy's troops.
+        let tint = if hero.hit_flash > 0.0 {
             Color::rgb(1.0, 0.42, 0.28)
+        } else if faction == Faction::Enemy {
+            Color::rgb(1.0, 0.68, 0.52)
         } else {
             Color::WHITE
         };
-        army.hero.draw(ctx, foot, HERO_SIZE.y * scale, direction, texture, tint);
+        sprites.draw(ctx, foot, HERO_SIZE.y * scale, direction, texture, tint);
         true
     }
 
@@ -235,8 +280,26 @@ impl UnitesWar {
             return self.draw_runner_portrait(ctx, foot, height * 1.4);
         }
         let Some(army) = &self.army_sprites else { return false };
-        let sprites = if is_hero { Some(&army.hero) } else { army.unit(kind) };
+        let sprites = if is_hero {
+            Some(army.hero(self.clan.hero_kind))
+        } else {
+            army.unit(kind)
+        };
         let Some(sprites) = sprites else { return false };
+        sprites.draw(ctx, foot, height, 1.0, sprites.idle[0], Color::WHITE);
+        true
+    }
+
+    /// A hero's first idle frame, standing on `foot`, for the hero choice.
+    pub(super) fn draw_hero_portrait(
+        &self,
+        ctx: &mut dyn GameContext<Action>,
+        foot: Vec2,
+        height: f32,
+        kind: HeroKind,
+    ) -> bool {
+        let Some(army) = &self.army_sprites else { return false };
+        let sprites = army.hero(kind);
         sprites.draw(ctx, foot, height, 1.0, sprites.idle[0], Color::WHITE);
         true
     }
@@ -248,21 +311,51 @@ impl UnitesWar {
         self.clan.camera = 240.0;
         self.enemy_think_timer = 30.0;
         for (faction, front) in [(Faction::Player, 560.0), (Faction::Enemy, 810.0)] {
-            for (i, kind) in [UnitKind::Runner, UnitKind::Guard, UnitKind::Brute, UnitKind::Archer]
-                .into_iter()
-                .enumerate()
+            for (i, kind) in [
+                UnitKind::Knight,
+                UnitKind::Runner,
+                UnitKind::Guard,
+                UnitKind::Brute,
+                UnitKind::Archer,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 self.units.push(Unit::new(
                     kind,
                     faction,
-                    Vec2::new(front - faction.direction() * i as f32 * 70.0, 0.0),
+                    Vec2::new(front - faction.direction() * i as f32 * 62.0, 0.0),
                 ));
             }
         }
-        self.summon_hero(WORLD_WIDTH, WORLD_HEIGHT);
-        self.hero.pos.x = 280.0;
+        self.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
+        self.sides[Faction::Player].hero.pos.x = 280.0;
+        // A level is waiting, to show the hero's upgrade choices.
+        self.gain_hero_xp(Faction::Player, HeroGrowth::xp_to_next(1));
         self.align_forest_units();
-        self.clan.notice = "TESTE DAS TROPAS: F8 REINICIA | ESPACO PAUSA | C ABRE COMANDOS DO HEROI".into();
+        self.clan.notice = "TESTE DAS TROPAS: F8 REINICIA | ESPACO PAUSA | A/D MOVEM A CAMERA".into();
+        self.clan.notice_time = 12.0;
+    }
+
+    /// The two chiefs walk into each other in the middle of the valley; the
+    /// rival is the other kind, so both sets of art are on screen.
+    pub(super) fn start_chiefs_test(&mut self) {
+        self.start_battle();
+        self.clan.rival_hero_kind = match self.clan.hero_kind {
+            HeroKind::Archer => HeroKind::Mage,
+            HeroKind::Mage => HeroKind::Archer,
+        };
+        self.clan.experience = [HERO_UNLOCK_XP; 2];
+        // The enemy AI stays out of it.
+        self.enemy_think_timer = f32::INFINITY;
+        let middle = WORLD_WIDTH * 0.5;
+        for (faction, x) in [(Faction::Player, middle - 220.0), (Faction::Enemy, middle + 220.0)] {
+            self.issue(faction, Order::SummonHero);
+            self.hero_mut(faction).pos.x = x;
+        }
+        self.align_forest_units();
+        self.clan.camera = middle - 480.0;
+        self.clan.notice = "TESTE DOS CHEFES: W GRITO | Q RAIO | A/D MOVEM A CAMERA".into();
         self.clan.notice_time = 12.0;
     }
 }
@@ -283,7 +376,14 @@ mod tests {
 
     #[test]
     fn embedded_models_have_alpha_and_distinct_motion_frames() {
-        for data in [&archer::DATA, &guard::DATA, &ogre::DATA, &hero::DATA] {
+        for data in [
+            &archer::DATA,
+            &guard::DATA,
+            &ogre::DATA,
+            &knight::DATA,
+            &hero::DATA,
+            &mage::DATA,
+        ] {
             for png in data.idle.iter().chain(data.run).chain(data.attack) {
                 assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
                 assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), data.pixels);
@@ -304,7 +404,14 @@ mod tests {
 
     #[test]
     fn attacks_override_running_and_show_the_release_frame_at_the_damage_event() {
-        for data in [&archer::DATA, &guard::DATA, &ogre::DATA, &hero::DATA] {
+        for data in [
+            &archer::DATA,
+            &guard::DATA,
+            &ogre::DATA,
+            &knight::DATA,
+            &hero::DATA,
+            &mage::DATA,
+        ] {
             let sprites = sprites(data);
             let duration = 0.6;
             let before = sprites.attack_frame(duration * (1.0 - data.hit_fraction) + 0.001, duration);
@@ -328,7 +435,14 @@ mod tests {
 
     #[test]
     fn both_factions_and_retreating_heroes_keep_their_feet_at_the_ground_anchor() {
-        for data in [&archer::DATA, &guard::DATA, &ogre::DATA, &hero::DATA] {
+        for data in [
+            &archer::DATA,
+            &guard::DATA,
+            &ogre::DATA,
+            &knight::DATA,
+            &hero::DATA,
+            &mage::DATA,
+        ] {
             let sprites = sprites(data);
             for height in [30.0, 49.0, 122.0] {
                 for direction in [-1.0, 1.0] {
@@ -349,10 +463,12 @@ mod tests {
             archer: sprites(&archer::DATA),
             guard:  sprites(&guard::DATA),
             ogre:   sprites(&ogre::DATA),
+            knight: sprites(&knight::DATA),
             hero:   sprites(&hero::DATA),
+            mage:   sprites(&mage::DATA),
         });
         game.start_army_test();
-        assert!(game.hero.alive());
+        assert!(game.sides[Faction::Player].hero.alive());
         for faction in [Faction::Player, Faction::Enemy] {
             for kind in UnitKind::ALL {
                 assert!(game.units.iter().any(|u| u.kind == kind && u.faction == faction));
@@ -361,6 +477,6 @@ mod tests {
         let handles = game.army_sprites.as_ref().unwrap().hero.attack.clone();
         game.start_battle();
         assert_eq!(game.army_sprites.as_ref().unwrap().hero.attack, handles);
-        assert!(!game.hero.attack_pending);
+        assert!(!game.sides[Faction::Player].hero.attack_pending);
     }
 }

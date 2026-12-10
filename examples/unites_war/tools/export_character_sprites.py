@@ -1,7 +1,7 @@
 """Export saved troop/hero actions as transparent, ground-anchored game frames.
 
 blender -b <source.blend> --python-exit-code 1 --python <this file> -- --group troops
-Use --group hero for the hooded hero. Source files are never saved or rebuilt.
+Use --group hero for the hooded hero and --group mage for the ash mage. Source files are never saved or rebuilt.
 """
 
 import argparse
@@ -16,13 +16,18 @@ from mathutils import Matrix, Vector
 
 HERE = Path(__file__).resolve().parent
 V = Vector
+# The mage was animated facing the preview camera; this turn shows him
+# running toward the export camera's right, three quarters to the viewer.
+MAGE_YAW = .7
+# group: (scene, [(root, action prefix, output folder, body height, yaw)])
 MODELS = {
-    'troops': [
+    'troops': ('Unites War - Tropas animadas', [
         ('Goblin Arqueiro - Goblin Saqueador', 'Arqueiro', 'goblin_arqueiro', 3.2, 0),
         ('Goblin Guardiao - Goblin Saqueador', 'Guardiao', 'goblin_guardiao', 3.2, 0),
         ('Ogro - Corpo novo', 'Ogro', 'ogro', 5.26, 0),
-    ],
-    'hero': [('Heroi Arqueiro', 'Heroi', 'arqueiro_heroi', 3.42, -math.pi / 2)],
+    ]),
+    'hero': ('Heroi Arqueiro - Vigia Sombrio', [('Heroi Arqueiro', 'Heroi', 'arqueiro_heroi', 3.42, -math.pi / 2)]),
+    'mage': ('Mago das Cinzas', [('Mago animado', 'Mago', 'mago', 2.96, MAGE_YAW)]),
 }
 
 
@@ -107,7 +112,8 @@ def main():
     args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
     source = Path(bpy.data.filepath)
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
-    scene = bpy.data.scenes['Unites War - Tropas animadas' if args.group == 'troops' else 'Heroi Arqueiro - Vigia Sombrio']
+    scene_name, models = MODELS[args.group]
+    scene = bpy.data.scenes[scene_name]
     bpy.context.window.scene = scene
     camera = bpy.data.objects.new('Export - Camera', bpy.data.cameras.new('Export - Camera'))
     scene.collection.objects.link(camera)
@@ -155,7 +161,7 @@ def main():
         ob.location = position
         ob.rotation_euler = (V((0, 0, 2)) - ob.location).to_track_quat('-Z', 'Y').to_euler()
 
-    for root_name, prefix, directory, body_height, yaw in MODELS[args.group]:
+    for root_name, prefix, directory, body_height, yaw in models:
         root = scene.objects[root_name]
         root.location = (0, 0, 0)
         root.rotation_euler.z = yaw

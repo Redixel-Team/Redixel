@@ -1,9 +1,9 @@
 {
-  "source_sha256": "503be44ce7a7f3999e4307ff54e3e16f059b91ccb3bf2ee09cb4b2ce61490d04",
+  "source_sha256": "599d85c59c4b840aafacb2ea1bcbbe14d9fa00482ec4c40f0f22ad9fc8795306",
   "blender_version": "5.2.1 LTS",
   "size": 192,
   "anchor_uv": [
-    0.3807157342813158,
+    0.380548324881712,
     0.9458369422159203
   ],
   "canvas_height_ratio": 1.2420152311245187,

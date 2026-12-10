@@ -1,5 +1,8 @@
 use super::*;
 
+/// Damage of one cannonball to everyone in its blast.
+const CANNON_DAMAGE: f32 = 20.0;
+
 include!("../../assets/cannon/frames.rs");
 const BALL_SPEED: f32 = 330.0;
 pub(super) const BLAST_RADIUS: f32 = 55.0;
@@ -63,8 +66,14 @@ impl UnitesWar {
             .filter(|u| u.faction != faction && u.alive() && (u.pos.x - x).abs() <= CASTLE_ATTACK_RANGE)
             .map(|u| u.pos)
             .collect();
-        if faction == Faction::Enemy && self.hero.alive() && (self.hero.pos.x - x).abs() <= CASTLE_ATTACK_RANGE {
-            targets.push(self.hero.pos);
+        let chief = self.hero(faction.opposite());
+        if chief.alive() && (chief.pos.x - x).abs() <= CASTLE_ATTACK_RANGE {
+            targets.push(chief.pos);
+        }
+        if let Some(pos) = self.spider_at(faction.opposite())
+            && (pos.x - x).abs() <= CASTLE_ATTACK_RANGE
+        {
+            targets.push(pos);
         }
         targets.sort_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()));
         let pivot = Self::cannon_pivot(faction, width);
@@ -98,7 +107,7 @@ impl UnitesWar {
                 pos: muzzle,
                 destination: impact,
                 faction,
-                damage: 13.0,
+                damage: CANNON_DAMAGE,
                 radius: BLAST_RADIUS + 15.0 * castle.upgrades[TowerUpgrade::BlastArea.index()] as f32,
             });
         }
@@ -124,12 +133,19 @@ impl UnitesWar {
                     self.apply_damage(index, ball.damage, 0.18);
                 }
             }
-            if ball.faction == Faction::Enemy
-                && self.hero.alive()
-                && (self.hero.pos - ball.destination).length() <= ball.radius
-            {
-                self.apply_hero_damage(ball.damage, 0.18);
+            let rival = ball.faction.opposite();
+            if self.hero(rival).alive() && (self.hero(rival).pos - ball.destination).length() <= ball.radius {
+                self.apply_hero_damage(rival, ball.damage, 0.18);
             }
+            // The spider is wide: a shell anywhere near its body hits it.
+            let rival = ball.faction.opposite();
+            if self
+                .spider_at(rival)
+                .is_some_and(|pos| (pos - ball.destination).length() <= ball.radius + spider::SPIDER_SIZE.x * 0.4)
+            {
+                self.damage_spider(rival, ball.damage, 0.18);
+            }
+            self.kick(ball.destination.x, 0.16, 0.0, Some(Sfx::Explosion));
             self.effects.push(AttackEffect {
                 start:    ball.destination,
                 end:      ball.destination,
@@ -203,12 +219,12 @@ mod tests {
         assert_eq!(game.units[0].health, health[0]);
         game.update_cannonballs(flight * 0.5 + 0.001, 1);
         assert!(game.cannonballs.is_empty());
-        assert_eq!(game.units[0].health, health[0] - 13.0);
-        assert_eq!(game.units[1].health, health[1] - 13.0);
+        assert_eq!(game.units[0].health, health[0] - CANNON_DAMAGE);
+        assert_eq!(game.units[1].health, health[1] - CANNON_DAMAGE);
         assert_eq!(game.units[2].health, health[2]);
         assert_eq!(game.units[3].health, health[3]);
         game.update_cannonballs(1.0, 0);
-        assert_eq!(game.units[0].health, health[0] - 13.0);
+        assert_eq!(game.units[0].health, health[0] - CANNON_DAMAGE);
     }
 
     #[test]
@@ -249,7 +265,7 @@ mod tests {
         let newcomer = game.units[1].health;
         game.update_cannonballs(2.0, 1);
         assert_eq!(game.units[0].health, before);
-        assert_eq!(game.units[1].health, newcomer - 13.0);
+        assert_eq!(game.units[1].health, newcomer - CANNON_DAMAGE);
     }
 
     #[test]
@@ -257,18 +273,18 @@ mod tests {
         let mut game = UnitesWar::new();
         game.sides[Faction::Enemy].castle.upgrades[TowerUpgrade::BlastArea.index()] = 2;
         let x = UnitesWar::castle_x(Faction::Enemy, WORLD_WIDTH) - 170.0;
-        game.hero.summoned = true;
-        game.hero.pos = Vec2::new(x, UnitesWar::ground_at(x) - 20.0);
+        game.sides[Faction::Player].hero.summoned = true;
+        game.sides[Faction::Player].hero.pos = Vec2::new(x, UnitesWar::ground_at(x) - 20.0);
         add(&mut game, Faction::Player, x - 20.0);
         add(&mut game, Faction::Enemy, x);
         let troop = game.units[0].health;
         let ally = game.units[1].health;
         game.update_castle_attack(Faction::Enemy, 0.0, WORLD_WIDTH);
-        assert_eq!(game.cannonballs[0].destination, game.hero.pos);
-        assert_eq!(game.hero.health, HERO_MAX_HEALTH);
+        assert_eq!(game.cannonballs[0].destination, game.sides[Faction::Player].hero.pos);
+        assert_eq!(game.sides[Faction::Player].hero.health, HERO_MAX_HEALTH);
         game.update_cannonballs(2.0, 1);
-        assert_eq!(game.hero.health, HERO_MAX_HEALTH - 13.0);
-        assert_eq!(game.units[0].health, troop - 13.0);
+        assert_eq!(game.sides[Faction::Player].hero.health, HERO_MAX_HEALTH - CANNON_DAMAGE);
+        assert_eq!(game.units[0].health, troop - CANNON_DAMAGE);
         assert_eq!(game.units[1].health, ally);
     }
 
@@ -283,7 +299,7 @@ mod tests {
         assert_eq!(game.cannonballs.len(), 1);
         assert_eq!(game.units[0].health, health);
         game.update_battle(0.5, WORLD_WIDTH, WORLD_HEIGHT);
-        assert_eq!(game.units[0].health, health - 13.0);
+        assert_eq!(game.units[0].health, health - CANNON_DAMAGE);
         game.reset();
         add(&mut game, Faction::Enemy, 500.0);
         game.update_castle_attack(Faction::Player, 1.0, WORLD_WIDTH);
@@ -376,7 +392,7 @@ mod tests {
         game.update_castle_attack(Faction::Player, 2.0, WORLD_WIDTH);
         assert_eq!(game.cannonballs[0].radius, 70.0);
         game.update_cannonballs(2.0, 1);
-        assert_eq!(game.units[1].health, health - 13.0);
+        assert_eq!(game.units[1].health, health - CANNON_DAMAGE);
         assert_eq!(
             game.effects.last().unwrap().kind,
             AttackEffectKind::CannonImpact { radius: 70.0 }

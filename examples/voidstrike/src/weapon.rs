@@ -284,6 +284,7 @@ pub struct Split {
 /// - `well`: pulls enemies in rather than hitting them.
 /// - `charged`: swallows enemy bullets unharmed.
 /// - `forks`: how many more of it there are once it splits in flight, if it does.
+/// - `owner`: which ship fired it, of those in [`World::players`](crate::world::World::players).
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -314,6 +315,7 @@ pub struct Bullet {
     pub forks:        u32,
     pub struck:       Vec<u32>,
     pub destroyed:    bool,
+    pub owner:        usize,
 }
 
 impl Bullet {
@@ -353,6 +355,7 @@ impl Bullet {
             forks: 0,
             struck: Vec::new(),
             destroyed: false,
+            owner: 0,
         }
     }
 

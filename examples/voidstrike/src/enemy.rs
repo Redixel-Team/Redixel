@@ -452,6 +452,7 @@ impl Ailment {
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
+/// - `slayer`: which ship last hurt it, of those in [`World::players`](crate::world::World::players).
 pub struct Enemy {
     pub id:           u32,
     pub kind:         EnemyKind,
@@ -488,6 +489,7 @@ pub struct Enemy {
     calm:             f32,
     volley:           u32,
     summoned:         bool,
+    pub slayer:       usize,
 }
 
 impl Enemy {
@@ -514,6 +516,7 @@ impl Enemy {
             venom_time: 0.0,
             fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
+            slayer: 0,
             mode: Mode::Roam,
             aim: Vec2::X,
             phase: 1,

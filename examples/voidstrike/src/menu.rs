@@ -331,7 +331,7 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
         canvas.text_centered("THE GALAXY IS SAFE", MID, 282.0, Style::Fine, Color::WHITE);
     }
     canvas.text_centered(&format!("SCORE {}", world.score), MID, 315.0, Style::Medium, Color::WHITE);
-    let mut summary: String = format!("{} - WAVE {}", world.loadout.ship.name(), world.wave);
+    let mut summary: String = format!("{} - WAVE {}", world.players[0].loadout.ship.name(), world.wave);
     if let Some(voyage) = &world.voyage {
         summary = format!("{summary} - {}", voyage.sector.title());
     }

@@ -447,20 +447,30 @@ impl Arena {
 /// Travelling distance from every cell to one target, so any number of enemies can
 /// find their way around the walls from a single search.
 pub struct FlowField {
-    target:   (i32, i32),
+    targets:  Vec<(i32, i32)>,
     distance: Vec<u32>,
 }
 
 impl FlowField {
     /// Searches outward from `target` across every reachable cell of `arena`.
     pub fn new(arena: &Arena, target: Vec2) -> Self {
-        let start: (i32, i32) = Arena::cell_of(target);
+        Self::toward(arena, &[target])
+    }
+
+    /// Searches outward from every one of `targets` at once, so that the way
+    /// from anywhere leads to the nearest of them.
+    pub fn toward(arena: &Arena, targets: &[Vec2]) -> Self {
+        let cells: Vec<(i32, i32)> = targets.iter().map(|t: &Vec2| Arena::cell_of(*t)).collect();
         let mut distance: Vec<u32> = vec![u32::MAX; COLS * ROWS];
         let mut frontier: VecDeque<(i32, i32)> = VecDeque::new();
 
-        if let Some(index) = Arena::cell_index(start.0, start.1) {
-            distance[index] = 0;
-            frontier.push_back(start);
+        for &(col, row) in &cells {
+            if let Some(index) = Arena::cell_index(col, row)
+                && distance[index] == u32::MAX
+            {
+                distance[index] = 0;
+                frontier.push_back((col, row));
+            }
         }
 
         while let Some((col, row)) = frontier.pop_front() {
@@ -480,14 +490,24 @@ impl FlowField {
         }
 
         Self {
-            target: start,
+            targets: cells,
             distance,
         }
     }
 
-    /// Whether `target` has left the cell this field was built for.
+    /// Whether `target` is in none of the cells this field was built for.
     pub fn is_stale(&self, target: Vec2) -> bool {
-        Arena::cell_of(target) != self.target
+        !self.targets.contains(&Arena::cell_of(target))
+    }
+
+    /// Whether this field was built for `targets`, each still in its cell.
+    pub fn leads_to(&self, targets: &[Vec2]) -> bool {
+        self.targets.len() == targets.len()
+            && self
+                .targets
+                .iter()
+                .zip(targets)
+                .all(|(cell, t): (&(i32, i32), &Vec2)| *cell == Arena::cell_of(*t))
     }
 
     fn neighbours(col: i32, row: i32) -> [(i32, i32); 4] {

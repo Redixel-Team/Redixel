@@ -247,7 +247,7 @@ impl Voidstrike {
             let aim: Option<Vec2> = self.pad.aim();
             return PlayerInput {
                 direction: self.pad.steer(),
-                aim:       aim.map(|dir: Vec2| self.world.player.pos + dir * AIM_AHEAD),
+                aim:       aim.map(|dir: Vec2| self.world.players[0].pos + dir * AIM_AHEAD),
                 shoot:     aim.is_some(),
                 charge:    self.pad.held(Button::Charge),
                 ability:   self.pad.held(Button::Ability),
@@ -353,7 +353,7 @@ impl Voidstrike {
     }
 
     fn run_demo(&mut self, dt: f32) {
-        let autopilot: PlayerInput = self.world.autopilot();
+        let autopilot: PlayerInput = self.world.autopilot(0);
         self.world.step(dt, &autopilot);
         self.world.cues.clear();
         if self.world.wave_cleared() {
@@ -479,7 +479,7 @@ impl Voidstrike {
             self.sound(ctx, Sfx::Clear, 0.7);
         }
 
-        if self.world.player_dead() {
+        if self.world.all_down() {
             self.sound(ctx, Sfx::GameOver, 0.8);
             return self.end_run(false);
         }
@@ -516,7 +516,7 @@ impl Voidstrike {
         self.sound(ctx, Sfx::Deal, 0.6);
         Phase::Cards {
             menu:  Menu::new(0.0),
-            table: Table::new(self.world.deal()),
+            table: Table::new(self.world.deal(0)),
         }
     }
 
@@ -598,8 +598,8 @@ impl Voidstrike {
     }
 
     fn play_card(&mut self, card: Card) {
-        self.world.play(card);
-        let (pos, color): (Vec2, Rgb) = (self.world.player.pos, self.world.ship_color());
+        self.world.play(0, card);
+        let (pos, color): (Vec2, Rgb) = (self.world.players[0].pos, self.world.ship_color(0));
         self.world.fx.spawn_ring(pos, 120.0, color);
     }
 
@@ -624,9 +624,9 @@ impl Voidstrike {
         let click: bool = ctx.input().just_pressed(Action::Shoot);
         let spot: Option<TreeSpot> = ui_cursor(ctx)
             .filter(|_: &Vec2| click)
-            .and_then(|pos: Vec2| tree::tree_spot(self.world.loadout.ship, pos));
+            .and_then(|pos: Vec2| tree::tree_spot(self.world.players[0].loadout.ship, pos));
         if let Some(TreeSpot::Upgrade(upgrade)) = spot {
-            let taken: bool = self.world.take_upgrade(upgrade);
+            let taken: bool = self.world.take_upgrade(0, upgrade);
             self.sound(ctx, if taken { Sfx::Upgrade } else { Sfx::Move }, 0.6);
             return stay;
         }
@@ -787,11 +787,11 @@ impl Voidstrike {
             Phase::Cards { table, .. } => {
                 let view: Camera2d = self.camera.view(frame.surface);
                 let ship: Vec2 = ui_camera(frame.surface)
-                    .screen_to_world(view.world_to_screen(world.player.pos, frame.surface), frame.surface);
-                cards::draw_table(canvas, art, bounds, &world.loadout, table, ship, time);
+                    .screen_to_world(view.world_to_screen(world.players[0].pos, frame.surface), frame.surface);
+                cards::draw_table(canvas, art, bounds, &world.players[0].loadout, table, ship, time);
             }
             Phase::Upgrades { age, .. } => {
-                tree::draw_tree(canvas, art, bounds, &world.loadout, frame.cursor, (*age, time));
+                tree::draw_tree(canvas, art, bounds, &world.players[0].loadout, frame.cursor, (*age, time));
             }
             Phase::Paused { menu, resume } => {
                 if matches!(**resume, Phase::Playing) {
@@ -871,7 +871,7 @@ impl Game for Voidstrike {
         let phase: Phase = std::mem::replace(&mut self.phase, Phase::Playing);
         self.hit_mark = (self.hit_mark - dt).max(0.0);
         self.kill_mark = (self.kill_mark - dt).max(0.0);
-        self.world.player.charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
+        self.world.players[0].charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
         self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
 
@@ -890,7 +890,7 @@ impl Game for Voidstrike {
         let cursor: Option<Vec2> = ctx.input().mouse_position().filter(|_: &Vec2| !self.pad.active);
         let slack: f32 = if self.pad.active { SLACK_THUMBS } else { SLACK_HUD };
         self.camera
-            .follow(dt, self.world.player.pos, cursor, surface_size(ctx), slack);
+            .follow(dt, self.world.players[0].pos, cursor, surface_size(ctx), slack);
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
@@ -931,19 +931,19 @@ impl Game for Voidstrike {
         let battle: bool = matches!(self.phase, Phase::Playing);
         if self.pad.active && battle {
             let look: Look = Look {
-                color:  world.ship_color(),
-                charge: world.player.charge,
-                spare:  [Some(world.player.base), world.player.special]
+                color:  world.ship_color(0),
+                charge: world.players[0].charge,
+                spare:  [Some(world.players[0].base), world.players[0].special]
                     .into_iter()
                     .flatten()
-                    .find(|w: &WeaponType| *w != world.player.weapon()),
+                    .find(|w: &WeaponType| *w != world.players[0].weapon()),
             };
             touch::draw(&mut canvas, art, &self.pad, frame.bounds, &look);
         }
         if let Some(cursor) = frame.cursor.filter(|_: &Vec2| battle && !self.pad.active) {
-            let player: &Player = &world.player;
+            let player: &Player = &world.players[0];
             let weapon: WeaponType = player.weapon();
-            let rest: f32 = player.charge_rest / world.loadout.charge_rest();
+            let rest: f32 = player.charge_rest / world.players[0].loadout.charge_rest();
             hud::draw_lock(&mut canvas, cursor, (player.charge, rest), weapon.color(), time);
             Crosshair {
                 weapon,

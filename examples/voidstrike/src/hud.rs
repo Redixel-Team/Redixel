@@ -144,18 +144,18 @@ const QUIRK_LINE: f32 = 18.0;
 
 /// Draws the ship, how it is doing, and what it is armed with.
 fn draw_ship(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2, keys: bool) {
-    let oddly: f32 = if world.player.quirk().is_some() {
+    let oddly: f32 = if world.players[0].quirk().is_some() {
         QUIRK_LINE
     } else {
         0.0
     };
     let size: Vec2 = Vec2::new(SHIP_WIDTH, SHIP_HEIGHT + 78.0 + oddly);
-    draw_plate(canvas, pos, size, opaque(world.ship_color()));
+    draw_plate(canvas, pos, size, opaque(world.ship_color(0)));
     draw_status(canvas, art, world, pos);
     canvas.rect(
         pos + Vec2::new(12.0, SHIP_HEIGHT),
         Vec2::new(SHIP_WIDTH - 24.0, PIXEL / 2.0),
-        opaque(world.ship_color()).lerp(Color::BLACK, 0.85),
+        opaque(world.ship_color(0)).lerp(Color::BLACK, 0.85),
     );
     draw_weapons(canvas, art, world, pos + Vec2::Y * SHIP_HEIGHT, keys);
 }
@@ -166,10 +166,10 @@ fn draw_status(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
     const BLOCK: Vec2 = Vec2::new(12.0, 9.0);
     const STRIDE: f32 = 15.0;
 
-    let player: &Player = &world.player;
-    let ship_color: Color = opaque(world.ship_color());
+    let player: &Player = &world.players[0];
+    let ship_color: Color = opaque(world.ship_color(0));
     let (left, right): (f32, f32) = (pos.x + READOUT.0, pos.x + READOUT.0 + READOUT.1);
-    let most: f32 = world.loadout.max_health();
+    let most: f32 = world.players[0].loadout.max_health();
     let health: f32 = player.health.max(0.0);
     let hull: Rgb = match health / most {
         share if share < 0.3 => RED,
@@ -180,10 +180,10 @@ fn draw_status(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
     let dock: Vec2 = Vec2::new(57.0, 57.0);
     canvas.rect(pos + Vec2::splat(9.0), dock, ship_color.lerp(Color::BLACK, 0.95));
     canvas.image(
-        art.ship(world.loadout.ship, -FRAC_PI_2),
+        art.ship(world.players[0].loadout.ship, -FRAC_PI_2),
         pos + Vec2::splat(37.5),
         1.0,
-        Color::WHITE.lerp(opaque(RED), world.hurt.clamp(0.0, 1.0)),
+        Color::WHITE.lerp(opaque(RED), world.players[0].hurt.clamp(0.0, 1.0)),
     );
 
     let total: String = format!("/{most}");
@@ -201,7 +201,7 @@ fn draw_status(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
     };
     let lit: Color = opaque(hull)
         .lerp(Color::BLACK, 0.2)
-        .lerp(Color::WHITE, beat.max(world.hurt.clamp(0.0, 1.0)));
+        .lerp(Color::WHITE, beat.max(world.players[0].hurt.clamp(0.0, 1.0)));
     for block in 0..BLOCKS {
         let share: f32 = health / most * BLOCKS as f32 - block as f32;
         let corner: Vec2 = Vec2::new(left + block as f32 * STRIDE, pos.y + 36.0);
@@ -222,7 +222,7 @@ fn draw_status(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2) {
 
 /// Draws the weapon in hand, and the one to swap it for.
 fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2, keys: bool) {
-    let player: &Player = &world.player;
+    let player: &Player = &world.players[0];
     let held: WeaponType = player.weapon();
     let color: Color = opaque(held.color());
     let left: f32 = pos.x + READOUT.0;
@@ -236,7 +236,7 @@ fn draw_weapons(canvas: &mut Canvas, art: &Art, world: &World, pos: Vec2, keys: 
     canvas.icon(art.weapon(held), pos + Vec2::new(37.5, 39.0), 1.0, Color::WHITE);
     canvas.text(held.name(), Vec2::new(left, top), Style::Fine, color);
     let ammo: f32 = if player.special == Some(held) {
-        player.ammo / world.room()
+        player.ammo / world.room(0)
     } else {
         1.0
     };
@@ -266,7 +266,7 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32) {
     const STRIDE: f32 = 39.0;
 
     let boss: bool = world.event == WaveEvent::Boss;
-    let color: Rgb = if boss { RED } else { world.ship_color() };
+    let color: Rgb = if boss { RED } else { world.ship_color(0) };
     draw_plate(canvas, Vec2::new(MID - SIZE.x / 2.0, top), SIZE, opaque(color));
 
     let title: String = format!("WAVE {}", world.wave);
@@ -285,7 +285,7 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32) {
     let start: f32 = MID - (BOSS_EVERY as f32 * STRIDE - (STRIDE - PART.x)) / 2.0;
     for part in 0..BOSS_EVERY {
         let last: bool = part == BOSS_EVERY - 1;
-        let lit: Color = opaque(if last { RED } else { world.ship_color() });
+        let lit: Color = opaque(if last { RED } else { world.ship_color(0) });
         let shade: Color = match part {
             _ if part < done => lit,
             _ if part == done => lit.lerp(Color::WHITE, 0.5 + 0.5 * (world.time * 4.0).sin()),
@@ -325,7 +325,7 @@ fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2, keys: bool) {
     const INSET: f32 = 12.0;
 
     let right: f32 = pos.x + PLATE_WIDTH - INSET;
-    let ship_color: Color = opaque(world.ship_color());
+    let ship_color: Color = opaque(world.ship_color(0));
     let score: String = world.score.to_string();
     let zeros: String = "0".repeat(DIGITS.saturating_sub(score.len()));
     let left: f32 = right - Style::Small.width(&score);
@@ -334,7 +334,7 @@ fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2, keys: bool) {
     canvas.text("SCORE", pos + Vec2::new(INSET, 15.0), Style::Fine, DIM.lerp(Color::WHITE, 0.3));
     let blank: Vec2 = Vec2::new(left - Style::Small.dot(), pos.y + 9.0);
     canvas.text_right(&zeros, blank, Style::Small, Color::rgb(0.03, 0.032, 0.05));
-    headline::draw_shiny(canvas, &score, Vec2::new(left, pos.y + 9.0), Style::Small, world.ship_color());
+    headline::draw_shiny(canvas, &score, Vec2::new(left, pos.y + 9.0), Style::Small, world.ship_color(0));
 
     let mut pos: Vec2 = pos + Vec2::Y * (39.0 + PLATE_GAP);
     if world.multiplier() > 1 {
@@ -347,13 +347,13 @@ fn draw_score(canvas: &mut Canvas, world: &World, pos: Vec2, keys: bool) {
         draw_gauge(canvas, pos + Vec2::new(INSET, 33.0), gauge, world.combo_left(), opaque(GOLD));
         pos += Vec2::Y * (45.0 + PLATE_GAP);
     }
-    if world.loadout.points > 0 {
+    if world.players[0].loadout.points > 0 {
         let glow: Color = ship_color.lerp(Color::WHITE, 0.4 + 0.4 * (world.time * 4.0).sin());
         draw_plate(canvas, pos, Vec2::new(PLATE_WIDTH, 33.0), glow);
         if keys {
             draw_key(canvas, "TAB", pos + Vec2::new(INSET, 6.0), glow);
         }
-        let points: String = format!("UPGRADES +{}", world.loadout.points);
+        let points: String = format!("UPGRADES +{}", world.players[0].loadout.points);
         canvas.text_right(&points, Vec2::new(right, pos.y + 12.0), Style::Fine, glow);
     }
 }
@@ -442,7 +442,7 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds) {
     } else if age < BANNER_TIME {
         let alpha: f32 = ((BANNER_TIME - age) * 2.0).min(1.0);
         let boss: bool = world.event == WaveEvent::Boss;
-        let color: Rgb = if boss { RED } else { world.ship_color() };
+        let color: Rgb = if boss { RED } else { world.ship_color(0) };
         let sector: String = match &world.voyage {
             Some(voyage) => format!("{}, {}", voyage.sector.title(), genesis::name(voyage.sector.seed)),
             None => THEMES[theme_of(world.wave)].name.into(),
@@ -510,14 +510,14 @@ pub fn draw_markers(canvas: &mut Canvas, world: &World, bounds: Bounds, view: Ca
 
 /// Reddens the edges of the screen after a hit.
 pub fn draw_hurt(canvas: &mut Canvas, world: &World, bounds: Bounds) {
-    if world.hurt <= 0.0 {
+    if world.players[0].hurt <= 0.0 {
         return;
     }
 
     let size: Vec2 = bounds.size();
     for band in 0..4 {
         let thickness: f32 = 60.0 - band as f32 * 15.0;
-        let color: Color = Color::rgba(0.8, 0.0, 0.02, world.hurt * 0.15);
+        let color: Color = Color::rgba(0.8, 0.0, 0.02, world.players[0].hurt * 0.15);
         let wide: Vec2 = Vec2::new(size.x, thickness);
         let tall: Vec2 = Vec2::new(thickness, size.y);
         canvas.rect(bounds.min, wide, color);

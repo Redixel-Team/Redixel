@@ -80,7 +80,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     canvas.camera(Layer::WORLD, view);
     canvas.layer(Layer::WORLD);
     draw_rocks(world, canvas, place, view, visible);
-    draw_beyond(canvas, world.player.pos, view, visible);
+    draw_beyond(canvas, world.players[0].pos, view, visible);
     draw_fence(world, canvas, place);
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -105,7 +105,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     for enemy in &world.enemies {
         draw_ailments(canvas, art, enemy);
     }
-    for pos in world.drones() {
+    for pos in world.drones(0) {
         canvas.image(&art.drone, pos, 1.0, Color::WHITE);
     }
     draw_player(world, canvas, art);
@@ -113,7 +113,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
     }
     if dark {
-        draw_darkness(canvas, art, world.player.pos, view, visible);
+        draw_darkness(canvas, art, world.players[0].pos, view, visible);
         draw_lights(world, canvas, art);
         draw_eyes(world, canvas);
     }
@@ -130,7 +130,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     canvas.blend(Blend::Additive);
     draw_muzzle(world, canvas, art);
     draw_charge(world, canvas, art);
-    let core: f32 = world.loadout.rank(Upgrade::PowerCore) as f32;
+    let core: f32 = world.players[0].loadout.rank(Upgrade::PowerCore) as f32;
     for bullet in &world.bullets {
         if bullet.friendly && core > 0.0 && !bullet.well {
             let glow: Color = opaque(bullet.color()).with_alpha(0.08 * core);
@@ -145,13 +145,13 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
 
 /// Draws the lights under the ships: warnings, explosions and auras.
 fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art) {
-    let ship: Ship = world.loadout.ship;
+    let ship: Ship = world.players[0].loadout.ship;
 
     canvas.blend(Blend::Additive);
     draw_warnings(world, canvas, art);
     world.fx.draw_lights(canvas, art, ship);
     for decoy in &world.decoys {
-        let tint: Color = opaque(world.ship_color()).with_alpha(0.7);
+        let tint: Color = opaque(world.ship_color(0)).with_alpha(0.7);
         canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
     }
     draw_auras(world, canvas, art);
@@ -312,7 +312,7 @@ fn scatter(seed: usize) -> Vec2 {
 /// a stretch of running dashes, brightest in front of the ship and fading away
 /// to each side, and thicker once the ship is up against it.
 fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place) {
-    let ship: Vec2 = world.player.pos;
+    let ship: Vec2 = world.players[0].pos;
     let start: f32 = ((world.time * FENCE_SPEED) % FENCE_DASH / PIXEL).floor() * PIXEL - FENCE_DASH;
 
     for (along, across, length, inset) in [
@@ -631,15 +631,15 @@ fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
 }
 
 fn draw_player(world: &World, canvas: &mut Canvas, art: &Art) {
-    let player: &Player = &world.player;
-    if world.player_dead() {
+    let player: &Player = &world.players[0];
+    if !world.players[0].alive() {
         return;
     }
 
     let blinking: bool = player.invulnerable > 0.0 && !world.demo && (world.time * 20.0).sin() > 0.0;
     let alpha: f32 = if blinking { 0.35 } else { 1.0 };
-    let ship: Ship = world.loadout.ship;
-    let color: Color = opaque(world.ship_color());
+    let ship: Ship = world.players[0].loadout.ship;
+    let color: Color = opaque(world.ship_color(0));
     canvas.image(art.ship(ship, player.facing), player.pos, 1.0, Color::WHITE.with_alpha(alpha));
 
     if ship == Ship::Bulwark && player.boosting {
@@ -658,8 +658,8 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art) {
 /// Draws the glow of a charged shot in store: steady while it builds up,
 /// pulsing with sparks around it once full.
 fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art) {
-    let player: &Player = &world.player;
-    if player.charge <= 0.0 || world.player_dead() {
+    let player: &Player = &world.players[0];
+    if player.charge <= 0.0 || !world.players[0].alive() {
         return;
     }
 
@@ -670,7 +670,7 @@ fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art) {
         0.0
     };
     let color: Color = opaque(player.weapon().color());
-    let nose: Vec2 = world.muzzle();
+    let nose: Vec2 = world.muzzle(0);
 
     let halo: f32 = 0.08 + 0.1 * player.charge + 0.14 * pulse;
     draw_glow(
@@ -699,14 +699,14 @@ fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art) {
 
 /// Draws the flash of a shot just fired.
 fn draw_muzzle(world: &World, canvas: &mut Canvas, art: &Art) {
-    let player: &Player = &world.player;
-    let cooldown: f32 = world.cooldown();
-    if player.shoot_cooldown < cooldown - FLASH_TIME || world.player_dead() {
+    let player: &Player = &world.players[0];
+    let cooldown: f32 = world.cooldown(0);
+    if player.shoot_cooldown < cooldown - FLASH_TIME || !world.players[0].alive() {
         return;
     }
 
     let color: Color = opaque(player.weapon().color());
-    let muzzle: Vec2 = world.muzzle();
+    let muzzle: Vec2 = world.muzzle(0);
     let dir: Vec2 = from_angle(player.facing);
     let side: Vec2 = Vec2::new(-dir.y, dir.x);
     draw_glow(canvas, art, muzzle, 0.5, color);

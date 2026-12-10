@@ -2,7 +2,9 @@
 
 pub mod affinity;
 pub mod input;
+pub mod launch;
 pub mod window;
 
 pub use input::InputManager;
+pub use launch::launch_parameter;
 pub use window::{WindowConfig, WindowManager};

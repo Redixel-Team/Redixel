@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc,
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -17,6 +17,10 @@ use super::api::gpu_err;
 
 /// How long a spinning join polls before it falls back to blocking.
 const SPIN_BUDGET: Duration = Duration::from_millis(2);
+
+/// Slots each channel holds: one present is in flight at a time, and a bounded
+/// channel allocates its slots up front, so sending never allocates.
+const CHANNEL_SLOTS: usize = 1;
 
 /// What the present thread reports back for each image.
 pub(super) type PresentResult = Result<(), hal::SurfaceError>;
@@ -43,9 +47,9 @@ pub(super) struct PresentJob<A: hal::Api> {
 /// frame thread off the CPUs servicing GPU interrupts, and the renderer itself
 /// is built on another thread before that happens.
 pub(super) struct Presenter<A: hal::Api> {
-    jobs:    Option<Sender<PresentJob<A>>>,
+    jobs:    Option<SyncSender<PresentJob<A>>>,
     done:    Receiver<PresentResult>,
-    idle:    Option<(Receiver<PresentJob<A>>, Sender<PresentResult>)>,
+    idle:    Option<(Receiver<PresentJob<A>>, SyncSender<PresentResult>)>,
     pending: bool,
     spin:    bool,
     thread:  Option<JoinHandle<()>>,
@@ -57,8 +61,8 @@ impl<A: hal::Api> Presenter<A> {
     /// core; the present thread itself always blocks, since spinning there
     /// starves the frame thread.
     pub(super) fn new(spin: bool) -> Self {
-        let (jobs, inbox): (Sender<PresentJob<A>>, Receiver<PresentJob<A>>) = mpsc::channel();
-        let (report, done): (Sender<PresentResult>, Receiver<PresentResult>) = mpsc::channel();
+        let (jobs, inbox): (SyncSender<PresentJob<A>>, Receiver<PresentJob<A>>) = mpsc::sync_channel(CHANNEL_SLOTS);
+        let (report, done): (SyncSender<PresentResult>, Receiver<PresentResult>) = mpsc::sync_channel(CHANNEL_SLOTS);
 
         Self {
             jobs: Some(jobs),
@@ -70,7 +74,10 @@ impl<A: hal::Api> Presenter<A> {
         }
     }
 
-    fn start(inbox: Receiver<PresentJob<A>>, report: Sender<PresentResult>) -> Result<JoinHandle<()>, RedixelError> {
+    fn start(
+        inbox: Receiver<PresentJob<A>>,
+        report: SyncSender<PresentResult>,
+    ) -> Result<JoinHandle<()>, RedixelError> {
         thread::Builder::new()
             .name(String::from("redixel-present"))
             .spawn(move || {
@@ -100,7 +107,8 @@ impl<A: hal::Api> Presenter<A> {
             self.thread = Some(Self::start(inbox, report)?);
         }
 
-        let jobs: &Sender<PresentJob<A>> = self.jobs.as_ref().ok_or_else(|| gpu_err("present thread is stopped"))?;
+        let jobs: &SyncSender<PresentJob<A>> =
+            self.jobs.as_ref().ok_or_else(|| gpu_err("present thread is stopped"))?;
         jobs.send(job)
             .map_err(|_: mpsc::SendError<PresentJob<A>>| gpu_err("present thread is stopped"))?;
         self.pending = true;

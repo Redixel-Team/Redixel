@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Runtime:** profiling runs are configured through `REDIXEL_PROFILE*` environment variables, with no rebuild; the app writes a JSON report, prints `REDIXEL_PROFILE_DONE` to stderr and exits. See `docs/profiling.md`.
 - **Renderer:** `Renderer::adapter_info` and `Renderer::present_mode`, the mode the surface actually runs with after any fallback.
 - **Tooling:** `tools/profile-compare`, which diffs two profile reports phase by phase and says whether the second run is faster, slower or within noise.
-- **Renderer:** rectangles and sprites draw as GPU instances, 40 bytes per quad expanded into its four corners by `quad.wgsl`, instead of four vertices and six indices built on the CPU. `Batch2d` keeps quads and triangles in submission order.
+- **Renderer:** rectangles and sprites draw as GPU instances, 32 bytes per quad expanded into its four corners by `quad.wgsl`, instead of four vertices and six indices built on the CPU. `Batch2d` keeps quads and triangles in submission order.
 - **Runtime:** `RuntimeConfig::with_event_pump_interval` and `window.event_pump_interval_us`: frames run back to back for up to the interval (500 µs by default on desktop) before window events are dispatched, instead of one event-loop round trip per frame. Ignored on Windows and the web.
 - **Platform:** `affinity::keep_current_thread_off_gpu_irq_cpus`. On Linux the runtime moves the frame thread off the CPUs servicing GPU interrupts (`RuntimeConfig::with_gpu_irq_avoidance`, `renderer.avoid_gpu_irq_cpus`, on by default), which a frame thread could otherwise share for a whole session at half speed.
 - **Tooling:** `FPS_BENCH_QUADS` runs `fps-bench` on a single tier.
@@ -27,7 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `GameContext::set_internal_resolution`: renders the game at a fixed resolution, scaled to the window without distortion. On desktop, the `renderer.internal_*` settings choose the initial one.
 - **Core:** `Blend` and `GameContext::set_blend`: additive blending for fire, lasers and other lights, in 2D and 3D.
 - **Core:** `Bloom` and `GameContext::set_bloom`: makes the brightest parts of the image glow, on the layers the game chooses. Off by default, at no cost.
+- **Core:** `GameContext::draw_rects` and `draw_sprites`, with `Rect`: many rectangles, or many sprites sharing a texture, in one call.
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
+- **Renderer:** the native swapchain prefers `Bgra8UnormSrgb`, the byte order compositors use, and the depth buffer is discarded after each pass instead of stored.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
 - **Core:** `GameContext::set_network`: a game can start hosting, join a server or go back offline from its own menus, after it has started. A client's announced tickrate is adopted as before, and the configured one applies again once the transport announces none.
 - **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
@@ -49,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - **Renderer:** on the web, a frame the browser skips no longer has its 3D geometry drawn again in the next one.
+- **Platform:** GPU interrupt avoidance narrows the frame thread's CPU affinity instead of replacing it, so it no longer escapes `taskset` or a container's CPU limit.
 - **Runtime:** the FPS in the window title counts every frame of the last second, instead of averaging the last 60 frames, which at thousands of FPS spanned a few milliseconds and swung with any single stall.
 - **Renderer:** the native present thread starts from the frame thread, so it inherits the frame thread's GPU interrupt avoidance instead of running on any CPU.
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.

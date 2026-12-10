@@ -45,6 +45,11 @@ const FRAME_LATENCY: u32 = 4;
 /// each extra one delays input by a whole display refresh.
 const VSYNC_FRAME_LATENCY: u32 = 2;
 
+/// The surface format to pick when offered: BGRA is the byte order compositors
+/// and display engines use natively, so RGBA, which drivers often list first,
+/// can cost a conversion per frame on the way to the screen.
+const PREFERRED_FORMAT: wgt::TextureFormat = wgt::TextureFormat::Bgra8UnormSrgb;
+
 /// A uniform buffer and the bind group exposing it.
 struct Uniform<A: hal::Api> {
     buffer: A::Buffer,
@@ -1023,7 +1028,8 @@ fn surface_view(config: &hal::SurfaceConfiguration) -> hal::TextureViewDescripto
 }
 
 /// Begins a pass over `view`, `extent` in size. What `view` holds is kept, or
-/// cleared to `clear`; `depth` is always cleared.
+/// cleared to `clear`; `depth` is always cleared, and discarded at the end of
+/// the pass, since nothing reads it afterwards.
 ///
 /// # Safety
 ///
@@ -1061,8 +1067,8 @@ pub(super) unsafe fn begin_pass<A: hal::Api>(
                     view,
                     usage: wgt::TextureUses::DEPTH_STENCIL_WRITE,
                 },
-                depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE,
-                stencil_ops: hal::AttachmentOps::LOAD | hal::AttachmentOps::STORE,
+                depth_ops:   hal::AttachmentOps::LOAD_CLEAR | hal::AttachmentOps::STORE_DISCARD,
+                stencil_ops: hal::AttachmentOps::LOAD_DONT_CARE | hal::AttachmentOps::STORE_DISCARD,
                 clear_value: (1.0, 0),
             }),
             multiview_mask: None,
@@ -1218,7 +1224,8 @@ fn surface_config(
     let format: wgt::TextureFormat = srgb_space
         .iter()
         .copied()
-        .find(|f: &wgt::TextureFormat| f.is_srgb())
+        .find(|f: &wgt::TextureFormat| *f == PREFERRED_FORMAT)
+        .or_else(|| srgb_space.iter().copied().find(wgt::TextureFormat::is_srgb))
         .or_else(|| srgb_space.first().copied())
         .ok_or_else(|| gpu_err("surface offers no sRGB colour space"))?;
 

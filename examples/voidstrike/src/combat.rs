@@ -80,7 +80,7 @@ const WELL_PULL: f32 = 1800.0;
 const WELL_DRAG: f32 = 2.5;
 
 /// How many sparks fall into it each second.
-const WELL_SPARKS: f32 = 6000.0;
+pub(crate) const WELL_SPARKS: f32 = 6000.0;
 
 /// How many sparks fly off each enemy a lance goes through.
 const LANCE_SPARKS: usize = 200;
@@ -268,7 +268,7 @@ impl World {
         self.players[pilot].vel -= facing * stats.recoil;
         let cost: f32 = self.players[pilot].loadout.ammo_per_shot();
         self.players[pilot].spend_ammo(cost);
-        self.fx.add_shake(stats.recoil * 0.015);
+        self.jolt(pilot, stats.recoil * 0.015);
         self.burst(muzzle, weapon.color(), 3, 110.0, 0.15, 8.0);
         self.cue(Cue::Shoot(weapon));
     }
@@ -495,7 +495,7 @@ impl World {
 
         let color: Rgb = weapon.color();
         self.players[pilot].vel -= from_angle(facing) * (350.0 * charge);
-        self.fx.add_shake(4.0 + 8.0 * charge);
+        self.jolt(pilot, 4.0 + 8.0 * charge);
         self.fx.spawn_ring(pos, 50.0 + 60.0 * charge, color);
         if again {
             self.fx.spawn_popup(self.players[pilot].pos, "ONE MORE!".into(), color);

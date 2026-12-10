@@ -8,7 +8,7 @@ use crate::{
     font::Style,
     game::{
         Action,
-        online::{LobbyView, PAD_KEYS},
+        online::{Invite, LobbyView, PAD_KEYS},
     },
     genesis,
     headline::{self, Headline},
@@ -172,18 +172,26 @@ fn card_at(cursor: Vec2) -> Option<usize> {
 
 /// Draws the items of a list, the selected one lit up.
 fn draw_list(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize) {
+    draw_list_but(canvas, items, top, selected, None);
+}
+
+/// Draws the items of a list, the selected one lit up unless it is `blocked`,
+/// which is drawn faded whether selected or not.
+fn draw_list_but(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize, blocked: Option<usize>) {
     for (i, item) in items.iter().enumerate() {
         let y: f32 = top + i as f32 * ITEM_SPACING + (ITEM_SIZE.y - Style::Small.height()) / 2.0;
-        if i == selected {
-            canvas.text_centered(&format!("> {item} <"), MID, y, Style::Small, Color::WHITE);
-        } else {
-            canvas.text_centered(item, MID, y, Style::Small, DIM);
+        let held: Color = opaque(RED).lerp(DIM, 0.45);
+        match (i == selected, blocked == Some(i)) {
+            (true, false) => canvas.text_centered(&format!("> {item} <"), MID, y, Style::Small, Color::WHITE),
+            (true, true) => canvas.text_centered(&format!("> {item} <"), MID, y, Style::Small, held),
+            (false, true) => canvas.text_centered(item, MID, y, Style::Small, held.with_alpha(0.6)),
+            (false, false) => canvas.text_centered(item, MID, y, Style::Small, DIM),
         }
     }
 }
 
-pub const TITLE_ITEMS: [&str; 6] = ["START", "AETERNUM", "HOST", "JOIN", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 330.0;
+pub const TITLE_ITEMS: [&str; 5] = ["START", "AETERNUM", "MULTIPLAYER", "OPTIONS", "QUIT"];
+pub const TITLE_TOP: f32 = 360.0;
 
 /// Draws the title screen, with `notice` under the name if something went wrong.
 pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (notice, time): (Option<&str>, f32)) {
@@ -195,7 +203,7 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (
 
     let kinds: [EnemyKind; 9] = std::array::from_fn(|i: usize| EnemyKind::ALL[i]);
     for (i, kind) in kinds.into_iter().enumerate() {
-        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 63.0, 288.0);
+        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 63.0, 300.0);
         let stepping: bool = ((time * 4.0) as usize + i).is_multiple_of(2);
         canvas.image(art.enemy(kind, stepping), pos, 1.0, Color::WHITE);
     }
@@ -212,6 +220,18 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (
         let color: Color = DIM.lerp(Color::WHITE, 0.3);
         canvas.text_centered(hint, MID, 576.0 + line as f32 * 21.0, Style::Fine, color);
     }
+}
+
+pub const MULTIPLAYER_ITEMS: [&str; 3] = ["HOST", "JOIN", "BACK"];
+pub const MULTIPLAYER_TOP: f32 = 342.0;
+
+/// Draws the choice between hosting a run for others and joining one.
+pub fn draw_multiplayer(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, time: f32) {
+    draw_overlay(canvas, bounds, 0.75);
+    Headline::new("MULTIPLAYER", 240.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    draw_list(canvas, &MULTIPLAYER_ITEMS, MULTIPLAYER_TOP, menu.selected);
+    let hint: &str = "UP TO FOUR SHIPS ON THE SAME NETWORK";
+    canvas.text_centered(hint, MID, 492.0, Style::Fine, DIM);
 }
 
 /// How many items the lobby has for the host and for the rest of the crew, and
@@ -261,21 +281,58 @@ pub fn draw_lobby(
     }
 
     let ship: String = format!("SHIP: {}", view.ship.name());
+    let waiting: usize = berths.iter().filter(|b: &&Berth| !b.ready).count();
     let items: Vec<String> = if view.hosting {
         let mode: &str = if view.endless { "AETERNUM" } else { "CAMPAIGN" };
-        vec![ship, format!("MODE: {mode}"), "LAUNCH".into(), "LEAVE".into()]
+        let launch: String = match waiting {
+            0 => "LAUNCH".into(),
+            _ => format!("LAUNCH - {waiting} NOT READY"),
+        };
+        vec![ship, format!("MODE: {mode}"), launch, "LEAVE".into()]
     } else {
         let ready: &str = if view.ready { "YES" } else { "NO" };
         vec![ship, format!("READY: {ready}"), "LEAVE".into()]
     };
     let labels: Vec<&str> = items.iter().map(String::as_str).collect();
-    draw_list(canvas, &labels, LOBBY_TOP, menu.selected);
+    let blocked: Option<usize> = (view.hosting && waiting > 0).then_some(2);
+    draw_list_but(canvas, &labels, LOBBY_TOP, menu.selected, blocked);
     let hint: &str = if view.hosting {
         "A AND D TO CHANGE   LAUNCH ONCE EVERYONE IS READY"
     } else {
         "A AND D TO CHANGE   THE HOST LAUNCHES ONCE EVERYONE IS READY"
     };
     canvas.text_centered(hint, MID, 588.0, Style::Fine, DIM);
+}
+
+/// How big a module of the invite's QR code is, how wide the light margin
+/// around it, and where its top-left corner goes.
+const QR_MODULE: f32 = PIXEL;
+const QR_MARGIN: f32 = 4.0 * PIXEL;
+const QR_CORNER: Vec2 = Vec2::new(MID + 330.0, 222.0);
+
+/// Draws the QR code of the invite for browsers, on a light square.
+pub fn draw_invite(canvas: &mut Canvas, invite: &Invite) {
+    let side: f32 = invite.width as f32 * QR_MODULE;
+    let pad: Vec2 = Vec2::splat(QR_MARGIN);
+    canvas.rect(QR_CORNER - pad, Vec2::splat(side) + pad * 2.0, Color::WHITE);
+    for (row, line) in invite.dark.chunks(invite.width).enumerate() {
+        let mut column: usize = 0;
+        while column < line.len() {
+            let run: usize = line[column..]
+                .iter()
+                .take_while(|d: &&bool| **d == line[column])
+                .count();
+            if line[column] {
+                let pos: Vec2 = QR_CORNER + Vec2::new(column as f32, row as f32) * QR_MODULE;
+                canvas.rect(pos, Vec2::new(run as f32, 1.0) * QR_MODULE, Color::BLACK);
+            }
+            column += run;
+        }
+    }
+    let middle: f32 = QR_CORNER.x + side / 2.0;
+    let below: f32 = QR_CORNER.y + side + QR_MARGIN + 12.0;
+    canvas.text_centered("SCAN TO JOIN", middle, below, Style::Fine, Color::WHITE);
+    canvas.text_centered("FROM A BROWSER", middle, below + 18.0, Style::Fine, DIM);
 }
 
 const PAD_KEY: Vec2 = Vec2::new(78.0, 48.0);
@@ -330,12 +387,10 @@ pub fn draw_join(canvas: &mut Canvas, bounds: Bounds, address: &str, time: f32) 
     let y: f32 = pos.y + (CONNECT_SIZE.y - Style::Small.height()) / 2.0;
     canvas.text_centered("JOIN", MID, y, Style::Small, opaque(BLUE));
     canvas.text_centered("TYPE IT, THEN ENTER   ESC: BACK", MID, 612.0, Style::Fine, DIM);
-}
-
-/// Says this player is waiting for the rest of the crew.
-pub fn draw_waiting(canvas: &mut Canvas, bounds: Bounds) {
-    let y: f32 = bounds.max.y - 66.0;
-    canvas.text_centered("WAITING FOR THE CREW...", MID, y, Style::Small, opaque(GOLD));
+    if cfg!(target_arch = "wasm32") {
+        let hint: &str = "IN A BROWSER, OPEN THE INVITE THE HOST SHOWS INSTEAD";
+        canvas.text_centered(hint, MID, 630.0, Style::Fine, opaque(GOLD));
+    }
 }
 
 pub const PAUSE_ITEMS: [&str; 3] = ["RESUME", "OPTIONS", "QUIT TO TITLE"];

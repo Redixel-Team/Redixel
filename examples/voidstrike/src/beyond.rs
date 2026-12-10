@@ -173,13 +173,14 @@ pub fn route_at(cursor: Vec2) -> Option<usize> {
     })
 }
 
-/// Draws the two ways on from a sector. `voyage` is how the run got there.
+/// Draws the two ways on from a sector. `voyage` is how the run got there. Once
+/// `waiting` for the rest of the crew to vote, the hint says so.
 pub fn draw_routes(
     canvas: &mut Canvas,
     art: &Art,
     bounds: Bounds,
     (routes, voyage): (&[Sector; 2], Option<&Voyage>),
-    selected: usize,
+    (selected, waiting): (usize, bool),
     (age, time): (f32, f32),
 ) {
     draw_overlay(canvas, bounds, MENU_SHADE);
@@ -187,7 +188,11 @@ pub fn draw_routes(
     for (i, sector) in routes.iter().enumerate() {
         draw_route(canvas, art, sector, voyage, (corner(i), selected == i), time);
     }
-    canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 621.0, Style::Fine, DIM);
+    if waiting {
+        canvas.text_centered("WAITING FOR THE CREW...", MID, 621.0, Style::Fine, opaque(GOLD));
+    } else {
+        canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 621.0, Style::Fine, DIM);
+    }
 }
 
 fn draw_route(

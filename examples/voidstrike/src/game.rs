@@ -21,6 +21,7 @@ use crate::{
     ship::Ship,
     touch::{self, Button, Look, TouchPad},
     tree::{self, TreeSpot},
+    upgrade::Loadout,
     view::{
         Bounds, Canvas, FollowCamera, SLACK_HUD, SLACK_THUMBS, resolution_for, surface_size, ui_camera, visible_size,
     },
@@ -91,6 +92,7 @@ pub enum Action {
 /// - `Briefing`: about the sector just reached.
 /// - `Routes`: picking one leads to the next sector.
 /// - `Cards`: picking one leads to the upgrades.
+/// - `Multiplayer`: choosing between hosting a run and joining one.
 /// - `Join`: typing the `address` of a host.
 /// - `Lobby`: waiting for a crew, to fly the campaign or, if `endless`, AETERNUM.
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
@@ -98,6 +100,7 @@ pub enum Action {
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
 enum Phase {
     Title(Menu),
+    Multiplayer(Menu),
     Join {
         address: String,
     },
@@ -220,6 +223,7 @@ pub struct Voidstrike {
     me:         usize,
     address:    String,
     notice:     Option<&'static str>,
+    invite:     Option<online::Invite>,
     tick:       u64,
     heard:      Vec<Cue>,
 }
@@ -244,6 +248,7 @@ impl Voidstrike {
             me:         0,
             address:    String::new(),
             notice:     None,
+            invite:     None,
             tick:       0,
             heard:      Vec::new(),
         }
@@ -347,7 +352,11 @@ impl Voidstrike {
     /// The music that goes with the current screen.
     fn track(&self) -> Option<Track> {
         match self.phase.root() {
-            Phase::Title(_) | Phase::Hangar { .. } => Some(Track::Title),
+            Phase::Title(_)
+            | Phase::Multiplayer(_)
+            | Phase::Join { .. }
+            | Phase::Lobby { .. }
+            | Phase::Hangar { .. } => Some(Track::Title),
             Phase::Ended { .. } | Phase::Overture { .. } => None,
             Phase::Cards { table, .. } if table.hushed() => None,
             _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
@@ -371,6 +380,7 @@ impl Voidstrike {
 
         match phase {
             Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
+            Phase::Multiplayer(menu) => self.run_multiplayer(menu, ctx, dt, back),
             Phase::Join { address } => self.run_join(address, ctx, back),
             Phase::Lobby { menu, endless } => self.run_lobby((menu, endless), ctx, dt, back),
             Phase::Hangar { menu, endless } => self.run_hangar((menu, endless), ctx, dt, back),
@@ -423,11 +433,8 @@ impl Voidstrike {
         }
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(item @ 0..=1) => Phase::hangar(item == 1),
-            Some(2) => self.host(ctx),
-            Some(3) => Phase::Join {
-                address: self.address.clone(),
-            },
-            Some(4) => Phase::options(Phase::Title(menu)),
+            Some(2) => Phase::Multiplayer(Menu::new(0.0)),
+            Some(3) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -878,10 +885,14 @@ impl Voidstrike {
 
         match phase {
             Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, (self.notice, time)),
+            Phase::Multiplayer(menu) => menu::draw_multiplayer(canvas, bounds, menu, time),
             Phase::Join { address } => menu::draw_join(canvas, bounds, address, time),
             Phase::Lobby { menu, endless } => {
                 let view: online::LobbyView = self.lobby_view(*endless);
                 menu::draw_lobby(canvas, art, bounds, menu, (&view, &self.berths()), time);
+                if let Some(invite) = self.invite.as_ref().filter(|_: &&online::Invite| view.hosting) {
+                    menu::draw_invite(canvas, invite);
+                }
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
@@ -892,10 +903,7 @@ impl Voidstrike {
             }
             Phase::Routes { menu, routes, age } => {
                 let ways: (&[Sector; 2], Option<&Voyage>) = (routes, world.voyage.as_ref());
-                beyond::draw_routes(canvas, art, bounds, ways, menu.selected, (*age, time));
-                if self.waiting() {
-                    menu::draw_waiting(canvas, bounds);
-                }
+                beyond::draw_routes(canvas, art, bounds, ways, (menu.selected, self.waiting()), (*age, time));
             }
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
@@ -910,10 +918,9 @@ impl Voidstrike {
                 cards::draw_table(canvas, art, bounds, &world.players[self.me].loadout, table, ship, time);
             }
             Phase::Upgrades { age, between_waves } => {
-                tree::draw_tree(canvas, art, bounds, &world.players[self.me].loadout, frame.cursor, (*age, time));
-                if *between_waves && self.waiting() {
-                    menu::draw_waiting(canvas, bounds);
-                }
+                let loadout: &Loadout = &world.players[self.me].loadout;
+                let waiting: bool = *between_waves && self.waiting();
+                tree::draw_tree(canvas, art, bounds, (loadout, waiting), frame.cursor, (*age, time));
             }
             Phase::Paused { menu, resume } => {
                 if matches!(**resume, Phase::Playing) {
@@ -982,6 +989,9 @@ impl Game for Voidstrike {
         self.audio = Some(Audio::load(ctx));
         Self::fit_window(ctx);
         ctx.set_bloom(Some(BLOOM));
+        if let Some(phase) = self.join_invite(ctx) {
+            self.phase = phase;
+        }
     }
 
     fn on_fixed_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
@@ -1003,6 +1013,10 @@ impl Game for Voidstrike {
         self.world.players[self.me].charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
         self.announce(before, ctx);
+        if let Some(player) = self.world.players.get_mut(self.me) {
+            let jolt: f32 = std::mem::take(&mut player.jolt);
+            self.world.fx.shake_here(jolt);
+        }
         self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
 
         if let Some(art) = &mut self.art {
@@ -1083,6 +1097,10 @@ impl Game for Voidstrike {
                 kill: self.kill_mark / KILL_MARK,
             }
             .draw(&mut canvas, cursor);
+        }
+        let pointer: bool = cfg!(target_arch = "wasm32") && !battle && !self.pad.active;
+        if let Some(cursor) = frame.cursor.filter(|_: &Vec2| pointer) {
+            hud::draw_pointer(&mut canvas, cursor);
         }
         if self.scanlines {
             hud::draw_scanlines(&mut canvas, frame.bounds, SCANLINES);

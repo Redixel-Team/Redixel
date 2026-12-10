@@ -117,12 +117,13 @@ pub fn tree_spot(ship: Ship, cursor: Vec2) -> Option<TreeSpot> {
 }
 
 /// Draws the upgrade tree over whatever is behind it. `age` is how long it has
-/// been open, in seconds.
+/// been open, in seconds. Once `waiting` for the rest of the crew, the button
+/// says so.
 pub fn draw_tree(
     canvas: &mut Canvas,
     art: &Art,
     bounds: Bounds,
-    loadout: &Loadout,
+    (loadout, waiting): (&Loadout, bool),
     cursor: Option<Vec2>,
     clock: (f32, f32),
 ) {
@@ -175,10 +176,14 @@ pub fn draw_tree(
     }
 
     let lit: bool = hovered == Some(TreeSpot::Button);
-    let color: Color = if lit { Color::WHITE } else { opaque(ship_color) };
+    let (label, color): (&str, Color) = match (waiting, lit) {
+        (true, _) => ("WAITING FOR THE CREW...", opaque(GOLD)),
+        (false, true) => ("CONTINUE - ENTER", Color::WHITE),
+        (false, false) => ("CONTINUE - ENTER", opaque(ship_color)),
+    };
     canvas.rect(BUTTON_POS, BUTTON_SIZE, PANEL);
     canvas.frame(BUTTON_POS, BUTTON_SIZE, color);
-    canvas.text_centered("CONTINUE - ENTER", MID, BUTTON_POS.y + 9.0, Style::Fine, color);
+    canvas.text_centered(label, MID, BUTTON_POS.y + 9.0, Style::Fine, color);
 }
 
 /// The weapons a ship can get hold of, its own first, and how far down the middle

@@ -676,6 +676,32 @@ pub fn draw_lock(canvas: &mut Canvas, cursor: Vec2, (charge, rest): (f32, f32), 
     canvas.layer(Layer::UI);
 }
 
+/// The arrow pointing at where the mouse is on menus, row by row from its tip:
+/// `#` its outline, `o` its fill.
+const POINTER: [&str; 13] = [
+    "#", "##", "#o#", "#oo#", "#ooo#", "#oooo#", "#ooooo#", "#oooooo#", "#ooo####", "#o#o#", "##.#o#", "#...#o#",
+    ".....##",
+];
+
+/// How big a pixel of the pointer is.
+const POINTER_PIXEL: f32 = 2.0;
+
+/// Draws an arrow with its tip at `pos`, for where there is no cursor of the
+/// system's own to show the mouse.
+pub fn draw_pointer(canvas: &mut Canvas, pos: Vec2) {
+    for (row, line) in POINTER.iter().enumerate() {
+        for (column, mark) in line.chars().enumerate() {
+            let color: Color = match mark {
+                '#' => Color::BLACK,
+                'o' => Color::WHITE,
+                _ => continue,
+            };
+            let at: Vec2 = pos + Vec2::new(column as f32, row as f32) * POINTER_PIXEL;
+            canvas.rect(at, Vec2::splat(POINTER_PIXEL), color);
+        }
+    }
+}
+
 /// Darkens every other row of pixels by `strength`, as on an old monitor.
 pub fn draw_scanlines(canvas: &mut Canvas, bounds: Bounds, strength: f32) {
     let mut y: f32 = bounds.min.y;

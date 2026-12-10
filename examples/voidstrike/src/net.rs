@@ -201,6 +201,7 @@ pub struct ShipState {
     pub invulnerable:   f32,
     pub shoot_cooldown: f32,
     pub boosting:       bool,
+    pub charging:       bool,
     pub aegis:          bool,
     pub base:           WeaponType,
     pub special:        Option<WeaponType>,
@@ -208,6 +209,7 @@ pub struct ShipState {
     pub quirk:          Option<Quirk>,
     pub hurt:           f32,
     pub revive:         f32,
+    pub jolt:           f32,
 }
 
 /// What there is to see of an enemy.
@@ -300,6 +302,7 @@ impl World {
                     invulnerable:   p.invulnerable,
                     shoot_cooldown: p.shoot_cooldown,
                     boosting:       p.boosting,
+                    charging:       p.charging(),
                     aegis:          p.aegis,
                     base:           p.base,
                     special:        p.special,
@@ -307,6 +310,7 @@ impl World {
                     quirk:          p.quirk,
                     hurt:           p.hurt,
                     revive:         p.revive,
+                    jolt:           p.jolt,
                 })
                 .collect(),
             enemies:     self
@@ -414,6 +418,8 @@ impl World {
             player.invulnerable = ship.invulnerable;
             player.shoot_cooldown = ship.shoot_cooldown;
             player.boosting = ship.boosting;
+            player.charge_held = ship.charging;
+            player.charge_spent = false;
             player.aegis = ship.aegis;
             player.base = ship.base;
             player.special = ship.special;
@@ -421,6 +427,7 @@ impl World {
             player.quirk = ship.quirk;
             player.hurt = player.hurt.max(ship.hurt);
             player.revive = ship.revive;
+            player.jolt = player.jolt.max(ship.jolt);
         }
 
         let wave: u32 = self.wave;
@@ -522,6 +529,7 @@ impl World {
     /// moves keeps moving, and what counts down keeps counting.
     pub fn drift(&mut self, dt: f32) {
         self.settle(dt);
+        self.shed_trails(dt);
         self.time += dt;
         self.wave_time += dt;
         for player in self
@@ -634,6 +642,16 @@ mod tests {
         assert_eq!(replica.bullets.len(), host.bullets.len());
         assert_eq!(replica.bullets[0].color(), host.bullets[0].color());
         assert_eq!(replica.score, host.score);
+    }
+
+    #[test]
+    fn a_crew_member_s_game_leaves_the_trails_the_host_does_not_send() {
+        let host: World = busy_crew(6, 600);
+        let mut replica: World = replica_of(&host);
+        replica.apply(&host.snapshot());
+        let before: usize = replica.fx.particle_count();
+        replica.drift(0.05);
+        assert!(replica.fx.particle_count() > before + host.bullets.len() / 2);
     }
 
     #[test]

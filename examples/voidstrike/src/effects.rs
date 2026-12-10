@@ -277,6 +277,12 @@ impl Effects {
         });
     }
 
+    /// Raises the current screen-shake magnitude to at least `amount`, without
+    /// noting it down: for what shakes this screen alone.
+    pub fn shake_here(&mut self, amount: f32) {
+        self.shake = self.shake.max(amount);
+    }
+
     /// Raises the current screen-shake magnitude to at least `amount`.
     pub fn add_shake(&mut self, amount: f32) {
         self.note(Fx::Shake(amount));

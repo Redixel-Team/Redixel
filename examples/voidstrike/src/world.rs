@@ -41,6 +41,9 @@ const CHAIN_DAMAGE: f32 = 45.0;
 /// How often trails leave something behind, in seconds.
 const TRAIL_INTERVAL: f32 = 0.04;
 
+/// How fast a ship seen from afar has to fly for its engine to show flames.
+const EXHAUST_SPEED: f32 = 40.0;
+
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
 
@@ -174,6 +177,8 @@ pub enum Cue {
 /// - `loadout`: its upgrades, and what it has to spend on more.
 /// - `hurt`: fades from 1 to 0 after it is hit, for the screen to react to.
 /// - `revive`: how long an ally has stayed by it since it was wrecked.
+/// - `jolt`: how hard its pilot's screen is to shake, from what just happened to
+///   it alone, until the game shakes it.
 pub struct Player {
     pub pos:            Vec2,
     pub vel:            Vec2,
@@ -205,6 +210,7 @@ pub struct Player {
     pub loadout:        Loadout,
     pub hurt:           f32,
     pub revive:         f32,
+    pub jolt:           f32,
 }
 
 impl Player {
@@ -240,6 +246,7 @@ impl Player {
             loadout:        Loadout::new(ship),
             hurt:           0.0,
             revive:         0.0,
+            jolt:           0.0,
         }
     }
 
@@ -936,14 +943,14 @@ impl World {
         }
         self.players[pilot].hurt = 1.0;
         self.freeze = self.freeze.max(0.08);
-        self.fx.add_shake(12.0);
+        self.jolt(pilot, 12.0);
         self.burst(self.players[pilot].pos, self.ship_color(pilot), 16, 280.0, 0.5, 6.0);
         self.cue(Cue::Hurt);
 
         if !self.players[pilot].alive() {
             self.players[pilot].revive = 0.0;
             self.players[pilot].boosting = false;
-            self.fx.add_shake(25.0);
+            self.jolt(pilot, 25.0);
             self.fx
                 .spawn_ring(self.players[pilot].pos, 220.0, self.ship_color(pilot));
             self.burst(self.players[pilot].pos, self.ship_color(pilot), 80, 500.0, 1.2, 10.0);
@@ -1468,6 +1475,84 @@ impl World {
         }
     }
 
+    /// Leaves on a crew member's own copy of the run the trails that the host
+    /// does not send, from what there is to see: engine flames, charging shots,
+    /// the wakes of bullets, singularities, portals, falling asteroids, and burning,
+    /// poisoned or charging enemies. Charged shots' rings do come from the host.
+    pub(crate) fn shed_trails(&mut self, dt: f32) {
+        for well in self.bullets.iter().filter(|b: &&Bullet| b.well) {
+            let sparks: usize = (crate::combat::WELL_SPARKS * dt + self.rng.unit()) as usize;
+            for _ in 0..sparks {
+                let angle: f32 = self.rng.unit() * TAU;
+                self.fx.spawn_inflow(well.pos, 120.0, angle, well.color());
+            }
+        }
+
+        self.trail_timer -= dt;
+        if self.trail_timer > 0.0 {
+            return;
+        }
+        self.trail_timer = TRAIL_INTERVAL;
+
+        for pilot in 0..self.players.len() {
+            let player: &Player = &self.players[pilot];
+            if !player.alive() {
+                continue;
+            }
+            let (speed, charging): (f32, bool) = (player.vel.length(), player.charging());
+            let (pos, color): (Vec2, Rgb) = (player.pos, player.weapon().color());
+            if speed > EXHAUST_SPEED {
+                let dir: Vec2 = self.players[pilot].vel / speed;
+                self.exhaust(pilot, dir);
+            }
+            if charging {
+                let angle: f32 = self.rng.unit() * TAU;
+                self.fx.spawn_inflow(pos, 60.0, angle, color);
+            }
+        }
+
+        for bullet in self.bullets.iter().filter(|b: &&Bullet| !b.well) {
+            let side: f32 = self.rng.signed();
+            let drift: Vec2 = Vec2::new(side, self.rng.signed()) * 25.0;
+            if bullet.charged {
+                let dir: Vec2 = bullet.vel.normalise();
+                let stern: Vec2 = bullet.pos - dir * (bullet.size * 0.8);
+                let thrown: Vec2 = Vec2::new(-dir.y, dir.x) * (side * 200.0) - dir * 60.0;
+                self.fx.spawn_spark(stern, thrown, bullet.color(), 0.45, 6.0);
+            } else {
+                self.fx
+                    .spawn_spark(bullet.pos, drift, bullet.color(), 0.25, bullet.spark_size());
+            }
+        }
+
+        for portal in &self.portals {
+            let angle: f32 = self.rng.unit() * TAU;
+            self.fx.spawn_inflow(portal.pos, 70.0, angle, portal.kind.stats().color);
+        }
+        for asteroid in &self.asteroids {
+            let scatter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed());
+            let start: Vec2 = asteroid.in_flight() + Asteroid::TRAIL * 30.0 + scatter * 12.0;
+            let drift: Vec2 = Asteroid::TRAIL * 90.0 + scatter * 70.0;
+            self.fx.spawn_spark(start, drift, EXHAUST_COLOR, 0.7, 7.0);
+        }
+        for enemy in &self.enemies {
+            if enemy.venom_time > 0.0 && enemy.venom > 0.0 {
+                let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
+                self.fx.spawn_spark(enemy.pos, drift, VENOM_COLOR, 0.4, 6.0);
+            }
+            if enemy.burn > 0.0 || matches!(enemy.mode, Mode::Rush(_)) {
+                let drift: Vec2 = Vec2::new(self.rng.signed() * 40.0, -60.0);
+                self.fx.spawn_spark(enemy.pos, drift, EXHAUST_COLOR, 0.4, 8.0);
+            }
+        }
+    }
+
+    /// Shakes the screen of the pilot of `pilot`'s ship alone, by `amount`.
+    pub(crate) fn jolt(&mut self, pilot: usize, amount: f32) {
+        let player: &mut Player = &mut self.players[pilot];
+        player.jolt = player.jolt.max(amount);
+    }
+
     /// Brings a wreck back with a share of its hull, untouchable for a moment.
     fn raise(&mut self, pilot: usize) {
         let player: &mut Player = &mut self.players[pilot];
@@ -1561,7 +1646,7 @@ impl World {
         player.vel += dir * BOOST_KICK;
 
         let color: Rgb = self.ship_color(pilot);
-        self.fx.add_shake(4.0);
+        self.jolt(pilot, 4.0);
         self.burst(self.players[pilot].pos, color, 15, 250.0, 0.4, 6.0);
         self.cue(Cue::Boost);
 
@@ -1883,10 +1968,11 @@ impl World {
         }
     }
 
-    /// Turns the ship's own charged shot against it, from `pos` along `aim`.
+    /// Turns the charged shot of the ship nearest to `pos` against it, along `aim`.
     fn mimic(&mut self, pos: Vec2, aim: Vec2) {
         let angle: f32 = aim.y.atan2(aim.x);
-        let (count, spread, size, speed): (i32, f32, f32, f32) = match self.players[0].base {
+        let target: usize = self.nearest_ship(pos).unwrap_or(0);
+        let (count, spread, size, speed): (i32, f32, f32, f32) = match self.players[target].base {
             WeaponType::Hammer => (9, 0.14, 24.0, 430.0),
             WeaponType::Needle => (3, 0.3, 27.0, 620.0),
             _ => (1, 0.0, 45.0, 560.0),
@@ -2602,6 +2688,16 @@ pub mod tests {
         world.players[0].health = 0.0;
         world.players[1].health = 0.0;
         assert!(world.all_down());
+    }
+
+    #[test]
+    fn a_hit_shakes_only_the_screen_of_the_ship_hit() {
+        let mut world: World = crew_of_two();
+        world.players[1].invulnerable = 0.0;
+        assert!(world.hurt_player(1, 10.0));
+        assert!(world.players[1].jolt > 0.0);
+        assert_eq!(world.players[0].jolt, 0.0);
+        assert_eq!(world.fx.shake_offset(1.0), Vec2::ZERO);
     }
 
     #[test]

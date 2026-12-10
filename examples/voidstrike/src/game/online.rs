@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use redixel::prelude::{GameContext, KeyCode, NetConfig, NoOpNetwork, try_build};
+use redixel::prelude::{GameContext, KeyCode, NetConfig, NoOpNetwork, launch_parameter, try_build};
 
 use super::{Phase, Voidstrike};
 use crate::{
@@ -27,6 +27,52 @@ const ADDRESS_LENGTH: usize = 21;
 
 /// How long to wait for a host to answer before giving up on it, in seconds.
 const REACH_TIME: f32 = 12.0;
+
+/// Where the game runs in a browser. An invite opens it there, with the host to
+/// join.
+const INVITE_PAGE: &str = "https://redixel-web.vercel.app/?play=voidstrike";
+
+/// A link for others to join a hosted run from a browser, and the QR code of it:
+/// `width` modules a side, `dark` for each of them, row by row.
+pub struct Invite {
+    pub link:  String,
+    pub width: usize,
+    pub dark:  Vec<bool>,
+}
+
+impl Invite {
+    /// The invite to join the host at `address`, whose certificate is `hash`.
+    fn new(address: &str, hash: &[u8; 32]) -> Option<Self> {
+        let link: String = format!("{INVITE_PAGE}&join={address}&cert={}", to_hex(hash));
+        log::info!("Invite for browsers: {link}");
+        let code: qrcode::QrCode = qrcode::QrCode::with_error_correction_level(&link, qrcode::EcLevel::L).ok()?;
+        let dark: Vec<bool> = code
+            .to_colors()
+            .into_iter()
+            .map(|c: qrcode::Color| c == qrcode::Color::Dark)
+            .collect();
+        Some(Self {
+            link,
+            width: code.width(),
+            dark,
+        })
+    }
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b: &u8| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<[u8; 32]> {
+    let mut bytes: [u8; 32] = [0; 32];
+    if text.len() != 64 {
+        return None;
+    }
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(bytes)
+}
 
 /// What the lobby shows besides who is aboard.
 pub struct LobbyView {
@@ -90,6 +136,31 @@ impl Voidstrike {
         if step > 0.0 { 1.0 / step } else { 60.0 }
     }
 
+    /// Chooses between hosting a run for others and joining one.
+    pub(super) fn run_multiplayer(
+        &mut self,
+        mut menu: Menu,
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.run_demo(dt);
+        let pick: Option<Pick> =
+            self.run_list(&mut menu, ctx, dt, menu::MULTIPLAYER_ITEMS.len(), menu::MULTIPLAYER_TOP);
+        if pick.is_some() {
+            self.notice = None;
+        }
+        match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
+            Some(0) => self.host(ctx),
+            Some(1) => Phase::Join {
+                address: self.address.clone(),
+            },
+            Some(_) => Phase::title(),
+            None if back => Phase::title(),
+            None => Phase::Multiplayer(menu),
+        }
+    }
+
     /// Opens a lobby for others to join.
     pub(super) fn host(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
         let config: NetConfig = NetConfig {
@@ -102,6 +173,10 @@ impl Voidstrike {
                 ctx.set_network(network);
                 self.link = Some(Link::Host(Host::new(Ship::default())));
                 self.address = local_address().map_or_else(String::new, |ip: IpAddr| format!("{ip}:{PORT}"));
+                let hash: Option<[u8; 32]> = ctx.network().certificate_hash();
+                self.invite = hash
+                    .filter(|_: &[u8; 32]| !self.address.is_empty())
+                    .and_then(|h: [u8; 32]| Invite::new(&self.address, &h));
                 self.me = 0;
                 Phase::Lobby {
                     menu:    Menu::new(MENU_LOCK),
@@ -120,7 +195,7 @@ impl Voidstrike {
     pub(super) fn run_join(&mut self, mut address: String, ctx: &mut dyn GameContext<Action>, back: bool) -> Phase {
         self.run_demo(ctx.delta_time() as f32);
         if back {
-            return Phase::title();
+            return Phase::Multiplayer(Menu::new(0.0));
         }
 
         let keys: [(KeyCode, char); 24] = [
@@ -178,6 +253,19 @@ impl Voidstrike {
             return Phase::Join { address };
         }
 
+        self.connect(ctx, address, None)
+    }
+
+    /// Opens the run an invite link led to, if the game was opened by one.
+    pub(super) fn join_invite(&mut self, ctx: &mut dyn GameContext<Action>) -> Option<Phase> {
+        let address: String = launch_parameter("join")?;
+        let hash: Option<[u8; 32]> = launch_parameter("cert").as_deref().and_then(from_hex);
+        Some(self.connect(ctx, address, hash))
+    }
+
+    /// Joins the host at `address`, trusting the certificate `hash` if given, as
+    /// a browser needs to.
+    fn connect(&mut self, ctx: &mut dyn GameContext<Action>, address: String, hash: Option<[u8; 32]>) -> Phase {
         let with_port: String = if address.contains(':') {
             address.clone()
         } else {
@@ -189,6 +277,7 @@ impl Voidstrike {
         };
         let config: NetConfig = NetConfig {
             protocol_id: PROTOCOL,
+            server_cert_hash: hash,
             ..NetConfig::client(host)
         };
         match try_build(&config, Self::tickrate(ctx)) {
@@ -215,6 +304,7 @@ impl Voidstrike {
         if self.link.take().is_some() {
             ctx.set_network(Box::new(NoOpNetwork));
         }
+        self.invite = None;
         self.me = 0;
     }
 
@@ -659,6 +749,9 @@ impl Voidstrike {
                 self.tick += 1;
                 if matches!(self.phase.root(), Phase::Playing) && self.tick.is_multiple_of(SNAPSHOT_EVERY) {
                     host.spray(ctx.network(), &ToCrew::Snapshot(Box::new(self.world.snapshot())));
+                    for player in self.world.players.iter_mut().skip(1) {
+                        player.jolt = 0.0;
+                    }
                 }
                 let fx: Vec<crate::effects::Fx> = self.world.fx.take_recorded();
                 if !fx.is_empty() || !self.heard.is_empty() {
@@ -699,5 +792,24 @@ fn local_address() -> Option<IpAddr> {
     #[cfg(target_arch = "wasm32")]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invite_carries_the_host_and_its_certificate() {
+        let hash: [u8; 32] = std::array::from_fn(|i: usize| i as u8 * 7);
+        let invite: Invite = Invite::new("192.168.0.12:5000", &hash).unwrap();
+        assert!(invite.link.starts_with(INVITE_PAGE));
+        assert!(invite.link.contains("&join=192.168.0.12:5000&cert="));
+        assert_eq!(invite.dark.len(), invite.width * invite.width);
+
+        let cert: &str = invite.link.rsplit("cert=").next().unwrap();
+        assert_eq!(from_hex(cert), Some(hash));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex(&"zz".repeat(32)), None);
     }
 }

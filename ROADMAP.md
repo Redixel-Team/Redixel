@@ -120,11 +120,12 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 
 **Goal:** Enable real-time multiplayer with a simple, data-driven API, supporting both Desktop and Web (WASM).
 
-- [x] **Transport Layer:** Implemented an agnostic, backend-swappable network layer behind the `NetworkManager` trait (`redixel-core::net`), with `redixel-net` providing a native **WebTransport (QUIC/HTTP-3)** backend and a `LoopbackNetwork` for tests and single-process hosting ([#63]).
+- [x] **Transport Layer:** Implemented an agnostic, backend-swappable network layer behind the `NetworkManager` trait (`redixel-core::net`), with `redixel-net` providing a native **WebTransport (QUIC/HTTP-3)** backend and a `LoopbackNetwork` for tests ([#63]).
 - [x] **Headless Mode:** `RuntimeConfig::headless()` + `HeadlessRuntime` run the engine with no `winit`/`wgpu`, driving only the fixed-update loop — the same `Game` implementation runs unmodified as a dedicated server.
 - [x] **Fixed Update Loop:** `on_fixed_update` runs on a deterministic accumulator shared by the windowed and headless runtimes, decoupled from render framerate.
 - [x] **Network API:** `ctx.network()` on `GameContext` exposes inbound connection/message events, reliable and unreliable send/broadcast, and connection/tickrate queries to game code.
 - [x] **Browser (WASM) Transport:** `redixel-net::wasm` implements the same `NetworkManager` over `web-sys`'s `WebTransport` bindings, speaking the identical wire protocol as the native backend — desktop, Android, iOS, and browser clients all join the same match. Self-signed servers are trusted via certificate hash pinning (`NetConfig::with_server_cert_hash`), since browsers cannot disable certificate validation the way native/mobile clients do ([#64]).
+- [x] **Hosting From a Game:** `GameContext::set_network` swaps the transport at runtime, so a player can host or join from the game's own menus, and `try_build` reports why a transport could not start.
 - [ ] **State Serialization:** Still open — `NetworkManager` moves opaque byte payloads with no built-in (de)serialization; a reusable engine-level utility is a candidate for a future story.
 
 [#35]: https://github.com/Redixel-Team/Redixel/issues/35

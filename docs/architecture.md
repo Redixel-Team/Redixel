@@ -41,7 +41,7 @@ Abstracts Operating System specifics, ensuring the core engine remains platform-
 
 Implements the `NetworkManager` trait defined in `redixel-core`.
 
-- **Transports:** `WebTransportServer`/`WebTransportClient` natively via `wtransport`, a browser client via `web-sys`'s `WebTransport` bindings, and `LoopbackNetwork` for tests and single-process hosting. All of them speak the same wire protocol.
+- **Transports:** `WebTransportServer`/`WebTransportClient` natively via `wtransport`, a browser client via `web-sys`'s `WebTransport` bindings, and `LoopbackNetwork` for tests. All of them speak the same wire protocol.
 
 ## 6\. Audio Layer (`redixel-audio`, optional `audio` feature)
 

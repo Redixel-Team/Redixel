@@ -938,45 +938,32 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Builds the native WebTransport [`NetworkManager`] for `config`, degrading to a
-/// [`NoOpNetwork`] (with a logged error) on failure. `tickrate` is the local
-/// authoritative rate; a server embeds it in its welcome frame, a client
-/// ignores its own value and adopts whatever the server announces instead.
-pub fn build(config: &NetConfig, tickrate: f64) -> Box<dyn NetworkManager> {
+/// Starts the native WebTransport [`NetworkManager`] for `config`, or reports
+/// why it could not. `tickrate` is the local authoritative rate; a server
+/// embeds it in its welcome frame, a client ignores its own value and adopts
+/// whatever the server announces instead.
+pub fn try_build(config: &NetConfig, tickrate: f64) -> io::Result<Box<dyn NetworkManager>> {
     match &config.mode {
         NetMode::Server { bind } => {
-            match WebTransportServer::new(*bind, &config.cert, tickrate, config.protocol_id, config.max_clients) {
-                Ok(server) => {
-                    log::info!(
-                        "WebTransport server listening on {bind} (max {} clients).",
-                        config.max_clients.max(1)
-                    );
-                    if let Some(hash) = server.cert_hash() {
-                        log::info!("WebTransport server certificate hash (sha-256): {}", to_hex(&hash));
-                    }
-                    Box::new(server)
-                }
-                Err(e) => {
-                    log::error!("Failed to start WebTransport server on {bind}: {e}. Falling back to no-op network.");
-                    Box::new(NoOpNetwork)
-                }
+            let server: WebTransportServer =
+                WebTransportServer::new(*bind, &config.cert, tickrate, config.protocol_id, config.max_clients)?;
+            log::info!(
+                "WebTransport server listening on {} (max {} clients).",
+                server.local_addr(),
+                config.max_clients.max(1)
+            );
+            if let Some(hash) = server.cert_hash() {
+                log::info!("WebTransport server certificate hash (sha-256): {}", to_hex(&hash));
             }
+            Ok(Box::new(server))
         }
         NetMode::Client { connect } => {
-            match WebTransportClient::new(*connect, config.server_name.clone(), config.protocol_id) {
-                Ok(client) => {
-                    log::info!("WebTransport client connecting to {connect}.");
-                    Box::new(client)
-                }
-                Err(e) => {
-                    log::error!(
-                        "Failed to start WebTransport client to {connect}: {e}. Falling back to no-op network."
-                    );
-                    Box::new(NoOpNetwork)
-                }
-            }
+            let client: WebTransportClient =
+                WebTransportClient::new(*connect, config.server_name.clone(), config.protocol_id)?;
+            log::info!("WebTransport client connecting to {connect}.");
+            Ok(Box::new(client))
         }
-        NetMode::Offline => Box::new(NoOpNetwork),
+        NetMode::Offline => Ok(Box::new(NoOpNetwork)),
     }
 }
 
@@ -999,8 +986,8 @@ mod tests {
         endpoint::{IncomingSession, endpoint_side},
     };
 
-    use super::{WebTransportClient, WebTransportServer};
-    use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT};
+    use super::{WebTransportClient, WebTransportServer, try_build};
+    use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, build};
 
     const SETTLE_BUDGET: Duration = Duration::from_secs(HANDSHAKE_TIMEOUT.as_secs() * 3);
     const REJECT_BUDGET: Duration = Duration::from_secs(3);
@@ -1045,6 +1032,17 @@ mod tests {
         }
 
         false
+    }
+
+    #[test]
+    fn try_build_reports_a_port_already_taken() {
+        let taken: WebTransportServer = server_on_free_port(60.0);
+        let config: NetConfig = NetConfig::server(taken.local_addr());
+        assert!(try_build(&config, 60.0).is_err());
+        assert!(!build(&config, 60.0).is_server());
+
+        let free: NetConfig = NetConfig::server("127.0.0.1:0".parse().unwrap());
+        assert!(try_build(&free, 60.0).unwrap().is_server());
     }
 
     #[test]

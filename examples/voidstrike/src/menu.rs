@@ -338,7 +338,7 @@ pub fn draw_invite(canvas: &mut Canvas, invite: &Invite) {
 const PAD_KEY: Vec2 = Vec2::new(78.0, 48.0);
 const PAD_GAP: f32 = 9.0;
 const PAD_TOP: f32 = 258.0;
-const CONNECT_SIZE: Vec2 = Vec2::new(252.0, 48.0);
+const CONNECT_SIZE: Vec2 = Vec2::new(2.0 * PAD_KEY.x + PAD_GAP, PAD_KEY.y);
 
 fn pad_key_pos(index: usize) -> Vec2 {
     let (column, row): (f32, f32) = ((index % 3) as f32, (index / 3) as f32);
@@ -350,7 +350,7 @@ fn pad_key_pos(index: usize) -> Vec2 {
 }
 
 fn connect_pos() -> Vec2 {
-    Vec2::new(MID - CONNECT_SIZE.x / 2.0, PAD_TOP + 4.0 * (PAD_KEY.y + PAD_GAP) + PAD_GAP)
+    pad_key_pos(PAD_KEYS.len())
 }
 
 /// Which key of the address pad is at `cursor`: those of [`PAD_KEYS`] by their
@@ -385,7 +385,7 @@ pub fn draw_join(canvas: &mut Canvas, bounds: Bounds, address: &str, time: f32) 
     canvas.rect(pos, CONNECT_SIZE, PANEL);
     canvas.frame(pos, CONNECT_SIZE, opaque(BLUE));
     let y: f32 = pos.y + (CONNECT_SIZE.y - Style::Small.height()) / 2.0;
-    canvas.text_centered("JOIN", MID, y, Style::Small, opaque(BLUE));
+    canvas.text_centered("JOIN", pos.x + CONNECT_SIZE.x / 2.0, y, Style::Small, opaque(BLUE));
     canvas.text_centered("TYPE IT, THEN ENTER   ESC: BACK", MID, 612.0, Style::Fine, DIM);
     if cfg!(target_arch = "wasm32") {
         let hint: &str = "IN A BROWSER, OPEN THE INVITE THE HOST SHOWS INSTEAD";
@@ -564,5 +564,17 @@ mod tests {
         ] {
             assert!(top + count as f32 * ITEM_SPACING < VIEW_SIZE.y);
         }
+    }
+
+    #[test]
+    fn the_address_pad_types_a_port_and_erases_beside_joining() {
+        assert_eq!(PAD_KEYS[11], ":");
+        assert_eq!(PAD_KEYS[12], "<");
+        let half: Vec2 = PAD_KEY / 2.0;
+        for key in 0..PAD_KEYS.len() {
+            assert_eq!(pad_key_at(pad_key_pos(key) + half), Some(key));
+        }
+        assert_eq!(pad_key_at(connect_pos() + CONNECT_SIZE / 2.0), Some(PAD_KEYS.len()));
+        assert_eq!(pad_key_at(connect_pos() - Vec2::splat(200.0)), None);
     }
 }

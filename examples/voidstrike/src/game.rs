@@ -513,7 +513,14 @@ impl Voidstrike {
     ) -> Phase {
         self.world.settle(dt);
         let before: usize = menu.selected;
-        let pick: Option<Pick> = menu.routes(ctx, dt);
+        let locked: Option<usize> = self.my_vote();
+        let pick: Option<Pick> = match locked {
+            Some(way) => {
+                menu.selected = way;
+                None
+            }
+            None => menu.routes(ctx, dt),
+        };
         if menu.selected != before {
             self.sound(ctx, Sfx::Move, 0.4);
         }
@@ -903,7 +910,9 @@ impl Voidstrike {
             }
             Phase::Routes { menu, routes, age } => {
                 let ways: (&[Sector; 2], Option<&Voyage>) = (routes, world.voyage.as_ref());
-                beyond::draw_routes(canvas, art, bounds, ways, (menu.selected, self.waiting()), (*age, time));
+                let ballots: Vec<(Ship, Option<usize>)> = self.ballots();
+                let choice: (usize, bool, &[(Ship, Option<usize>)]) = (menu.selected, self.waiting(), &ballots);
+                beyond::draw_routes(canvas, art, bounds, ways, choice, (*age, time));
             }
             Phase::Playing => {
                 hud::draw_jump(canvas, world);

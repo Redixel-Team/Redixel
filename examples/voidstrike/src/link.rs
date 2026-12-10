@@ -170,6 +170,11 @@ impl Host {
         self.seats.iter().filter(|s: &&Seat| s.aboard()).all(|s: &Seat| s.ready)
     }
 
+    /// The way each seat voted for so far, if it has.
+    pub fn votes(&self) -> Vec<Option<usize>> {
+        self.seats.iter().map(|s: &Seat| s.vote).collect()
+    }
+
     /// Forgets who was ready and how they voted, for the next time it is asked.
     pub fn reset_ready(&mut self) {
         for seat in &mut self.seats {
@@ -197,7 +202,9 @@ impl Host {
 /// A crew member's side: their seat, and what came in from the host since they
 /// last looked. `lost` is set once the host is gone, `ready` once they said they
 /// want to go on, `voted` once they voted, and `greeted` once they told the host
-/// the `ship` they want. `waited` is how long they have been waiting to.
+/// the `ship` they want. `waited` is how long they have been waiting to. `vote`
+/// is the way they voted for, and `votes` the way every seat did, as the host
+/// last told.
 pub struct Guest {
     pub seat:    usize,
     pub inbox:   VecDeque<ToCrew>,
@@ -209,6 +216,8 @@ pub struct Guest {
     pub greeted: bool,
     pub ship:    Ship,
     pub waited:  f32,
+    pub vote:    Option<usize>,
+    pub votes:   Vec<Option<usize>>,
     swaps:       u8,
 }
 
@@ -226,6 +235,8 @@ impl Guest {
             greeted: false,
             ship:    Ship::default(),
             waited:  0.0,
+            vote:    None,
+            votes:   Vec::new(),
             swaps:   0,
         }
     }

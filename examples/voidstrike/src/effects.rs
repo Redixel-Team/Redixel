@@ -100,6 +100,11 @@ pub enum Fx {
         text:  String,
         color: Rgb,
     },
+    Warp {
+        from:   [f32; 2],
+        to:     [f32; 2],
+        facing: f32,
+    },
     Shake(f32),
 }
 
@@ -165,6 +170,7 @@ impl Effects {
                 Fx::Beam { from, to, color } => self.spawn_beam(at(from), at(to), color),
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
+                Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
                 Fx::Shake(amount) => self.add_shake(amount),
             }
         }
@@ -220,6 +226,19 @@ impl Effects {
             let start: Vec2 = from + from_angle(i as f32 * 1.3) * 12.0;
             let sway: f32 = (i as f32 - 2.5) * 0.12;
             self.spawn_spark(start, (gap + side * sway) * (3.4 + i as f32 * 0.3), color, 0.45, 8.0);
+        }
+    }
+
+    /// Leaves after-images of a ship along the way it warped, turned towards
+    /// `facing`.
+    pub fn spawn_warp(&mut self, from: Vec2, to: Vec2, facing: f32) {
+        self.note(Fx::Warp {
+            from: [from.x, from.y],
+            to: [to.x, to.y],
+            facing,
+        });
+        for i in 0..6 {
+            self.spawn_afterimage(from.lerp(to, i as f32 / 6.0), facing);
         }
     }
 

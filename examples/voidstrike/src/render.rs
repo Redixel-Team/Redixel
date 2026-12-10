@@ -638,6 +638,9 @@ fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
 
 fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     let player: &Player = &world.players[pilot];
+    if player.absent {
+        return;
+    }
     if !player.alive() {
         if world.players.len() > 1 {
             draw_wreck(world, canvas, art, pilot);

@@ -19,8 +19,9 @@ use crate::{
     world::{PlayerInput, World},
 };
 
-/// The keys of the address pad, in the order they are drawn.
-pub const PAD_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "<"];
+/// The keys of the address pad, in the order they are drawn: the last one
+/// erases.
+pub const PAD_KEYS: [&str; 13] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", ":", "<"];
 
 /// The longest address that can be typed.
 const ADDRESS_LENGTH: usize = 21;
@@ -198,7 +199,7 @@ impl Voidstrike {
             return Phase::Multiplayer(Menu::new(0.0));
         }
 
-        let keys: [(KeyCode, char); 24] = [
+        let keys: [(KeyCode, char); 25] = [
             (KeyCode::Digit0, '0'),
             (KeyCode::Digit1, '1'),
             (KeyCode::Digit2, '2'),
@@ -222,6 +223,7 @@ impl Voidstrike {
             (KeyCode::Period, '.'),
             (KeyCode::NumpadDecimal, '.'),
             (KeyCode::Semicolon, ':'),
+            (KeyCode::Slash, ':'),
             (KeyCode::NumpadComma, '.'),
         ];
         let tapped: Option<usize> = menu::ui_cursor(ctx)
@@ -235,8 +237,8 @@ impl Voidstrike {
         let mut erase: bool = ctx.input().key_just_pressed(KeyCode::Backspace);
         let mut go: bool = ctx.input().just_pressed(Action::Confirm);
         match tapped {
-            Some(11) => erase = true,
-            Some(12) => go = true,
+            Some(12) => erase = true,
+            Some(13) => go = true,
             Some(key) => typed.extend(PAD_KEYS[key].chars()),
             None => {}
         }
@@ -495,6 +497,7 @@ impl Voidstrike {
         let Some(Link::Host(host)) = &mut self.link else { return };
         let inbox: Vec<(usize, ToHost)> = std::mem::take(&mut host.inbox);
         let mut changed: bool = false;
+        let mut voted: bool = false;
         for (seat, message) in inbox {
             match message {
                 ToHost::Pick(index) => {
@@ -509,14 +512,21 @@ impl Voidstrike {
                     changed |= self.world.take_upgrade(seat, upgrade);
                 }
                 ToHost::Ready(ready) => host.seats[seat].ready = ready,
-                ToHost::Vote(way) => host.seats[seat].vote = Some(way.min(1)),
+                ToHost::Vote(way) => {
+                    host.seats[seat].vote = Some(way.min(1));
+                    voted = true;
+                }
                 _ => {}
             }
         }
         for (seat, player) in host.seats.iter().zip(&mut self.world.players) {
             if seat.gone {
-                player.health = 0.0;
+                player.absent = true;
             }
+        }
+        if voted {
+            let votes: Vec<Option<usize>> = host.votes();
+            host.broadcast(ctx.network(), &ToCrew::Votes(votes));
         }
         if changed {
             self.share_loadouts(ctx);
@@ -602,12 +612,20 @@ impl Voidstrike {
             ToCrew::Routes(routes) => {
                 if let Some(guest) = self.guest_link() {
                     guest.voted = false;
+                    guest.vote = None;
+                    guest.votes.clear();
                 }
                 Phase::Routes {
                     menu: Menu::new(TREE_LOCK),
                     routes,
                     age: 0.0,
                 }
+            }
+            ToCrew::Votes(votes) => {
+                if let Some(guest) = self.guest_link() {
+                    guest.votes = votes;
+                }
+                phase
             }
             ToCrew::Stage(stage) => self.move_on(stage, phase),
             ToCrew::Lobby(_) => phase,
@@ -716,8 +734,10 @@ impl Voidstrike {
     pub(super) fn vote(&mut self, ctx: &mut dyn GameContext<Action>, way: Option<usize>) -> Option<usize> {
         match &mut self.link {
             Some(Link::Host(host)) => {
-                if way.is_some() {
+                if way.is_some() && host.seats[0].vote.is_none() {
                     host.seats[0].vote = way;
+                    let votes: Vec<Option<usize>> = host.votes();
+                    host.broadcast(ctx.network(), &ToCrew::Votes(votes));
                 }
                 let chosen: Option<usize> = host.verdict();
                 if chosen.is_some() {
@@ -728,12 +748,38 @@ impl Voidstrike {
             Some(Link::Guest(guest)) => {
                 if let Some(way) = way.filter(|_: &usize| !guest.voted) {
                     guest.voted = true;
+                    guest.vote = Some(way);
                     guest.send(ctx.network(), &ToHost::Vote(way));
                 }
                 None
             }
             None => way,
         }
+    }
+
+    /// The way this player voted for, if they did.
+    pub(super) fn my_vote(&self) -> Option<usize> {
+        match &self.link {
+            Some(Link::Host(host)) => host.seats[0].vote,
+            Some(Link::Guest(guest)) => guest.vote,
+            None => None,
+        }
+    }
+
+    /// The ship of each player still aboard and the way they voted for, if they did.
+    pub(super) fn ballots(&self) -> Vec<(Ship, Option<usize>)> {
+        let votes: Vec<Option<usize>> = match &self.link {
+            Some(Link::Host(host)) => host.votes(),
+            Some(Link::Guest(guest)) => guest.votes.clone(),
+            None => Vec::new(),
+        };
+        self.world
+            .players
+            .iter()
+            .zip(votes)
+            .filter(|(p, _): &(&crate::world::Player, Option<usize>)| !p.absent)
+            .map(|(p, v): (&crate::world::Player, Option<usize>)| (p.loadout.ship, v))
+            .collect()
     }
 
     /// Shows the crew the ways out of the sector, on the host.

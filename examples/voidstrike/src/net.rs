@@ -82,6 +82,8 @@ pub enum ToCrew {
     Deal(Vec<Card>),
     /// The ways out of the sector to vote between.
     Routes(Box<[Sector; 2]>),
+    /// The way each seat voted for so far, if it has.
+    Votes(Vec<Option<usize>>),
     /// What everyone moves on to.
     Stage(Stage),
 }
@@ -210,6 +212,8 @@ pub struct ShipState {
     pub hurt:           f32,
     pub revive:         f32,
     pub jolt:           f32,
+    pub thrust:         Point,
+    pub absent:         bool,
 }
 
 /// What there is to see of an enemy.
@@ -311,6 +315,8 @@ impl World {
                     hurt:           p.hurt,
                     revive:         p.revive,
                     jolt:           p.jolt,
+                    thrust:         point(p.thrust),
+                    absent:         p.absent,
                 })
                 .collect(),
             enemies:     self
@@ -428,6 +434,8 @@ impl World {
             player.hurt = player.hurt.max(ship.hurt);
             player.revive = ship.revive;
             player.jolt = player.jolt.max(ship.jolt);
+            player.thrust = vec(ship.thrust);
+            player.absent = ship.absent;
         }
 
         let wave: u32 = self.wave;

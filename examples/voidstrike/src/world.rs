@@ -41,9 +41,6 @@ const CHAIN_DAMAGE: f32 = 45.0;
 /// How often trails leave something behind, in seconds.
 const TRAIL_INTERVAL: f32 = 0.04;
 
-/// How fast a ship seen from afar has to fly for its engine to show flames.
-const EXHAUST_SPEED: f32 = 40.0;
-
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
 
@@ -179,6 +176,8 @@ pub enum Cue {
 /// - `revive`: how long an ally has stayed by it since it was wrecked.
 /// - `jolt`: how hard its pilot's screen is to shake, from what just happened to
 ///   it alone, until the game shakes it.
+/// - `thrust`: the way its pilot is steering, if any, for its engine to show.
+/// - `absent`: its pilot left the run, which goes on without the ship.
 pub struct Player {
     pub pos:            Vec2,
     pub vel:            Vec2,
@@ -211,6 +210,8 @@ pub struct Player {
     pub hurt:           f32,
     pub revive:         f32,
     pub jolt:           f32,
+    pub thrust:         Vec2,
+    pub absent:         bool,
 }
 
 impl Player {
@@ -247,12 +248,15 @@ impl Player {
             hurt:           0.0,
             revive:         0.0,
             jolt:           0.0,
+            thrust:         Vec2::ZERO,
+            absent:         false,
         }
     }
 
-    /// Whether it is still flying, rather than a wreck waiting to be revived.
+    /// Whether it is still flying, rather than a wreck waiting to be revived or
+    /// gone with its pilot.
     pub fn alive(&self) -> bool {
-        self.health > 0.0
+        self.health > 0.0 && !self.absent
     }
 
     /// Whether the trigger is being held to charge a shot.
@@ -668,6 +672,9 @@ impl World {
     /// Rewards the wave just cleared, bringing back every wreck first.
     pub fn finish_wave(&mut self) {
         for pilot in 0..self.players.len() {
+            if self.players[pilot].absent {
+                continue;
+            }
             if !self.players[pilot].alive() {
                 self.raise(pilot);
             }
@@ -862,7 +869,7 @@ impl World {
         for pilot in 0..self.players.len() {
             if self.players[pilot].alive() {
                 self.step_player(pilot, dt, inputs.get(pilot).unwrap_or(&idle), trail_due);
-            } else {
+            } else if !self.players[pilot].absent {
                 self.step_wreck(pilot, dt);
             }
         }
@@ -1424,6 +1431,7 @@ impl World {
         }
 
         let dir: Vec2 = input.direction.normalise();
+        self.players[pilot].thrust = dir;
         self.step_ability(pilot, dt, dir, input.ability);
         self.step_charge(pilot, dt, input.charge, trail_due);
         self.step_aegis(pilot, dt);
@@ -1499,11 +1507,10 @@ impl World {
             if !player.alive() {
                 continue;
             }
-            let (speed, charging): (f32, bool) = (player.vel.length(), player.charging());
+            let (thrust, charging): (Vec2, bool) = (player.thrust, player.charging());
             let (pos, color): (Vec2, Rgb) = (player.pos, player.weapon().color());
-            if speed > EXHAUST_SPEED {
-                let dir: Vec2 = self.players[pilot].vel / speed;
-                self.exhaust(pilot, dir);
+            if thrust != Vec2::ZERO {
+                self.exhaust(pilot, thrust);
             }
             if charging {
                 let angle: f32 = self.rng.unit() * TAU;
@@ -1727,10 +1734,7 @@ impl World {
         } else {
             WARP_TIME
         };
-        for i in 0..6 {
-            self.fx
-                .spawn_afterimage(from.lerp(to, i as f32 / 6.0), self.players[pilot].facing);
-        }
+        self.fx.spawn_warp(from, to, self.players[pilot].facing);
         for spot in [from, to] {
             self.fx.spawn_ring(spot, 60.0, color);
             self.burst(spot, color, 16, 240.0, 0.4, 6.0);
@@ -2698,6 +2702,50 @@ pub mod tests {
         assert!(world.players[1].jolt > 0.0);
         assert_eq!(world.players[0].jolt, 0.0);
         assert_eq!(world.fx.shake_offset(1.0), Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_ship_whose_pilot_left_is_out_of_the_run_for_good() {
+        let mut world: World = crew_of_two();
+        world.players[1].absent = true;
+        world.players[0].pos = world.players[1].pos;
+        idle_crew(&mut world, (REVIVE_TIME * 1.5 / DT) as usize);
+        assert!(!world.players[1].alive());
+        assert_eq!(world.revival(1), 0.0);
+
+        world.finish_wave();
+        assert!(!world.players[1].alive());
+        assert!(world.ships().len() == 1 && world.nearest_ship(world.players[1].pos) == Some(0));
+
+        world.players[0].health = 0.0;
+        assert!(world.all_down());
+    }
+
+    #[test]
+    fn a_ship_keeps_the_way_its_pilot_steers_for_its_engine() {
+        let mut world: World = crew_of_two();
+        let left: PlayerInput = PlayerInput {
+            direction: Vec2::new(-3.0, 0.0),
+            ..PlayerInput::default()
+        };
+        world.step_crew(DT, &[left, PlayerInput::default()]);
+        assert_eq!(world.players[0].thrust, Vec2::new(-1.0, 0.0));
+        assert_eq!(world.players[1].thrust, Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_warp_leaves_its_trail_for_the_crew_to_see() {
+        let mut world: World = World::crew(1, &[Ship::Phantom, Ship::Vanguard], 1);
+        world.arena = Arena::open();
+        world.fx.record();
+        world.players[0].energy = 1.0;
+        world.warp(0, Vec2::X);
+        let warped: bool = world
+            .fx
+            .take_recorded()
+            .iter()
+            .any(|fx: &crate::effects::Fx| matches!(fx, crate::effects::Fx::Warp { .. }));
+        assert!(warped);
     }
 
     #[test]

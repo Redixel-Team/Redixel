@@ -11,6 +11,7 @@ use crate::{
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay, draw_rules},
     sector::{Mutation, Sector, Voyage, roman},
+    ship::Ship,
     view::{Bounds, Canvas},
 };
 
@@ -40,6 +41,9 @@ const PANEL: Color = Color::rgb(0.006, 0.006, 0.016);
 const SIZE: Vec2 = Vec2::new(420.0, 435.0);
 const SPACING: f32 = 474.0;
 const TOP: f32 = 150.0;
+
+/// How big the ships over the ways they were voted for are, against their usual size.
+const VOTE_SCALE: f32 = 2.0 / 3.0;
 
 /// How many letters of the title have fallen so far.
 pub fn letters_fallen(age: f32) -> usize {
@@ -174,19 +178,31 @@ pub fn route_at(cursor: Vec2) -> Option<usize> {
 }
 
 /// Draws the two ways on from a sector. `voyage` is how the run got there. Once
-/// `waiting` for the rest of the crew to vote, the hint says so.
+/// `waiting` for the rest of the crew to vote, the hint says so; the ship of
+/// each one who voted, among `ballots`, sits over the way they voted for.
 pub fn draw_routes(
     canvas: &mut Canvas,
     art: &Art,
     bounds: Bounds,
     (routes, voyage): (&[Sector; 2], Option<&Voyage>),
-    (selected, waiting): (usize, bool),
+    (selected, waiting, ballots): (usize, bool, &[(Ship, Option<usize>)]),
     (age, time): (f32, f32),
 ) {
     draw_overlay(canvas, bounds, MENU_SHADE);
     Headline::new("CHOOSE YOUR PATH", 60.0, Style::Medium, COLOR).draw(canvas, age, time);
     for (i, sector) in routes.iter().enumerate() {
         draw_route(canvas, art, sector, voyage, (corner(i), selected == i), time);
+    }
+    for way in 0..2 {
+        let voters: Vec<Ship> = ballots
+            .iter()
+            .filter(|(_, v): &&(Ship, Option<usize>)| *v == Some(way))
+            .map(|(ship, _): &(Ship, Option<usize>)| *ship)
+            .collect();
+        for (k, ship) in voters.into_iter().enumerate() {
+            let spot: Vec2 = corner(way) + Vec2::new(30.0 + k as f32 * 39.0, -21.0);
+            canvas.image(art.ship(ship, -std::f32::consts::FRAC_PI_2), spot, VOTE_SCALE, Color::WHITE);
+        }
     }
     if waiting {
         canvas.text_centered("WAITING FOR THE CREW...", MID, 621.0, Style::Fine, opaque(GOLD));

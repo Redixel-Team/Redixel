@@ -104,7 +104,7 @@ const VOLATILE_RADIUS: f32 = 75.0;
 
 /// How close an ally has to stay to a wreck to bring it back, for how long, and
 /// with what share of its hull and how long untouchable it comes back.
-const REVIVE_RADIUS: f32 = 110.0;
+pub const REVIVE_RADIUS: f32 = 110.0;
 const REVIVE_TIME: f32 = 3.0;
 const REVIVE_HEALTH: f32 = 0.3;
 const REVIVE_GRACE: f32 = 2.0;

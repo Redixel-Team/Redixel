@@ -96,6 +96,7 @@ pub struct Berth {
 /// The screen everyone is on, as far as the run is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Stage {
+    Lobby,
     Playing,
     Upgrades,
     Ended { won: bool },

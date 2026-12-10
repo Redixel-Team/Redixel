@@ -2,6 +2,8 @@ use redixel::prelude::{
     AudioChannel, Bloom, Camera2d, Color, Game, GameContext, KeyCode, Layer, MouseButton, Touch, Vec2,
 };
 
+pub mod online;
+
 use crate::{
     art::Art,
     audio::{Audio, Sfx, Track},
@@ -11,7 +13,9 @@ use crate::{
     deck::{Card, Tier},
     enemy::WaveEvent,
     hud::{self, Crosshair},
+    link::Link,
     menu::{self, Menu, OptionsView, Pick, ui_cursor},
+    net::Stage,
     render,
     sector::{Sector, Voyage},
     ship::Ship,
@@ -87,11 +91,20 @@ pub enum Action {
 /// - `Briefing`: about the sector just reached.
 /// - `Routes`: picking one leads to the next sector.
 /// - `Cards`: picking one leads to the upgrades.
+/// - `Join`: typing the `address` of a host.
+/// - `Lobby`: waiting for a crew, to fly the campaign or, if `endless`, AETERNUM.
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
 enum Phase {
     Title(Menu),
+    Join {
+        address: String,
+    },
+    Lobby {
+        menu:    Menu,
+        endless: bool,
+    },
     Hangar {
         menu:    Menu,
         endless: bool,
@@ -166,6 +179,20 @@ impl Phase {
         }
     }
 
+    /// What this screen means for the crew of a run flown together, if anything.
+    fn stage(&self) -> Option<Stage> {
+        match self.root() {
+            Phase::Playing
+            | Phase::Upgrades {
+                between_waves: false, ..
+            } => Some(Stage::Playing),
+            Phase::Upgrades { .. } => Some(Stage::Upgrades),
+            Phase::Ended { won, .. } => Some(Stage::Ended { won: *won }),
+            Phase::Lobby { .. } => Some(Stage::Lobby),
+            _ => None,
+        }
+    }
+
     /// The screen at the bottom of it all.
     fn root(&self) -> &Phase {
         match self {
@@ -189,6 +216,12 @@ pub struct Voidstrike {
     hit_mark:   f32,
     kill_mark:  f32,
     pad:        TouchPad,
+    link:       Option<Link>,
+    me:         usize,
+    address:    String,
+    notice:     Option<&'static str>,
+    tick:       u64,
+    heard:      Vec<Cue>,
 }
 
 impl Voidstrike {
@@ -207,6 +240,12 @@ impl Voidstrike {
             hit_mark:   0.0,
             kill_mark:  0.0,
             pad:        TouchPad::default(),
+            link:       None,
+            me:         0,
+            address:    String::new(),
+            notice:     None,
+            tick:       0,
+            heard:      Vec::new(),
         }
     }
 
@@ -247,7 +286,7 @@ impl Voidstrike {
             let aim: Option<Vec2> = self.pad.aim();
             return PlayerInput {
                 direction: self.pad.steer(),
-                aim:       aim.map(|dir: Vec2| self.world.players[0].pos + dir * AIM_AHEAD),
+                aim:       aim.map(|dir: Vec2| self.world.players[self.me].pos + dir * AIM_AHEAD),
                 shoot:     aim.is_some(),
                 charge:    self.pad.held(Button::Charge),
                 ability:   self.pad.held(Button::Ability),
@@ -288,6 +327,9 @@ impl Voidstrike {
 
     fn play_cues(&mut self, ctx: &mut dyn GameContext<Action>) {
         let cues: Vec<Cue> = std::mem::take(&mut self.world.cues);
+        if self.hosting() {
+            self.heard.extend(cues.iter().copied());
+        }
         let variety: f32 = (self.world.time * 17.0).fract();
         if cues.contains(&Cue::Hit) {
             self.hit_mark = HIT_MARK;
@@ -318,8 +360,19 @@ impl Voidstrike {
     fn advance(&mut self, phase: Phase, ctx: &mut dyn GameContext<Action>, dt: f32) -> Phase {
         let back: bool = ctx.input().just_pressed(Action::Back);
 
+        let online: bool = self.link.is_some();
+        let over_battle: bool = !matches!(phase, Phase::Playing) && phase.stage() == Some(Stage::Playing);
+        if online
+            && over_battle
+            && let Some(next) = self.keep_flying(ctx, dt)
+        {
+            return next;
+        }
+
         match phase {
             Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
+            Phase::Join { address } => self.run_join(address, ctx, back),
+            Phase::Lobby { menu, endless } => self.run_lobby((menu, endless), ctx, dt, back),
             Phase::Hangar { menu, endless } => self.run_hangar((menu, endless), ctx, dt, back),
             Phase::Overture { age } => self.run_overture(age, ctx, dt, back),
             Phase::Briefing { age } => self.run_briefing(age + dt, ctx, back),
@@ -365,9 +418,16 @@ impl Voidstrike {
         self.run_demo(dt);
         let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::TITLE_ITEMS.len(), menu::TITLE_TOP);
 
+        if pick.is_some() {
+            self.notice = None;
+        }
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(item @ 0..=1) => Phase::hangar(item == 1),
-            Some(2) => Phase::options(Phase::Title(menu)),
+            Some(2) => self.host(ctx),
+            Some(3) => Phase::Join {
+                address: self.address.clone(),
+            },
+            Some(4) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -451,10 +511,19 @@ impl Voidstrike {
             self.sound(ctx, Sfx::Move, 0.4);
         }
 
-        if let Some(pick) = pick {
+        let chosen: Option<usize> = if self.link.is_some() {
+            let asked: Option<usize> = pick.as_ref().map(|p: &Pick| p.item);
+            if asked.is_some() && !self.waiting() {
+                self.sound(ctx, Sfx::Select, 0.6);
+            }
+            self.vote(ctx, asked)
+        } else {
+            pick.as_ref().map(|p: &Pick| p.item)
+        };
+        if let Some(way) = chosen {
             let leaving: bool = self.world.voyage.is_none();
             self.sound(ctx, Sfx::Warp, 0.8);
-            self.world.embark(routes[pick.item].clone());
+            self.world.embark(routes[way].clone());
             self.next_wave(ctx);
             return if leaving {
                 Phase::Overture { age: 0.0 }
@@ -473,23 +542,21 @@ impl Voidstrike {
     fn run_battle(&mut self, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
         let input: PlayerInput = self.read_input(ctx);
         let clearing: bool = self.world.clear_time() > 0.0;
-        self.world.step(dt, &input);
+        if self.guesting() {
+            self.steer(ctx, &input);
+            self.world.drift(dt);
+        } else {
+            self.fly_crew(input, dt);
+        }
         self.play_cues(ctx);
         if self.world.clear_time() > 0.0 && !clearing {
             self.sound(ctx, Sfx::Clear, 0.7);
         }
 
-        if self.world.all_down() {
-            self.sound(ctx, Sfx::GameOver, 0.8);
-            return self.end_run(false);
-        }
-        if self.world.victorious() {
-            self.sound(ctx, Sfx::Victory, 0.9);
-            return self.end_run(true);
-        }
-
-        if self.world.wave_cleared() {
-            return self.reward(ctx);
+        if !self.guesting()
+            && let Some(next) = self.after_step(ctx)
+        {
+            return next;
         }
         if ctx.input().just_pressed(Action::Upgrades) || self.pad.tapped(Button::Upgrades) {
             return Phase::Upgrades {
@@ -505,18 +572,34 @@ impl Voidstrike {
         }
     }
 
+    /// Where a step of the run led, on the game running it: the end of the run,
+    /// or of the wave.
+    fn after_step(&mut self, ctx: &mut dyn GameContext<Action>) -> Option<Phase> {
+        if self.world.all_down() {
+            self.sound(ctx, Sfx::GameOver, 0.8);
+            return Some(self.end_run(false));
+        }
+        if self.world.victorious() {
+            self.sound(ctx, Sfx::Victory, 0.9);
+            return Some(self.end_run(true));
+        }
+        self.world.wave_cleared().then(|| self.reward(ctx))
+    }
+
     /// Rewards the wave just cleared: with cards, every so often, and then with
     /// a point to spend.
     fn reward(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
         self.world.finish_wave();
+        self.share_loadouts(ctx);
         if !self.world.earns_cards() {
             return Phase::between_waves();
         }
 
+        self.deal_crew(ctx);
         self.sound(ctx, Sfx::Deal, 0.6);
         Phase::Cards {
             menu:  Menu::new(0.0),
-            table: Table::new(self.world.deal(0)),
+            table: Table::new(self.world.deal(self.me)),
         }
     }
 
@@ -538,6 +621,7 @@ impl Voidstrike {
                 return Phase::Cards { menu, table };
             }
             self.play_card(table.cards[index]);
+            self.pick_card(ctx, index);
             return Phase::between_waves();
         }
         if back {
@@ -598,8 +682,8 @@ impl Voidstrike {
     }
 
     fn play_card(&mut self, card: Card) {
-        self.world.play(0, card);
-        let (pos, color): (Vec2, Rgb) = (self.world.players[0].pos, self.world.ship_color(0));
+        self.world.play(self.me, card);
+        let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
         self.world.fx.spawn_ring(pos, 120.0, color);
     }
 
@@ -611,9 +695,14 @@ impl Voidstrike {
         dt: f32,
         back: bool,
     ) -> Phase {
-        self.world.settle(dt);
+        if between_waves || self.link.is_none() {
+            self.world.settle(dt);
+        }
         let age: f32 = age + dt;
         let stay: Phase = Phase::Upgrades { age, between_waves };
+        if between_waves && self.waiting() {
+            return if self.ready_up(ctx) { self.onward(ctx) } else { stay };
+        }
         if age < TREE_LOCK {
             return stay;
         }
@@ -624,9 +713,12 @@ impl Voidstrike {
         let click: bool = ctx.input().just_pressed(Action::Shoot);
         let spot: Option<TreeSpot> = ui_cursor(ctx)
             .filter(|_: &Vec2| click)
-            .and_then(|pos: Vec2| tree::tree_spot(self.world.players[0].loadout.ship, pos));
+            .and_then(|pos: Vec2| tree::tree_spot(self.world.players[self.me].loadout.ship, pos));
         if let Some(TreeSpot::Upgrade(upgrade)) = spot {
-            let taken: bool = self.world.take_upgrade(0, upgrade);
+            let taken: bool = self.world.take_upgrade(self.me, upgrade);
+            if taken {
+                self.ask_upgrade(ctx, upgrade);
+            }
             self.sound(ctx, if taken { Sfx::Upgrade } else { Sfx::Move }, 0.6);
             return stay;
         }
@@ -635,16 +727,25 @@ impl Voidstrike {
         if !keys && !back && spot != Some(TreeSpot::Button) {
             return stay;
         }
-        if between_waves && self.world.at_crossroads() {
+        if !between_waves {
+            return Phase::Playing;
+        }
+        if self.ready_up(ctx) { self.onward(ctx) } else { stay }
+    }
+
+    /// Goes on from the upgrades to the next wave, or to the ways out of the
+    /// sector first, on the game running the run.
+    fn onward(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
+        if self.world.at_crossroads() {
+            let routes: [Sector; 2] = self.world.routes();
+            self.share_routes(ctx, &routes);
             return Phase::Routes {
                 menu:   Menu::new(TREE_LOCK),
-                routes: Box::new(self.world.routes()),
+                routes: Box::new(routes),
                 age:    0.0,
             };
         }
-        if between_waves {
-            self.next_wave(ctx);
-        }
+        self.next_wave(ctx);
         Phase::Playing
     }
 
@@ -664,7 +765,7 @@ impl Voidstrike {
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(0) => *resume,
             Some(1) => Phase::options(Phase::Paused { menu, resume }),
-            Some(_) => self.leave_run(),
+            Some(_) => self.leave_run(ctx),
             None => Phase::Paused { menu, resume },
         }
     }
@@ -714,11 +815,19 @@ impl Voidstrike {
         self.world.settle(dt);
         let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, menu::END_ITEMS.len(), menu::END_TOP);
 
-        match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
+        let item: Option<usize> = pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item);
+        match item {
+            Some(0) if self.guesting() => Phase::Ended {
+                menu,
+                won,
+                record,
+                age: age + dt,
+            },
             Some(0) if won => self.reward(ctx),
+            Some(0) if self.hosting() => self.reopen(ctx),
             Some(0) => Phase::hangar(self.world.voyage.is_some()),
-            Some(_) => self.leave_run(),
-            None if back => self.leave_run(),
+            Some(_) => self.leave_run(ctx),
+            None if back => self.leave_run(ctx),
             None => Phase::Ended {
                 menu,
                 won,
@@ -728,7 +837,8 @@ impl Voidstrike {
         }
     }
 
-    fn leave_run(&mut self) -> Phase {
+    fn leave_run(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
+        self.leave_link(ctx);
         self.world = Self::demo();
         Phase::title()
     }
@@ -757,6 +867,7 @@ impl Voidstrike {
 
     fn next_wave(&mut self, ctx: &mut dyn GameContext<Action>) {
         self.world.start_wave(self.world.wave + 1);
+        self.share_wave(ctx);
         if self.world.event == WaveEvent::Boss {
             self.sound(ctx, Sfx::Warning, 0.4);
         }
@@ -766,7 +877,12 @@ impl Voidstrike {
         let (world, bounds, time): (&World, Bounds, f32) = (&self.world, frame.bounds, frame.time);
 
         match phase {
-            Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, time),
+            Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, (self.notice, time)),
+            Phase::Join { address } => menu::draw_join(canvas, bounds, address, time),
+            Phase::Lobby { menu, endless } => {
+                let view: online::LobbyView = self.lobby_view(*endless);
+                menu::draw_lobby(canvas, art, bounds, menu, (&view, &self.berths()), time);
+            }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
@@ -777,21 +893,27 @@ impl Voidstrike {
             Phase::Routes { menu, routes, age } => {
                 let ways: (&[Sector; 2], Option<&Voyage>) = (routes, world.voyage.as_ref());
                 beyond::draw_routes(canvas, art, bounds, ways, menu.selected, (*age, time));
+                if self.waiting() {
+                    menu::draw_waiting(canvas, bounds);
+                }
             }
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
                 let paused: bool = matches!(self.phase, Phase::Paused { .. });
-                hud::draw_hud(canvas, art, world, bounds, (!paused, !self.pad.active));
+                hud::draw_hud(canvas, art, world, bounds, (!paused, !self.pad.active), self.me);
             }
             Phase::Cards { table, .. } => {
                 let view: Camera2d = self.camera.view(frame.surface);
                 let ship: Vec2 = ui_camera(frame.surface)
-                    .screen_to_world(view.world_to_screen(world.players[0].pos, frame.surface), frame.surface);
-                cards::draw_table(canvas, art, bounds, &world.players[0].loadout, table, ship, time);
+                    .screen_to_world(view.world_to_screen(world.players[self.me].pos, frame.surface), frame.surface);
+                cards::draw_table(canvas, art, bounds, &world.players[self.me].loadout, table, ship, time);
             }
-            Phase::Upgrades { age, .. } => {
-                tree::draw_tree(canvas, art, bounds, &world.players[0].loadout, frame.cursor, (*age, time));
+            Phase::Upgrades { age, between_waves } => {
+                tree::draw_tree(canvas, art, bounds, &world.players[self.me].loadout, frame.cursor, (*age, time));
+                if *between_waves && self.waiting() {
+                    menu::draw_waiting(canvas, bounds);
+                }
             }
             Phase::Paused { menu, resume } => {
                 if matches!(**resume, Phase::Playing) {
@@ -862,6 +984,10 @@ impl Game for Voidstrike {
         ctx.set_bloom(Some(BLOOM));
     }
 
+    fn on_fixed_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        self.pump(ctx);
+    }
+
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         Self::fit_window(ctx);
 
@@ -869,10 +995,14 @@ impl Game for Voidstrike {
         let scrolling: bool = ctx.input().scroll_delta().y != 0.0;
         self.follow_thumbs(ctx);
         let phase: Phase = std::mem::replace(&mut self.phase, Phase::Playing);
+        let phase: Phase = self.hear_host(phase, ctx);
+        self.hear_crew(ctx);
+        let before: Option<Stage> = phase.stage();
         self.hit_mark = (self.hit_mark - dt).max(0.0);
         self.kill_mark = (self.kill_mark - dt).max(0.0);
-        self.world.players[0].charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
+        self.world.players[self.me].charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
+        self.announce(before, ctx);
         self.wheel_rest = if scrolling { WHEEL_REST } else { self.wheel_rest - dt };
 
         if let Some(art) = &mut self.art {
@@ -890,7 +1020,7 @@ impl Game for Voidstrike {
         let cursor: Option<Vec2> = ctx.input().mouse_position().filter(|_: &Vec2| !self.pad.active);
         let slack: f32 = if self.pad.active { SLACK_THUMBS } else { SLACK_HUD };
         self.camera
-            .follow(dt, self.world.players[0].pos, cursor, surface_size(ctx), slack);
+            .follow(dt, self.world.players[self.me].pos, cursor, surface_size(ctx), slack);
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
@@ -922,28 +1052,28 @@ impl Game for Voidstrike {
         let aim: Option<Vec2> = self.read_input(ctx).aim;
         let on_target: bool = aim.is_some_and(|pos: Vec2| world.enemy_at(pos));
         let mut canvas: Canvas = Canvas::new(ctx);
-        render::draw_world(world, &mut canvas, art, view, visible_size(surface));
+        render::draw_world(world, &mut canvas, art, view, visible_size(surface), self.me);
 
         hud::set_up_layers(&mut canvas, ui_camera(surface));
-        hud::draw_hurt(&mut canvas, world, frame.bounds);
+        hud::draw_hurt(&mut canvas, world, frame.bounds, self.me);
         self.draw_phase(&self.phase, &mut canvas, art, &frame);
 
         let battle: bool = matches!(self.phase, Phase::Playing);
         if self.pad.active && battle {
             let look: Look = Look {
-                color:  world.ship_color(0),
-                charge: world.players[0].charge,
-                spare:  [Some(world.players[0].base), world.players[0].special]
+                color:  world.ship_color(self.me),
+                charge: world.players[self.me].charge,
+                spare:  [Some(world.players[self.me].base), world.players[self.me].special]
                     .into_iter()
                     .flatten()
-                    .find(|w: &WeaponType| *w != world.players[0].weapon()),
+                    .find(|w: &WeaponType| *w != world.players[self.me].weapon()),
             };
             touch::draw(&mut canvas, art, &self.pad, frame.bounds, &look);
         }
         if let Some(cursor) = frame.cursor.filter(|_: &Vec2| battle && !self.pad.active) {
-            let player: &Player = &world.players[0];
+            let player: &Player = &world.players[self.me];
             let weapon: WeaponType = player.weapon();
-            let rest: f32 = player.charge_rest / world.players[0].loadout.charge_rest();
+            let rest: f32 = player.charge_rest / player.loadout.charge_rest();
             hud::draw_lock(&mut canvas, cursor, (player.charge, rest), weapon.color(), time);
             Crosshair {
                 weapon,

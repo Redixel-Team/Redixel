@@ -196,30 +196,37 @@ impl Host {
 
 /// A crew member's side: their seat, and what came in from the host since they
 /// last looked. `lost` is set once the host is gone, `ready` once they said they
-/// want to go on, and `voted` once they voted.
+/// want to go on, `voted` once they voted, and `greeted` once they told the host
+/// the `ship` they want. `waited` is how long they have been waiting to.
 pub struct Guest {
-    pub seat:   usize,
-    pub inbox:  VecDeque<ToCrew>,
-    pub lost:   bool,
-    pub ready:  bool,
-    pub voted:  bool,
-    pub lobby:  Vec<Berth>,
-    pub joined: bool,
-    swaps:      u8,
+    pub seat:    usize,
+    pub inbox:   VecDeque<ToCrew>,
+    pub lost:    bool,
+    pub ready:   bool,
+    pub voted:   bool,
+    pub lobby:   Vec<Berth>,
+    pub joined:  bool,
+    pub greeted: bool,
+    pub ship:    Ship,
+    pub waited:  f32,
+    swaps:       u8,
 }
 
 impl Guest {
     /// About to come aboard.
     pub fn new() -> Self {
         Self {
-            seat:   0,
-            inbox:  VecDeque::new(),
-            lost:   false,
-            ready:  false,
-            voted:  false,
-            lobby:  Vec::new(),
-            joined: false,
-            swaps:  0,
+            seat:    0,
+            inbox:   VecDeque::new(),
+            lost:    false,
+            ready:   false,
+            voted:   false,
+            lobby:   Vec::new(),
+            joined:  false,
+            greeted: false,
+            ship:    Ship::default(),
+            waited:  0.0,
+            swaps:   0,
         }
     }
 
@@ -271,7 +278,10 @@ pub enum Link {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use redixel::prelude::Vec2;
+
     use super::*;
+    use crate::world::{World, tests::DT};
 
     type Queue = Rc<RefCell<VecDeque<(Option<ClientId>, Vec<u8>)>>>;
 
@@ -373,6 +383,45 @@ mod tests {
         let second: Vec<PlayerInput> = host.inputs(PlayerInput::default());
         assert!(first[1].shoot && first[1].swap);
         assert!(second[1].shoot && !second[1].swap);
+    }
+
+    #[test]
+    fn a_crew_member_flies_their_ship_on_the_host_and_sees_it_move() {
+        let (mut host_net, mut guest_net): (End, End) = pair();
+        let (mut host, mut guest): (Host, Guest) = (Host::new(Ship::Vanguard), Guest::new());
+        host.pump(&mut host_net);
+        guest.pump(&mut guest_net);
+
+        let ships: [Ship; 2] = [Ship::Vanguard, Ship::Phantom];
+        let mut world: World = World::crew(4, &ships, 1);
+        let mut copy: World = World::crew(0, &ships, 1);
+        host.broadcast(&mut host_net, &ToCrew::Wave(world.wave_state()));
+        let start: Vec2 = world.players[1].pos;
+
+        let right: PlayerInput = PlayerInput {
+            direction: Vec2::X,
+            ..PlayerInput::default()
+        };
+        for _ in 0..30 {
+            guest.steer(&mut guest_net, &right);
+            host.pump(&mut host_net);
+            let inputs: Vec<PlayerInput> = host.inputs(PlayerInput::default());
+            world.step_crew(DT, &inputs);
+        }
+        host.spray(&mut host_net, &ToCrew::Snapshot(Box::new(world.snapshot())));
+        guest.pump(&mut guest_net);
+        while let Some(message) = guest.inbox.pop_front() {
+            match message {
+                ToCrew::Wave(state) => copy.lay_out(&state),
+                ToCrew::Snapshot(snapshot) => copy.apply(&snapshot),
+                _ => {}
+            }
+        }
+
+        assert!(world.players[1].pos.x > start.x + 50.0);
+        assert_eq!(world.players[0].pos, copy.players[0].pos);
+        assert_eq!(world.players[1].pos, copy.players[1].pos);
+        assert_eq!(copy.arena.rocks.len(), world.arena.rocks.len());
     }
 
     #[test]

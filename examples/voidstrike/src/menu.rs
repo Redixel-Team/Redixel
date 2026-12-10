@@ -6,10 +6,14 @@ use crate::{
     common::{PIXEL, Rgb, opaque},
     enemy::EnemyKind,
     font::Style,
-    game::Action,
+    game::{
+        Action,
+        online::{LobbyView, PAD_KEYS},
+    },
     genesis,
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
+    net::Berth,
     sector::{Mutation, Rule, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
@@ -178,16 +182,20 @@ fn draw_list(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize) {
     }
 }
 
-pub const TITLE_ITEMS: [&str; 4] = ["START", "AETERNUM", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 360.0;
+pub const TITLE_ITEMS: [&str; 6] = ["START", "AETERNUM", "HOST", "JOIN", "OPTIONS", "QUIT"];
+pub const TITLE_TOP: f32 = 330.0;
 
-pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, time: f32) {
+/// Draws the title screen, with `notice` under the name if something went wrong.
+pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (notice, time): (Option<&str>, f32)) {
     draw_overlay(canvas, bounds, 0.65);
     Headline::new("VOIDSTRIKE", 150.0, Style::Huge, BLUE).draw(canvas, time - 0.3, time);
+    if let Some(notice) = notice {
+        canvas.text_centered(notice, MID, 240.0, Style::Small, opaque(RED));
+    }
 
     let kinds: [EnemyKind; 9] = std::array::from_fn(|i: usize| EnemyKind::ALL[i]);
     for (i, kind) in kinds.into_iter().enumerate() {
-        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 63.0, 300.0);
+        let pos: Vec2 = Vec2::new(MID + (i as f32 - 4.0) * 63.0, 288.0);
         let stepping: bool = ((time * 4.0) as usize + i).is_multiple_of(2);
         canvas.image(art.enemy(kind, stepping), pos, 1.0, Color::WHITE);
     }
@@ -204,6 +212,130 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, t
         let color: Color = DIM.lerp(Color::WHITE, 0.3);
         canvas.text_centered(hint, MID, 576.0 + line as f32 * 21.0, Style::Fine, color);
     }
+}
+
+/// How many items the lobby has for the host and for the rest of the crew, and
+/// where the first of them is.
+pub const HOST_ITEMS: usize = 4;
+pub const CREW_ITEMS: usize = 3;
+pub const LOBBY_TOP: f32 = 408.0;
+
+/// Draws who is aboard a run about to be flown together, and what there is to
+/// pick before it starts.
+pub fn draw_lobby(
+    canvas: &mut Canvas,
+    art: &Art,
+    bounds: Bounds,
+    menu: &Menu,
+    (view, berths): (&LobbyView, &[Berth]),
+    time: f32,
+) {
+    draw_overlay(canvas, bounds, MENU_SHADE);
+    Headline::new("CREW", 90.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+
+    let (line, color): (String, Color) = match (&view.address, view.hosting, view.joined) {
+        (Some(address), true, _) => (format!("TELL YOUR CREW TO JOIN {address}"), opaque(GOLD)),
+        (None, true, _) => ("WAITING FOR A CREW".into(), opaque(GOLD)),
+        (_, false, false) => ("REACHING THE HOST...".into(), DIM),
+        (Some(address), false, true) => (format!("ABOARD {address}"), opaque(GREEN)),
+        (None, false, true) => ("ABOARD".into(), opaque(GREEN)),
+    };
+    canvas.text_centered(&line, MID, 162.0, Style::Fine, color);
+
+    for (i, berth) in berths.iter().enumerate() {
+        let y: f32 = 210.0 + i as f32 * 42.0;
+        let ship: Color = opaque(berth.ship.stats().color);
+        canvas.image(
+            art.ship(berth.ship, -std::f32::consts::FRAC_PI_2),
+            Vec2::new(MID - 210.0, y + 9.0),
+            1.0,
+            Color::WHITE,
+        );
+        canvas.text(berth.ship.name(), Vec2::new(MID - 168.0, y), Style::Small, ship);
+        let (state, shade): (&str, Color) = if berth.ready {
+            ("READY", opaque(GREEN))
+        } else {
+            ("NOT YET", DIM)
+        };
+        canvas.text_right(state, Vec2::new(MID + 240.0, y), Style::Small, shade);
+    }
+
+    let ship: String = format!("SHIP: {}", view.ship.name());
+    let items: Vec<String> = if view.hosting {
+        let mode: &str = if view.endless { "AETERNUM" } else { "CAMPAIGN" };
+        vec![ship, format!("MODE: {mode}"), "LAUNCH".into(), "LEAVE".into()]
+    } else {
+        let ready: &str = if view.ready { "YES" } else { "NO" };
+        vec![ship, format!("READY: {ready}"), "LEAVE".into()]
+    };
+    let labels: Vec<&str> = items.iter().map(String::as_str).collect();
+    draw_list(canvas, &labels, LOBBY_TOP, menu.selected);
+    let hint: &str = if view.hosting {
+        "A AND D TO CHANGE   LAUNCH ONCE EVERYONE IS READY"
+    } else {
+        "A AND D TO CHANGE   THE HOST LAUNCHES ONCE EVERYONE IS READY"
+    };
+    canvas.text_centered(hint, MID, 588.0, Style::Fine, DIM);
+}
+
+const PAD_KEY: Vec2 = Vec2::new(78.0, 48.0);
+const PAD_GAP: f32 = 9.0;
+const PAD_TOP: f32 = 258.0;
+const CONNECT_SIZE: Vec2 = Vec2::new(252.0, 48.0);
+
+fn pad_key_pos(index: usize) -> Vec2 {
+    let (column, row): (f32, f32) = ((index % 3) as f32, (index / 3) as f32);
+    let width: f32 = 3.0 * PAD_KEY.x + 2.0 * PAD_GAP;
+    Vec2::new(
+        MID - width / 2.0 + column * (PAD_KEY.x + PAD_GAP),
+        PAD_TOP + row * (PAD_KEY.y + PAD_GAP),
+    )
+}
+
+fn connect_pos() -> Vec2 {
+    Vec2::new(MID - CONNECT_SIZE.x / 2.0, PAD_TOP + 4.0 * (PAD_KEY.y + PAD_GAP) + PAD_GAP)
+}
+
+/// Which key of the address pad is at `cursor`: those of [`PAD_KEYS`] by their
+/// place, and the one after them to join.
+pub fn pad_key_at(cursor: Vec2) -> Option<usize> {
+    let inside = |pos: Vec2, size: Vec2| -> bool {
+        let offset: Vec2 = cursor - pos;
+        (0.0..size.x).contains(&offset.x) && (0.0..size.y).contains(&offset.y)
+    };
+    (0..PAD_KEYS.len())
+        .find(|&i: &usize| inside(pad_key_pos(i), PAD_KEY))
+        .or_else(|| inside(connect_pos(), CONNECT_SIZE).then_some(PAD_KEYS.len()))
+}
+
+/// Draws the address of the host being typed, and a pad to type it with.
+pub fn draw_join(canvas: &mut Canvas, bounds: Bounds, address: &str, time: f32) {
+    draw_overlay(canvas, bounds, MENU_SHADE);
+    Headline::new("JOIN", 90.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    canvas.text_centered("THE ADDRESS THE HOST SHOWS", MID, 162.0, Style::Fine, DIM);
+
+    let caret: &str = if (time * 2.0).fract() < 0.5 { "_" } else { " " };
+    canvas.text_centered(&format!("{address}{caret}"), MID, 198.0, Style::Medium, Color::WHITE);
+
+    for (i, key) in PAD_KEYS.iter().enumerate() {
+        let pos: Vec2 = pad_key_pos(i);
+        canvas.rect(pos, PAD_KEY, PANEL);
+        canvas.frame(pos, PAD_KEY, EDGE.lerp(Color::WHITE, 0.2));
+        let y: f32 = pos.y + (PAD_KEY.y - Style::Small.height()) / 2.0;
+        canvas.text_centered(key, pos.x + PAD_KEY.x / 2.0, y, Style::Small, Color::WHITE);
+    }
+    let pos: Vec2 = connect_pos();
+    canvas.rect(pos, CONNECT_SIZE, PANEL);
+    canvas.frame(pos, CONNECT_SIZE, opaque(BLUE));
+    let y: f32 = pos.y + (CONNECT_SIZE.y - Style::Small.height()) / 2.0;
+    canvas.text_centered("JOIN", MID, y, Style::Small, opaque(BLUE));
+    canvas.text_centered("TYPE IT, THEN ENTER   ESC: BACK", MID, 612.0, Style::Fine, DIM);
+}
+
+/// Says this player is waiting for the rest of the crew.
+pub fn draw_waiting(canvas: &mut Canvas, bounds: Bounds) {
+    let y: f32 = bounds.max.y - 66.0;
+    canvas.text_centered("WAITING FOR THE CREW...", MID, y, Style::Small, opaque(GOLD));
 }
 
 pub const PAUSE_ITEMS: [&str; 3] = ["RESUME", "OPTIONS", "QUIT TO TITLE"];

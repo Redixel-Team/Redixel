@@ -1,5 +1,5 @@
 use redixel_core::{
-    Blend, Bloom, FontId, InternalResolution, Layer, RedixelError, TextureId,
+    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureId,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -427,6 +427,14 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color) {
         self.layers.batch().push_sprite(position, size, texture, tint);
+    }
+
+    fn draw_rects(&mut self, rects: &[Rect]) {
+        self.layers.batch().push_rects(rects);
+    }
+
+    fn draw_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
+        self.layers.batch().push_sprites(sprites, texture);
     }
 
     fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color) {

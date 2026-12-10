@@ -15,7 +15,7 @@ const TWICE_FROM: u32 = 4;
 /// - `Swarm`: many more enemies, each half as tough.
 /// - `Darkness`: only what is around the ship can be seen.
 /// - `BlackHole`: everything is pulled in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Rule {
     Ice,
     Storm,
@@ -86,7 +86,7 @@ impl Rule {
 /// - `Volatile`: they blow up a moment after they die.
 /// - `Regrowth`: they heal once left alone for a while.
 /// - `Forking`: their shots split.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mutation {
     Frenzy,
     Volatile,
@@ -128,7 +128,7 @@ impl Mutation {
 /// - `rules`: what is different about it, two things at once far enough in.
 /// - `mutation`: what coming here does to enemies.
 /// - `prize`: the least rare the best card its boss gives is.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sector {
     pub seed:     u64,
     pub number:   u32,
@@ -211,6 +211,7 @@ impl Sector {
 }
 
 /// A run through sectors without end.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Voyage {
     pub sector:    Sector,
     pub mutations: Vec<Mutation>,

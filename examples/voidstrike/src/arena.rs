@@ -25,7 +25,7 @@ const CLEARING: f32 = 4.0;
 /// - `Wreck`: what is left of a giant ship.
 /// - `Rings`: one ring inside another.
 /// - `Open`: next to nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     Field,
     Islands,

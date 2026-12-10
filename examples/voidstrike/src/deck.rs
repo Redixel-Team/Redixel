@@ -20,7 +20,7 @@ const ODDS: (f32, f32) = (0.08, 0.37);
 const BOSS_ODDS: (f32, f32) = (0.3, 0.5);
 
 /// How rare a card is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
     Steel,
     Solar,
@@ -41,7 +41,7 @@ impl Tier {
 
 /// What about a weapon gets better: how hard it hits, or how long it lasts. For
 /// the ships' own, which last forever, that is how fast they fire instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tuning {
     Damage,
     Supply,
@@ -68,7 +68,7 @@ impl Tuning {
 /// - `Fusion`: changes how it works.
 /// - `Mastery`: fuses it both ways at once, which otherwise rule each other out.
 /// - `Repair`: for when there is nothing left to pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Card {
     Tune(WeaponType, Tuning),
     Fusion(Upgrade),

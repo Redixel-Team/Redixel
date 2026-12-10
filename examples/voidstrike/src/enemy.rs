@@ -69,7 +69,7 @@ pub const BEAM_WARNING: f32 = 1.5;
 /// - `Egg`: stays put, shielding a hive, and heals it as it hatches.
 /// - `Overlord`, `Hive`, `Reaper`, `Warden`, `Nemesis`: bosses, which hover over
 ///   walls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EnemyKind {
     Skitter,
     Spitter,
@@ -95,7 +95,7 @@ pub enum EnemyKind {
 /// - `Eggs`: shielded by the eggs it lays, which heal it as they hatch.
 /// - `Ram`: barely hurt while it flies, until it rams a rock and reels.
 /// - `Armor`: wears armor with a single gap, and sweeps the map with beams.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Guard {
     Generators,
     Eggs,
@@ -381,7 +381,7 @@ impl EnemyKind {
 }
 
 /// What an enemy is in the middle of, and for how much longer.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Roam,
     Windup(f32),
@@ -991,7 +991,7 @@ impl Enemy {
 /// - `Swarm`: a flood of small enemies.
 /// - `Elite`: few enemies, but tough ones.
 /// - `Asteroids`: rocks rain on everyone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveEvent {
     None,
     Swarm,

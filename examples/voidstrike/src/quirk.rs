@@ -14,7 +14,7 @@ const BLAST: f32 = 60.0;
 const BLAST_SHARE: f32 = 0.5;
 
 /// What a weapon found far away does that it usually does not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Perk {
     Seeking,
     Ricochet,
@@ -109,7 +109,7 @@ impl Perk {
 /// - `Ammo`: it holds less.
 /// - `Power`: it does less damage.
 /// - `Speed`: it slows the ship down while in hand.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Flaw {
     Rate,
     Ammo,
@@ -142,7 +142,7 @@ impl Flaw {
 
 /// What sets a weapon found far away apart from others like it, for better and
 /// for worse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Quirk {
     pub perk: Perk,
     pub flaw: Flaw,

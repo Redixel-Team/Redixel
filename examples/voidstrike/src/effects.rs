@@ -67,9 +67,45 @@ const RING_LIFE: f32 = 0.4;
 const BEAM_LIFE: f32 = 0.15;
 const POPUP_LIFE: f32 = 0.7;
 
+/// One of the bigger effects, as it crosses the network for another game to
+/// show too. Sparks, after-images and trails stay where they are made.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Fx {
+    Burst {
+        pos:   [f32; 2],
+        color: Rgb,
+        count: u16,
+        speed: f32,
+        seed:  f32,
+        life:  f32,
+        size:  f32,
+    },
+    Ring {
+        pos:    [f32; 2],
+        radius: f32,
+        color:  Rgb,
+    },
+    Beam {
+        from:  [f32; 2],
+        to:    [f32; 2],
+        color: Rgb,
+    },
+    Wisp {
+        from:  [f32; 2],
+        to:    [f32; 2],
+        color: Rgb,
+    },
+    Popup {
+        pos:   [f32; 2],
+        text:  String,
+        color: Rgb,
+    },
+    Shake(f32),
+}
+
 /// A self-contained cosmetic system — particles, after-images, shockwaves,
 /// beams, popups, and screen shake — with no knowledge of game logic. The game
-/// drives it.
+/// drives it. While `recorded`, it also notes down every [`Fx`] it is asked for.
 #[derive(Default)]
 pub struct Effects {
     particles:   Vec<Particle>,
@@ -78,6 +114,7 @@ pub struct Effects {
     beams:       Vec<Beam>,
     popups:      Vec<Popup>,
     shake:       f32,
+    recorded:    Option<Vec<Fx>>,
 }
 
 impl Effects {
@@ -86,8 +123,64 @@ impl Effects {
         Self::default()
     }
 
+    /// Starts noting down every [`Fx`] asked for, for [`take_recorded`](Self::take_recorded).
+    pub fn record(&mut self) {
+        self.recorded.get_or_insert_with(Vec::new);
+    }
+
+    /// The [`Fx`] asked for since the last call, if recording.
+    pub fn take_recorded(&mut self) -> Vec<Fx> {
+        self.recorded.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    fn note(&mut self, fx: Fx) {
+        if let Some(log) = &mut self.recorded {
+            log.push(fx);
+        }
+    }
+
+    /// Shows what another game recorded.
+    pub fn replay(&mut self, fx: Vec<Fx>) {
+        let at = |p: [f32; 2]| -> Vec2 { Vec2::new(p[0], p[1]) };
+        for fx in fx {
+            match fx {
+                Fx::Burst {
+                    pos,
+                    color,
+                    count,
+                    speed,
+                    seed,
+                    life,
+                    size,
+                } => self.spawn_burst(ParticleProps {
+                    pos: at(pos),
+                    color,
+                    count: count as usize,
+                    speed,
+                    seed,
+                    life,
+                    size,
+                }),
+                Fx::Ring { pos, radius, color } => self.spawn_ring(at(pos), radius, color),
+                Fx::Beam { from, to, color } => self.spawn_beam(at(from), at(to), color),
+                Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
+                Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
+                Fx::Shake(amount) => self.add_shake(amount),
+            }
+        }
+    }
+
     /// Emits `props.count` particles in a deterministic pseudo-random spray.
     pub fn spawn_burst(&mut self, props: ParticleProps) {
+        self.note(Fx::Burst {
+            pos:   [props.pos.x, props.pos.y],
+            color: props.color,
+            count: props.count.min(u16::MAX as usize) as u16,
+            speed: props.speed,
+            seed:  props.seed,
+            life:  props.life,
+            size:  props.size,
+        });
         for p in 0..props.count {
             let pseudo_angle: f32 = (props.seed * 123.45 + p as f32 * 13.0).sin() * TAU;
             let pseudo_speed: f32 = props.speed * (0.5 + (props.seed * 50.0 + p as f32 * 7.0).cos().abs() * 0.5);
@@ -116,6 +209,11 @@ impl Effects {
 
     /// Sends a few sparks from `from` over to `to`.
     pub fn spawn_wisp(&mut self, from: Vec2, to: Vec2, color: Rgb) {
+        self.note(Fx::Wisp {
+            from: [from.x, from.y],
+            to: [to.x, to.y],
+            color,
+        });
         let gap: Vec2 = to - from;
         let side: Vec2 = Vec2::new(-gap.y, gap.x);
         for i in 0..6 {
@@ -136,6 +234,11 @@ impl Effects {
 
     /// Adds a shockwave that grows to `radius`.
     pub fn spawn_ring(&mut self, pos: Vec2, radius: f32, color: Rgb) {
+        self.note(Fx::Ring {
+            pos: [pos.x, pos.y],
+            radius,
+            color,
+        });
         self.rings.push(Ring {
             pos,
             radius,
@@ -146,6 +249,11 @@ impl Effects {
 
     /// Adds a bolt of lightning between two points.
     pub fn spawn_beam(&mut self, from: Vec2, to: Vec2, color: Rgb) {
+        self.note(Fx::Beam {
+            from: [from.x, from.y],
+            to: [to.x, to.y],
+            color,
+        });
         self.beams.push(Beam {
             from,
             to,
@@ -156,6 +264,11 @@ impl Effects {
 
     /// Floats `text` up from `pos`.
     pub fn spawn_popup(&mut self, pos: Vec2, text: String, color: Rgb) {
+        self.note(Fx::Popup {
+            pos: [pos.x, pos.y],
+            text: text.clone(),
+            color,
+        });
         self.popups.push(Popup {
             pos,
             text,
@@ -166,6 +279,7 @@ impl Effects {
 
     /// Raises the current screen-shake magnitude to at least `amount`.
     pub fn add_shake(&mut self, amount: f32) {
+        self.note(Fx::Shake(amount));
         self.shake = self.shake.max(amount);
     }
 

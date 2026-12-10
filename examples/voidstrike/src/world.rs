@@ -131,7 +131,7 @@ pub struct PlayerInput {
 }
 
 /// Something that happened and should be heard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cue {
     Shoot(WeaponType),
     ChargedShot,
@@ -302,7 +302,7 @@ impl Player {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PickupKind {
     Weapon(WeaponType),
     Heal,
@@ -390,42 +390,43 @@ pub struct Hazard {
 /// `voyage` is set beyond known space, as may be `hole`, where a black hole is, and
 /// `guard`, another boss's way of guarding itself for the boss of the wave.
 pub struct World {
-    pub arena:         Arena,
-    pub players:       Vec<Player>,
-    pub enemies:       Vec<Enemy>,
-    pub bullets:       Vec<Bullet>,
-    pub pickups:       Vec<Pickup>,
-    pub portals:       Vec<Portal>,
-    pub asteroids:     Vec<Asteroid>,
-    pub blasts:        Vec<Blast>,
-    pub decoys:        Vec<Decoy>,
-    pub hazards:       Vec<Hazard>,
-    pub mines:         Vec<Vec2>,
-    pub hole:          Option<Vec2>,
-    pub guard:         Option<Guard>,
-    pub voyage:        Option<Voyage>,
-    pub fx:            Effects,
-    pub cues:          Vec<Cue>,
-    pub rng:           Rng,
-    pub event:         WaveEvent,
-    pub wave:          u32,
-    pub score:         u32,
-    pub time:          f32,
-    pub wave_time:     f32,
-    pub demo:          bool,
-    pub(crate) flow:   FlowField,
-    queue:             Vec<EnemyKind>,
-    combo:             u32,
-    combo_timer:       f32,
-    pub(crate) freeze: f32,
-    spawn_timer:       f32,
-    asteroid_timer:    f32,
-    clear_timer:       f32,
-    weapon_timer:      f32,
-    trail_timer:       f32,
-    mine_timer:        f32,
-    storm_timer:       f32,
-    next_id:           u32,
+    pub arena:              Arena,
+    pub players:            Vec<Player>,
+    pub enemies:            Vec<Enemy>,
+    pub bullets:            Vec<Bullet>,
+    pub pickups:            Vec<Pickup>,
+    pub portals:            Vec<Portal>,
+    pub asteroids:          Vec<Asteroid>,
+    pub blasts:             Vec<Blast>,
+    pub decoys:             Vec<Decoy>,
+    pub hazards:            Vec<Hazard>,
+    pub mines:              Vec<Vec2>,
+    pub hole:               Option<Vec2>,
+    pub guard:              Option<Guard>,
+    pub voyage:             Option<Voyage>,
+    pub fx:                 Effects,
+    pub cues:               Vec<Cue>,
+    pub rng:                Rng,
+    pub event:              WaveEvent,
+    pub wave:               u32,
+    pub score:              u32,
+    pub time:               f32,
+    pub wave_time:          f32,
+    pub demo:               bool,
+    pub(crate) flow:        FlowField,
+    queue:                  Vec<EnemyKind>,
+    pub(crate) combo:       u32,
+    pub(crate) combo_timer: f32,
+    pub(crate) freeze:      f32,
+    spawn_timer:            f32,
+    asteroid_timer:         f32,
+    pub(crate) clear_timer: f32,
+    pub(crate) arena_seed:  u64,
+    weapon_timer:           f32,
+    trail_timer:            f32,
+    mine_timer:             f32,
+    storm_timer:            f32,
+    next_id:                u32,
 }
 
 impl World {
@@ -492,6 +493,7 @@ impl World {
             spawn_timer: 0.0,
             asteroid_timer: 0.0,
             clear_timer: 0.0,
+            arena_seed: 0,
             weapon_timer: WEAPON_PICKUP_INTERVAL / 2.0,
             trail_timer: 0.0,
             mine_timer: 0.0,
@@ -577,10 +579,8 @@ impl World {
         self.event = event;
         self.queue = roster;
 
-        self.arena = match &self.voyage {
-            Some(voyage) => Arena::shaped(voyage.sector.shape, &mut self.rng),
-            None => Arena::random(&mut self.rng),
-        };
+        self.arena_seed = self.rng.state();
+        self.arena = Self::lay_arena(self.voyage.as_ref(), &mut self.rng);
         let count: usize = self.players.len();
         for (i, player) in self.players.iter_mut().enumerate() {
             let spread: Vec2 = if count > 1 {
@@ -605,6 +605,14 @@ impl World {
             pickup.life = WEAPON_PICKUP_LIFE;
         }
         self.lay_rules();
+    }
+
+    /// The map of a wave, in known space or in the sector of `voyage`.
+    pub(crate) fn lay_arena(voyage: Option<&Voyage>, rng: &mut Rng) -> Arena {
+        match voyage {
+            Some(voyage) => Arena::shaped(voyage.sector.shape, rng),
+            None => Arena::random(rng),
+        }
     }
 
     /// Another way for a boss of that `kind` to guard itself than its own.

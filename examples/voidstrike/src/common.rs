@@ -157,6 +157,11 @@ impl Rng {
         z ^ (z >> 31)
     }
 
+    /// Where the sequence is, for [`new`](Self::new) to carry on from.
+    pub fn state(&self) -> u64 {
+        self.0
+    }
+
     /// What to start another sequence from.
     pub fn seed(&mut self) -> u64 {
         self.next()

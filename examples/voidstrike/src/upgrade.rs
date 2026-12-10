@@ -88,7 +88,7 @@ impl Info {
 
 /// A permanent bonus, in ranks: bought from the tree with points, or for a
 /// weapon's fusions played as a card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Upgrade {
     FuelCell,
     Reactor,
@@ -419,6 +419,40 @@ pub struct Loadout {
     pub ship:   Ship,
     ranks:      [u32; Upgrade::ALL.len()],
     tunings:    [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
+}
+
+/// A [`Loadout`] as it crosses the network: its ranks and tunings laid out flat.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LoadoutState {
+    pub points:  u32,
+    pub ship:    Ship,
+    pub ranks:   Vec<u32>,
+    pub tunings: Vec<u32>,
+}
+
+impl From<&Loadout> for LoadoutState {
+    fn from(loadout: &Loadout) -> Self {
+        Self {
+            points:  loadout.points,
+            ship:    loadout.ship,
+            ranks:   loadout.ranks.to_vec(),
+            tunings: loadout.tunings.iter().flatten().copied().collect(),
+        }
+    }
+}
+
+impl From<&LoadoutState> for Loadout {
+    fn from(state: &LoadoutState) -> Self {
+        let mut loadout: Loadout = Loadout::new(state.ship);
+        loadout.points = state.points;
+        for (rank, sent) in loadout.ranks.iter_mut().zip(&state.ranks) {
+            *rank = *sent;
+        }
+        for (tuned, sent) in loadout.tunings.iter_mut().flatten().zip(&state.tunings) {
+            *tuned = *sent;
+        }
+        loadout
+    }
 }
 
 impl Loadout {

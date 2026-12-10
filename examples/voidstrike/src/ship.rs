@@ -5,7 +5,7 @@ use crate::{common::Rgb, weapon::WeaponType};
 /// - `Vanguard`: balanced, with a burst of speed.
 /// - `Bulwark`: slow and tough, behind a shield it can ram with.
 /// - `Phantom`: fast and fragile, and able to warp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Ship {
     #[default]
     Vanguard,

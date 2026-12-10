@@ -26,7 +26,7 @@ const FLAME_FADE: f32 = 0.35;
 /// - `Railgun`: pierces a whole line of enemies.
 /// - `Plasma`: slow bolts that explode.
 /// - `Ion`: lightning that never misses and jumps between enemies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WeaponType {
     Pulse,
     Hammer,

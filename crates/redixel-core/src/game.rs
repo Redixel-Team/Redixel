@@ -10,6 +10,7 @@ use crate::{
     font::FontId,
     layer::Layer,
     net::NetworkManager,
+    rect::Rect,
     resolution::InternalResolution,
     texture::TextureId,
 };
@@ -314,6 +315,28 @@ pub trait GameContext<A: InputAction> {
     /// `Color::WHITE` is the no-op tint. Useful for flashing a sprite on damage
     /// or fading one out through the tint's alpha.
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color);
+
+    /// Draws every rectangle in `rects`, in order, as
+    /// [`draw_rect`](Self::draw_rect) would one by one.
+    ///
+    /// The fast path for many rectangles: one call for all of them. Filling a
+    /// `Vec` the game keeps between frames allocates nothing.
+    fn draw_rects(&mut self, rects: &[Rect]) {
+        for rect in rects {
+            self.draw_rect(rect.position, rect.size, rect.color);
+        }
+    }
+
+    /// Draws `texture` across every rectangle in `sprites`, in order, as
+    /// [`draw_sprite_tinted`](Self::draw_sprite_tinted) would one by one, each
+    /// tinted by its own colour.
+    ///
+    /// The fast path for many sprites sharing one texture.
+    fn draw_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
+        for sprite in sprites {
+            self.draw_sprite_tinted(sprite.position, sprite.size, texture, sprite.color);
+        }
+    }
 
     /// Draws `text`, which may span several lines.
     ///

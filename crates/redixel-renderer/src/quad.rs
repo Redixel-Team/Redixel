@@ -1,4 +1,4 @@
-//! The instanced 2D queue: rectangles and sprites as 40-byte quad instances,
+//! The instanced 2D queue: rectangles and sprites as 32-byte quad instances,
 //! triangles as indexed vertices, interleaved in submission order.
 //!
 //! Pure CPU data, so the runtime can fill it directly while the game renders
@@ -6,7 +6,7 @@
 
 use std::mem::offset_of;
 
-use redixel_core::{Blend, TextureId};
+use redixel_core::{Blend, Rect, TextureId};
 use redixel_math::{Color, Vec2};
 use wgpu_types::{VertexAttribute, VertexFormat};
 
@@ -15,21 +15,22 @@ use crate::{
     shader::Vertex,
 };
 
-/// One rectangle or sprite for the instanced quad pipeline: 40 bytes, against
+/// One rectangle or sprite for the instanced quad pipeline: 32 bytes, against
 /// the 168 (four vertices and six indices) the indexed path spends on a quad.
 ///
-/// `quad.wgsl` reads the fields in this order, with `color` as `Unorm16x4`:
-/// colours are linear, where 8 bits cannot tell dark shades apart.
+/// `quad.wgsl` reads the fields in this order, with `color` and the UVs as
+/// 16-bit unorms the vertex fetch widens. Colours are linear, where 8 bits
+/// cannot tell dark shades apart, and UVs outside `[0, 1]` clamp to it.
 /// Solid rectangles collapse `uv_min` and `uv_max` onto the white pixel's
 /// texel, as the indexed path does.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct QuadInstance {
     pub position: [f32; 2],
     pub size:     [f32; 2],
     pub color:    [u16; 4],
-    pub uv_min:   [f32; 2],
-    pub uv_max:   [f32; 2],
+    pub uv_min:   [u16; 2],
+    pub uv_max:   [u16; 2],
 }
 
 impl QuadInstance {
@@ -50,12 +51,12 @@ impl QuadInstance {
             shader_location: 2,
         },
         VertexAttribute {
-            format:          VertexFormat::Float32x2,
+            format:          VertexFormat::Unorm16x2,
             offset:          offset_of!(QuadInstance, uv_min) as u64,
             shader_location: 3,
         },
         VertexAttribute {
-            format:          VertexFormat::Float32x2,
+            format:          VertexFormat::Unorm16x2,
             offset:          offset_of!(QuadInstance, uv_max) as u64,
             shader_location: 4,
         },
@@ -64,14 +65,17 @@ impl QuadInstance {
     pub fn new(position: Vec2, size: Vec2, color: Color, uv_min: [f32; 2], uv_max: [f32; 2]) -> Self {
         Self {
             position: [position.x, position.y],
-            size: [size.x, size.y],
-            color: color
-                .to_array()
-                .map(|channel: f32| (channel * f32::from(u16::MAX) + 0.5) as u16),
-            uv_min,
-            uv_max,
+            size:     [size.x, size.y],
+            color:    color.to_array().map(unorm16),
+            uv_min:   uv_min.map(unorm16),
+            uv_max:   uv_max.map(unorm16),
         }
     }
+}
+
+/// `value` as the GPU's 16-bit unorm, rounded and clamped to `[0, 1]`.
+fn unorm16(value: f32) -> u16 {
+    (value * f32::from(u16::MAX) + 0.5) as u16
 }
 
 /// Whether a 2D run draws instanced quads or indexed triangles.
@@ -120,6 +124,17 @@ impl Batch2d {
         self.push_quad(QuadInstance::new(position, size, tint, [0.0, 0.0], [1.0, 1.0]), Some(texture));
     }
 
+    /// Queues every rectangle in `rects`; see `GameContext::draw_rects`.
+    pub fn push_rects(&mut self, rects: &[Rect]) {
+        self.push_quads(rects, None, [0.0, 0.0]);
+    }
+
+    /// Queues `texture` across every rectangle in `sprites`; see
+    /// `GameContext::draw_sprites`.
+    pub fn push_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
+        self.push_quads(sprites, Some(texture), [1.0, 1.0]);
+    }
+
     /// Queues the part of a texture between `uv_min` and `uv_max`, as
     /// [`push_sprite`](Self::push_sprite) queues the whole of it.
     pub fn push_sprite_region(
@@ -142,6 +157,19 @@ impl Batch2d {
     fn push_quad(&mut self, quad: QuadInstance, texture: Option<TextureId>) {
         self.open_run(RunKind::Quads, texture);
         self.quads.push(quad);
+    }
+
+    fn push_quads(&mut self, rects: &[Rect], texture: Option<TextureId>, uv_max: [f32; 2]) {
+        if rects.is_empty() {
+            return;
+        }
+
+        self.open_run(RunKind::Quads, texture);
+        self.quads.extend(
+            rects
+                .iter()
+                .map(|r: &Rect| QuadInstance::new(r.position, r.size, r.color, [0.0, 0.0], uv_max)),
+        );
     }
 
     fn push_triangle_vertices(&mut self, vertices: [Vertex; 3], texture: Option<TextureId>) {
@@ -300,7 +328,7 @@ mod tests {
         let quad: QuadInstance = batch.quads[0];
         assert_eq!(quad.position, [10.0, 20.0]);
         assert_eq!(quad.size, [3.0, 4.0]);
-        assert_eq!((quad.uv_min, quad.uv_max), ([0.0, 0.0], [0.0, 0.0]));
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [0, 0]));
     }
 
     #[test]
@@ -309,7 +337,7 @@ mod tests {
         batch.push_sprite(Vec2::ZERO, Vec2::ONE, TextureId::new(1), Color::WHITE);
 
         let quad: QuadInstance = batch.quads[0];
-        assert_eq!((quad.uv_min, quad.uv_max), ([0.0, 0.0], [1.0, 1.0]));
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [u16::MAX; 2]));
     }
 
     #[test]
@@ -336,7 +364,38 @@ mod tests {
     }
 
     #[test]
-    fn quad_instance_is_40_bytes() {
-        assert_eq!(std::mem::size_of::<QuadInstance>(), 40);
+    fn slices_queue_what_single_draws_would() {
+        let rects: [Rect; 2] = [
+            Rect::new(Vec2::new(1.0, 2.0), Vec2::new(3.0, 4.0), Color::RED),
+            Rect::new(Vec2::new(5.0, 6.0), Vec2::new(7.0, 8.0), Color::BLUE.with_alpha(0.5)),
+        ];
+        let texture: TextureId = TextureId::new(1);
+
+        let mut single: Batch2d = Batch2d::default();
+        for r in &rects {
+            single.push_rect(r.position, r.size, r.color);
+        }
+        for r in &rects {
+            single.push_sprite(r.position, r.size, texture, r.color);
+        }
+
+        let mut sliced: Batch2d = Batch2d::default();
+        sliced.push_rects(&rects);
+        sliced.push_sprites(&rects, texture);
+
+        assert_eq!(sliced.quads, single.quads);
+        assert_eq!(spans(&mut sliced), spans(&mut single));
+    }
+
+    #[test]
+    fn an_empty_slice_queues_nothing() {
+        let mut batch: Batch2d = Batch2d::default();
+        batch.push_rects(&[]);
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn quad_instance_is_32_bytes() {
+        assert_eq!(std::mem::size_of::<QuadInstance>(), 32);
     }
 }

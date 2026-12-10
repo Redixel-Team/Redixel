@@ -28,6 +28,7 @@ pub mod prelude {
     pub use redixel_math::{Color, Mat4, Vec2, Vec3};
     #[cfg(feature = "net")]
     pub use redixel_net::{CertSource, DEFAULT_PROTOCOL_ID, NetConfig, NetMode, try_build};
+    pub use redixel_platform::launch_parameter;
     pub use redixel_runtime::RuntimeConfig;
     #[cfg(not(target_arch = "wasm32"))]
     pub use redixel_runtime::{HeadlessRuntime, run_headless};

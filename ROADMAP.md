@@ -126,6 +126,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Network API:** `ctx.network()` on `GameContext` exposes inbound connection/message events, reliable and unreliable send/broadcast, and connection/tickrate queries to game code.
 - [x] **Browser (WASM) Transport:** `redixel-net::wasm` implements the same `NetworkManager` over `web-sys`'s `WebTransport` bindings, speaking the identical wire protocol as the native backend — desktop, Android, iOS, and browser clients all join the same match. Self-signed servers are trusted via certificate hash pinning (`NetConfig::with_server_cert_hash`), since browsers cannot disable certificate validation the way native/mobile clients do ([#64]).
 - [x] **Hosting From a Game:** `GameContext::set_network` swaps the transport at runtime, so a player can host or join from the game's own menus, and `try_build` reports why a transport could not start.
+- [x] **Browser Invites:** `NetworkManager::certificate_hash` gives a game hosting from its menus what a browser needs to join it, and `launch_parameter` reads it back from the link the browser opened.
 - [ ] **State Serialization:** Still open — `NetworkManager` moves opaque byte payloads with no built-in (de)serialization; a reusable engine-level utility is a candidate for a future story.
 
 [#35]: https://github.com/Redixel-Team/Redixel/issues/35

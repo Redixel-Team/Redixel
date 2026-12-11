@@ -5,6 +5,7 @@ pub mod beyond;
 pub mod boss;
 pub mod cards;
 pub mod combat;
+pub mod combo;
 pub mod common;
 pub mod deck;
 pub mod effects;

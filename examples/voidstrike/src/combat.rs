@@ -3,6 +3,7 @@ use std::f32::consts::{PI, TAU};
 use redixel::prelude::Vec2;
 
 use crate::{
+    combo::{Combo, Traits},
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
     effects::{Burn, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
@@ -18,6 +19,14 @@ pub const MUZZLE: f32 = 27.0;
 
 /// How far a homing bullet looks for a target.
 const HOMING_RANGE: f32 = 420.0;
+
+/// How far around a combo reaches, how long the fire of an inferno burns, and
+/// how many shards a shatter or shrapnel bursts into, each with what share of
+/// the shot's damage.
+const COMBO_REACH: f32 = 140.0;
+const COMBO_FIRE: f32 = 2.2;
+const SHARDS: usize = 6;
+const SHARD_SHARE: f32 = 0.3;
 
 /// How hard an enemy orb that chases the ships turns towards them.
 const SEEK_TURN: f32 = 1.6;
@@ -862,6 +871,11 @@ impl World {
         let (lance, arcs, rail): (bool, bool, bool) = (bullet.ghost, bullet.arcs, bullet.weapon == WeaponType::Railgun);
         let pilot: usize = bullet.owner.min(self.players.len() - 1);
         let shot: WeaponType = bullet.weapon;
+        let combos: Vec<Combo> = if bullet.shard {
+            Vec::new()
+        } else {
+            Traits::of(bullet).combos()
+        };
         if lance && rail {
             self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
         }
@@ -873,6 +887,64 @@ impl World {
         if arcs {
             let share: f32 = if lance { LANCE_ARC_SHARE } else { RAIL_ARC_SHARE };
             self.arc_from((pilot, Some(shot)), target, damage * share, color);
+        }
+        for combo in combos {
+            self.set_off_combo(combo, (pilot, shot), pos, damage);
+        }
+    }
+
+    /// Has `combo` happen where a shot of the ship `pilot` hit, at `pos`, for
+    /// `damage`: the first time in the run, with its name for all to see.
+    fn set_off_combo(&mut self, combo: Combo, (pilot, weapon): (usize, WeaponType), pos: Vec2, damage: f32) {
+        if !self.combos.contains(&combo) {
+            self.combos.push(combo);
+            self.fx
+                .spawn_popup(pos - Vec2::Y * 50.0, combo.name().into(), combo.color());
+        }
+        self.fx.spawn_ring(pos, COMBO_REACH * 0.7, combo.color());
+        let near = |e: &Enemy| -> bool { (e.pos - pos).length() < COMBO_REACH && !e.illusion };
+        match combo {
+            Combo::Inferno => {
+                for k in 0..3 {
+                    let spot: Vec2 = pos + from_angle(k as f32 * TAU / 3.0) * 30.0;
+                    self.embers.push((spot, COMBO_FIRE, pilot));
+                }
+            }
+            Combo::Shatter | Combo::Shrapnel => {
+                let seeking: bool = combo == Combo::Shrapnel;
+                for k in 0..SHARDS {
+                    let dir: Vec2 = from_angle(k as f32 * TAU / SHARDS as f32 + 0.3);
+                    self.bullets.push(Bullet {
+                        damage: damage * SHARD_SHARE,
+                        size: 9.0,
+                        life: 0.6,
+                        max_life: 0.6,
+                        homing: if seeking { 8.0 } else { 0.0 },
+                        owner: pilot,
+                        shard: true,
+                        tint: Some(combo.color()),
+                        ..Bullet::new(weapon, pos + dir * 30.0, dir)
+                    });
+                }
+            }
+            Combo::Plague => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.venom = enemy.venom.max(damage * 0.2);
+                    enemy.venom_time = enemy.venom_time.max(3.0);
+                }
+            }
+            Combo::Superconductor => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.freeze();
+                    enemy.chill = enemy.chill.max(1.5);
+                }
+            }
+            Combo::Wildfire => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.burn = enemy.burn.max(2.5);
+                    enemy.slayer = pilot;
+                }
+            }
         }
     }
 
@@ -1002,6 +1074,35 @@ mod tests {
             world.step_combat(DT, false);
             world.resolve_deaths();
         }
+    }
+
+    #[test]
+    fn two_traits_together_set_off_a_combo_and_one_alone_does_not() {
+        for (blast, combo) in [(0.0, false), (60.0, true)] {
+            let mut world: World = empty_world();
+            add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(300.0, 60.0));
+            world.enemies[0].health = 1e6;
+            world.bullets.push(Bullet {
+                ignites: true,
+                blast,
+                ..Bullet::new(WeaponType::Pulse, Vec2::new(300.0, 60.0), Vec2::ZERO)
+            });
+            fly(&mut world, 2);
+            assert_eq!(world.combos.contains(&Combo::Inferno), combo, "blast {blast}");
+            assert_eq!(!world.embers.is_empty(), combo, "blast {blast}");
+        }
+
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(300.0, 60.0));
+        world.enemies[0].health = 1e6;
+        world.bullets.push(Bullet {
+            chills: true,
+            bounces: 2,
+            ..Bullet::new(WeaponType::Pulse, Vec2::new(300.0, 60.0), Vec2::ZERO)
+        });
+        fly(&mut world, 1);
+        let shards: usize = world.bullets.iter().filter(|b: &&Bullet| b.shard).count();
+        assert_eq!(shards, SHARDS);
     }
 
     #[test]

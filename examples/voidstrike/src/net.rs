@@ -191,6 +191,7 @@ pub struct Snapshot {
     pub revivals:    Vec<(Point, f32)>,
     pub beacon:      Option<(Point, f32, f32)>,
     pub hunt_timer:  f32,
+    pub embers:      Vec<(Point, f32)>,
     pub bullets:     Vec<BulletState>,
     pub pickups:     Vec<PickupState>,
     pub portals:     Vec<(Point, f32, EnemyKind)>,
@@ -413,6 +414,11 @@ impl World {
                 .as_ref()
                 .map(|b: &crate::world::Beacon| (point(b.pos), b.health, b.max)),
             hunt_timer:  self.hunt_timer,
+            embers:      self
+                .embers
+                .iter()
+                .map(|&(pos, life, _): &(Vec2, f32, usize)| (point(pos), life))
+                .collect(),
             revivals:    self
                 .revivals
                 .iter()
@@ -534,6 +540,11 @@ impl World {
                 max,
             });
         self.hunt_timer = snapshot.hunt_timer;
+        self.embers = snapshot
+            .embers
+            .iter()
+            .map(|&(pos, life): &(Point, f32)| (vec(pos), life, 0))
+            .collect();
         self.revivals = snapshot
             .revivals
             .iter()

@@ -287,6 +287,7 @@ pub struct Split {
 /// - `forks`: how many more of it there are once it splits in flight, if it does.
 /// - `owner`: which ship fired it, of those in [`World::players`](crate::world::World::players).
 /// - `seeks`: chases the nearest ship, for an enemy's.
+/// - `shard`: a piece of a combo, which sets off none itself.
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -320,6 +321,7 @@ pub struct Bullet {
     pub destroyed:    bool,
     pub owner:        usize,
     pub seeks:        bool,
+    pub shard:        bool,
 }
 
 impl Bullet {
@@ -362,6 +364,7 @@ impl Bullet {
             destroyed: false,
             owner: 0,
             seeks: false,
+            shard: false,
         }
     }
 

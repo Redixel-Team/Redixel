@@ -393,10 +393,14 @@ mod tests {
         }
     }
 
+    /// How many atlas texels tall `quad`'s glyph is.
+    fn texels(quad: &QuadInstance) -> f32 {
+        f32::from(quad.uv_max[1] - quad.uv_min[1]) / f32::from(u16::MAX) * PAGE_SIZE as f32
+    }
+
     #[test]
     fn zooming_in_rasterises_sharper_glyphs_of_the_same_world_size() {
         let mut scene: Scene = Scene::new();
-        let texels = |q: &QuadInstance| -> f32 { (q.uv_max[1] - q.uv_min[1]) * PAGE_SIZE as f32 };
         let plain: QuadInstance = scene.draw("H", Vec2::ZERO, 40.0)[0];
 
         scene.layers.set_camera(
@@ -416,8 +420,7 @@ mod tests {
     fn huge_text_is_scaled_up_from_the_largest_raster() {
         let mut scene: Scene = Scene::new();
         let quad: QuadInstance = scene.draw("H", Vec2::ZERO, 2000.0)[0];
-        let texels: f32 = (quad.uv_max[1] - quad.uv_min[1]) * PAGE_SIZE as f32;
-        assert!(texels <= MAX_GLYPH_PIXELS && quad.size[1] > 1000.0);
+        assert!(texels(&quad) <= MAX_GLYPH_PIXELS && quad.size[1] > 1000.0);
     }
 
     #[test]

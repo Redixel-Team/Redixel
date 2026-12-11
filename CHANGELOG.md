@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
 - **Renderer:** the native swapchain prefers `Bgra8UnormSrgb`, the byte order compositors use, and the depth buffer is discarded after each pass instead of stored.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
+- **Core:** multitouch, with `InputQuery::touches`: every finger on the screen, each with a `TouchId` that is never reused, its position in surface pixels like `mouse_position`, and a `TouchPhase` (started, held, ended or cancelled). A tap that starts and ends between two frames is still seen. One finger at a time acts as the left mouse button, which `InputBind::set_mouse_emulation` can turn off; losing focus cancels every touch.
 - **Core:** `GameContext::set_network`: a game can start hosting, join a server or go back offline from its own menus, after it has started. A client's announced tickrate is adopted as before, and the configured one applies again once the transport announces none.
 - **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
 - **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.

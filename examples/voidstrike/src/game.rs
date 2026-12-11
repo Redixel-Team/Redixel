@@ -561,15 +561,13 @@ impl Voidstrike {
             pick.as_ref().map(|p: &Pick| p.item)
         };
         if let Some(way) = chosen {
-            let leaving: bool = self.world.voyage.is_none();
+            let route: Sector = routes[way].clone();
             self.sound(ctx, Sfx::Warp, 0.8);
-            self.world.embark(routes[way].clone());
-            self.next_wave(ctx);
-            return if leaving {
-                Phase::Overture { age: 0.0 }
-            } else {
-                Phase::Briefing { age: 0.0 }
-            };
+            self.world.crossing = Some(self.world.voyage.is_none() && !route.stopover);
+            if !route.stopover {
+                self.world.embark(route.clone());
+            }
+            return self.stop_at(route.stop, ctx);
         }
         let stay: Phase = Phase::Routes {
             menu,
@@ -643,6 +641,7 @@ impl Voidstrike {
             return Phase::between_waves();
         }
 
+        self.world.relic_due = self.world.event == WaveEvent::Boss || self.world.risk_wave;
         self.deal_crew(ctx);
         self.sound(ctx, Sfx::Deal, 0.6);
         Phase::Cards {
@@ -670,7 +669,7 @@ impl Voidstrike {
             }
             self.play_card(table.cards[index]);
             self.pick_card(ctx, index);
-            if self.world.event == WaveEvent::Boss {
+            if std::mem::take(&mut self.world.relic_due) {
                 let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
                 if !relics.is_empty() {
                     self.sound(ctx, Sfx::Reveal, 0.7);
@@ -824,9 +823,63 @@ impl Voidstrike {
         if self.ready_up(ctx) { self.onward(ctx) } else { stay }
     }
 
+    /// Stops on the way chosen, if it stops anywhere, and goes on from there.
+    fn stop_at(&mut self, stop: Option<crate::stop::Stop>, ctx: &mut dyn GameContext<Action>) -> Phase {
+        use crate::stop::Stop;
+        match stop {
+            Some(Stop::Workshop) => self.world.rework(),
+            Some(Stop::Risk) => self.world.risky = true,
+            Some(Stop::Merchant) => {
+                for pilot in 0..self.world.players.len() {
+                    self.world.pay_merchant(pilot);
+                }
+                self.world.relic_due = false;
+                self.share_loadouts(ctx);
+                self.deal_crew(ctx);
+                self.sound(ctx, Sfx::Deal, 0.6);
+                return Phase::Cards {
+                    menu:  Menu::new(0.0),
+                    table: Table::new(self.world.deal(self.me)),
+                };
+            }
+            Some(Stop::Altar) => {
+                self.world.sacrifice();
+                self.share_loadouts(ctx);
+                self.tell_stop(ctx, Stop::Altar);
+                let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
+                if !relics.is_empty() {
+                    self.sound(ctx, Sfx::Reveal, 0.7);
+                    return Phase::Relics {
+                        menu: Menu::new(CARD_LOCK),
+                        relics,
+                        age: 0.0,
+                    };
+                }
+            }
+            None => {}
+        }
+        self.depart(ctx)
+    }
+
+    /// Starts the next wave on the way chosen: beyond known space with its
+    /// overture, into a new sector with its briefing, or straight on.
+    fn depart(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
+        let leaving: bool = self.world.crossing.unwrap_or(false);
+        let beyond: bool = self.world.voyage.is_some();
+        self.next_wave(ctx);
+        match () {
+            _ if leaving => Phase::Overture { age: 0.0 },
+            _ if beyond => Phase::Briefing { age: 0.0 },
+            _ => Phase::Playing,
+        }
+    }
+
     /// Goes on from the upgrades to the next wave, or to the ways out of the
     /// sector first, on the game running the run.
     fn onward(&mut self, ctx: &mut dyn GameContext<Action>) -> Phase {
+        if self.world.crossing.is_some() {
+            return self.depart(ctx);
+        }
         if self.world.at_crossroads() {
             let routes: [Sector; 2] = self.world.routes();
             self.share_routes(ctx, &routes);

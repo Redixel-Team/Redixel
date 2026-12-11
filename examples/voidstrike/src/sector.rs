@@ -2,6 +2,7 @@ use crate::{
     arena::Shape,
     common::{BOSS_EVERY, Rng},
     deck::Tier,
+    stop::{self, Stop},
 };
 
 /// The first sector with two rules at once.
@@ -128,6 +129,9 @@ impl Mutation {
 /// - `rules`: what is different about it, two things at once far enough in.
 /// - `mutation`: what coming here does to enemies.
 /// - `prize`: the least rare the best card its boss gives is.
+/// - `stop`: where the way there stops on the way, if anywhere.
+/// - `stopover`: it is only a stop between two sectors of the campaign, not a
+///   sector of its own.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Sector {
     pub seed:     u64,
@@ -136,6 +140,8 @@ pub struct Sector {
     pub mutation: Option<Mutation>,
     pub shape:    Shape,
     pub prize:    Tier,
+    pub stop:     Option<Stop>,
+    pub stopover: bool,
 }
 
 impl Sector {
@@ -153,7 +159,24 @@ impl Sector {
             mutation: None,
             shape:    Shape::ALL[rng.index(Shape::ALL.len())],
             prize:    Tier::Solar,
+            stop:     None,
+            stopover: false,
         }
+    }
+
+    /// Two stops to choose from between two sectors of the campaign.
+    pub fn stopovers(number: u32, rng: &mut Rng) -> [Self; 2] {
+        let stops: [Stop; 2] = stop::pair(false, rng);
+        stops.map(|stop: Stop| Self {
+            seed: 0,
+            number,
+            rules: Vec::new(),
+            mutation: None,
+            shape: Shape::Open,
+            prize: Tier::Void,
+            stop: Some(stop),
+            stopover: true,
+        })
     }
 
     /// Two ways on to the sector of that `number`, nothing alike. The deadlier
@@ -170,6 +193,7 @@ impl Sector {
         };
         let mutations: [Mutation; 2] = pair(rng, Mutation::ALL.len()).map(|i: usize| Mutation::ALL[i]);
         let shapes: [Shape; 2] = pair(rng, Shape::ALL.len()).map(|i: usize| Shape::ALL[i]);
+        let stops: [Stop; 2] = stop::pair(true, rng);
 
         std::array::from_fn(|i: usize| Self {
             seed: rng.seed(),
@@ -182,6 +206,8 @@ impl Sector {
             } else {
                 Tier::Solar
             },
+            stop: Some(stops[i]),
+            stopover: false,
         })
     }
 

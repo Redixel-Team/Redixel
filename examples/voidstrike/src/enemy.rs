@@ -449,6 +449,12 @@ impl EnemyKind {
         (wave > 0 && wave.is_multiple_of(BOSS_EVERY)).then(|| bosses[(wave / BOSS_EVERY - 1) as usize % bosses.len()])
     }
 
+    /// One of the bosses of the campaign, any of them.
+    pub fn campaign_boss(rng: &mut Rng) -> EnemyKind {
+        let bosses: &[EnemyKind] = &Self::ALL[EnemyKind::Overlord as usize..=EnemyKind::Nemesis as usize];
+        bosses[rng.index(bosses.len())]
+    }
+
     fn any_boss(rng: &mut Rng) -> EnemyKind {
         let bosses: &[EnemyKind] = &Self::ALL[EnemyKind::Overlord as usize..];
         bosses[rng.index(bosses.len())]

@@ -416,31 +416,34 @@ pub enum Obstacle {
 /// The ship being flown, the upgrades taken and cards played so far, the points
 /// left to spend on the tree, and the player stats it all adds up to.
 pub struct Loadout {
-    pub points: u32,
-    pub ship:   Ship,
-    pub relics: Vec<Relic>,
-    ranks:      [u32; Upgrade::ALL.len()],
-    tunings:    [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
+    pub points:     u32,
+    pub ship:       Ship,
+    pub relics:     Vec<Relic>,
+    pub sacrificed: f32,
+    ranks:          [u32; Upgrade::ALL.len()],
+    tunings:        [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
 }
 
 /// A [`Loadout`] as it crosses the network: its ranks and tunings laid out flat.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadoutState {
-    pub points:  u32,
-    pub ship:    Ship,
-    pub ranks:   Vec<u32>,
-    pub tunings: Vec<u32>,
-    pub relics:  Vec<Relic>,
+    pub points:     u32,
+    pub ship:       Ship,
+    pub ranks:      Vec<u32>,
+    pub tunings:    Vec<u32>,
+    pub relics:     Vec<Relic>,
+    pub sacrificed: f32,
 }
 
 impl From<&Loadout> for LoadoutState {
     fn from(loadout: &Loadout) -> Self {
         Self {
-            points:  loadout.points,
-            ship:    loadout.ship,
-            ranks:   loadout.ranks.to_vec(),
-            tunings: loadout.tunings.iter().flatten().copied().collect(),
-            relics:  loadout.relics.clone(),
+            points:     loadout.points,
+            ship:       loadout.ship,
+            ranks:      loadout.ranks.to_vec(),
+            tunings:    loadout.tunings.iter().flatten().copied().collect(),
+            relics:     loadout.relics.clone(),
+            sacrificed: loadout.sacrificed,
         }
     }
 }
@@ -450,6 +453,7 @@ impl From<&LoadoutState> for Loadout {
         let mut loadout: Loadout = Loadout::new(state.ship);
         loadout.points = state.points;
         loadout.relics = state.relics.clone();
+        loadout.sacrificed = state.sacrificed;
         for (rank, sent) in loadout.ranks.iter_mut().zip(&state.ranks) {
             *rank = *sent;
         }
@@ -466,6 +470,7 @@ impl Loadout {
             points: 0,
             ship,
             relics: Vec::new(),
+            sacrificed: 0.0,
             ranks: [0; Upgrade::ALL.len()],
             tunings: [[0; Tuning::ALL.len()]; WeaponType::ALL.len()],
         }
@@ -638,7 +643,8 @@ impl Loadout {
 
     pub fn max_health(&self) -> f32 {
         let plating: f32 = self.rank(Upgrade::Plating) as f32 * 25.0;
-        self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 25.0 + plating
+        let whole: f32 = self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 25.0 + plating;
+        whole * (1.0 - self.sacrificed)
     }
 
     pub fn repair(&self) -> f32 {

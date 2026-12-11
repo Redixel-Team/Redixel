@@ -219,6 +219,10 @@ fn draw_route(
     (pos, lit): (Vec2, bool),
     time: f32,
 ) {
+    if sector.stopover {
+        draw_stopover(canvas, art, sector, (pos, lit), time);
+        return;
+    }
     let accent: Rgb = genesis::accent(sector.seed);
     let (color, prize): (Color, Color) = (opaque(accent), opaque(tier_color(sector.prize, time)));
     let middle: f32 = pos.x + SIZE.x / 2.0;
@@ -274,7 +278,53 @@ fn draw_route(
 
     let words: String = format!("ITS BOSS DROPS A {} CARD", sector.prize.name());
     canvas.text_centered(&words, middle, pos.y + 396.0, Style::Fine, prize);
+    if let Some(stop) = sector.stop {
+        let line: String = format!("STOP: {} - {}", stop.name(), stop.description());
+        canvas.text_centered(&line, middle, pos.y + 372.0, Style::Fine, opaque(GOLD));
+    }
     draw_plaque(canvas, sector.prize, Vec2::new(middle, pos.y), prize);
+}
+
+/// Draws a stop between two sectors of the campaign: what it is and what it
+/// does.
+fn draw_stopover(canvas: &mut Canvas, art: &Art, sector: &Sector, (pos, lit): (Vec2, bool), time: f32) {
+    let Some(stop) = sector.stop else { return };
+    let color: Color = opaque(GOLD);
+    let middle: f32 = pos.x + SIZE.x / 2.0;
+    let gate: Vec2 = Vec2::new(middle, pos.y + 130.0);
+
+    canvas.rect(pos, SIZE, PANEL);
+    canvas.frame(
+        pos,
+        SIZE,
+        if lit {
+            Color::WHITE
+        } else {
+            color.lerp(Color::BLACK, 0.7)
+        },
+    );
+    canvas.blend(Blend::Additive);
+    let glow: f32 = if lit { 0.6 + 0.2 * (time * 3.0).sin() } else { 0.25 };
+    canvas.sized(&art.glow, gate, 220.0, color.with_alpha(glow));
+    canvas.blend(Blend::Alpha);
+    canvas.layer(Layer::UI);
+    canvas.disc(
+        gate,
+        36.0,
+        color.lerp(Color::WHITE, 0.3).with_alpha(if lit { 1.0 } else { 0.5 }),
+    );
+
+    let dim: Color = DIM.lerp(Color::WHITE, if lit { 0.6 } else { 0.25 });
+    canvas.text_centered(
+        &format!("ON TO SECTOR {}", roman(sector.number)),
+        middle,
+        pos.y + 222.0,
+        Style::Fine,
+        dim,
+    );
+    let left: f32 = middle - Style::Medium.width(stop.name()) / 2.0;
+    headline::draw_shiny(canvas, stop.name(), Vec2::new(left, pos.y + 252.0), Style::Medium, GOLD);
+    canvas.text_centered(stop.description(), middle, pos.y + 318.0, Style::Fine, Color::WHITE);
 }
 
 /// What a mutation is called, so many times over.

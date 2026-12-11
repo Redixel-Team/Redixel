@@ -94,6 +94,12 @@ pub const TETHER_RANGE: f32 = 520.0;
 const TETHER_WIDTH: f32 = 28.0;
 const TETHER_DAMAGE: f32 = 80.0;
 
+/// How much of each ship's hull an altar takes, and the most it ever takes in
+/// all; and how many points a merchant's cards cost.
+const ALTAR_TOLL: f32 = 0.2;
+const ALTAR_LIMIT: f32 = 0.6;
+const MERCHANT_PRICE: u32 = 1;
+
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
 const TWIN_APART: f32 = 260.0;
@@ -551,6 +557,9 @@ pub struct Hazard {
 ///
 /// `voyage` is set beyond known space, as may be `hole`, where a black hole is, and
 /// `guard`, another boss's way of guarding itself for the boss of the wave.
+/// `crossing` is set once a way on is chosen, until the next wave: whether it
+/// leaves known space. A `risky` way brings a boss into the next wave, the
+/// `risk_wave`, which pays a relic, as `relic_due` says one is.
 /// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
 /// and the safe spots from a cataclysm. `husks` are bosses dealt their last
 /// blow, blowing up on their way out. A
@@ -578,6 +587,10 @@ pub struct World {
     pub embers:             Vec<(Vec2, f32, usize)>,
     pub combos:             Vec<crate::combo::Combo>,
     pub hunt_timer:         f32,
+    pub crossing:           Option<bool>,
+    pub risky:              bool,
+    pub risk_wave:          bool,
+    pub relic_due:          bool,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
     pub rng:                Rng,
@@ -658,6 +671,10 @@ impl World {
             revivals: Vec::new(),
             beacon: None,
             hunt_timer: 0.0,
+            crossing: None,
+            risky: false,
+            risk_wave: false,
+            relic_due: false,
             embers: Vec::new(),
             combos: Vec::new(),
             fx: Effects::new(),
@@ -700,6 +717,8 @@ impl World {
             mutation: None,
             shape: Shape::Open,
             prize: Tier::Void,
+            stop: None,
+            stopover: false,
         }));
         world.start_wave(1);
         world
@@ -800,12 +819,50 @@ impl World {
 
     /// Whether there is a way to choose, now that the boss of a sector is down.
     pub fn at_crossroads(&self) -> bool {
-        self.event == WaveEvent::Boss && (self.voyage.is_some() || self.wave >= FINAL_WAVE)
+        self.event == WaveEvent::Boss && self.crossing.is_none() && !self.training
     }
 
     /// The ways on from there.
     pub fn routes(&mut self) -> [Sector; 2] {
-        Sector::routes(Sector::number_of(self.wave + 1), &mut self.rng)
+        let number: u32 = Sector::number_of(self.wave + 1);
+        if self.voyage.is_none() && self.wave < FINAL_WAVE {
+            return Sector::stopovers(number, &mut self.rng);
+        }
+        Sector::routes(number, &mut self.rng)
+    }
+
+    /// Remakes the flaw of every weapon carried, at a workshop.
+    pub fn rework(&mut self) {
+        for pilot in 0..self.players.len() {
+            let Some(quirk) = self.players[pilot].quirk else {
+                continue;
+            };
+            let others: Vec<Flaw> = Flaw::ALL.into_iter().filter(|f: &Flaw| *f != quirk.flaw).collect();
+            let flaw: Flaw = others[self.rng.index(others.len())];
+            self.players[pilot].quirk = Some(Quirk { flaw, ..quirk });
+            let pos: Vec2 = self.players[pilot].pos;
+            self.fx
+                .spawn_popup(pos - Vec2::Y * 40.0, format!("NOW {}", flaw.name()), (255, 210, 80));
+        }
+        self.cue(Cue::Pickup);
+    }
+
+    /// Takes a share of every ship's hull for good, at an altar.
+    pub fn sacrifice(&mut self) {
+        for pilot in 0..self.players.len() {
+            let loadout: &mut Loadout = &mut self.players[pilot].loadout;
+            loadout.sacrificed = (loadout.sacrificed + ALTAR_TOLL).min(ALTAR_LIMIT);
+            let most: f32 = loadout.max_health();
+            self.players[pilot].health = self.players[pilot].health.min(most);
+            let pos: Vec2 = self.players[pilot].pos;
+            self.fx.spawn_ring(pos, 140.0, (255, 90, 80));
+        }
+    }
+
+    /// Takes a point of the ship `pilot` for a merchant's cards, if it has one.
+    pub fn pay_merchant(&mut self, pilot: usize) {
+        let loadout: &mut Loadout = &mut self.players[pilot].loadout;
+        loadout.points = loadout.points.saturating_sub(MERCHANT_PRICE);
     }
 
     /// What is different about the current sector.
@@ -868,9 +925,14 @@ impl World {
         for _ in 0..if common.is_empty() { 0 } else { extra } {
             roster.push(common[self.rng.index(common.len())]);
         }
+        self.risk_wave = std::mem::take(&mut self.risky);
+        if self.risk_wave {
+            roster.push(EnemyKind::campaign_boss(&mut self.rng));
+        }
         roster.reverse();
         self.event = event;
         self.queue = roster;
+        self.crossing = None;
         if self.training {
             self.event = WaveEvent::None;
             self.queue.clear();
@@ -904,6 +966,11 @@ impl World {
         }
         self.lay_rules();
         self.lay_event();
+        if self.risk_wave {
+            let pos: Vec2 = self.players[0].pos - Vec2::Y * 80.0;
+            self.fx
+                .spawn_popup(pos, "RISKY ROUTE: A BOSS JOINS IN".into(), (255, 90, 80));
+        }
     }
 
     /// Sets up what the wave's event needs: the bounty of a hunt, or the beacon of
@@ -1063,13 +1130,17 @@ impl World {
     /// Whether the wave earns cards: the one with the boss of a sector does, and
     /// one halfway there.
     pub fn earns_cards(&self) -> bool {
-        self.event == WaveEvent::Boss || self.wave % BOSS_EVERY == CARD_WAVE
+        self.event == WaveEvent::Boss || self.risk_wave || self.wave % BOSS_EVERY == CARD_WAVE
     }
 
     /// The cards to choose from after the wave just cleared.
     pub fn deal(&mut self, pilot: usize) -> Vec<Card> {
         let best: Tier = self.voyage.as_ref().map_or(Tier::Void, |v: &Voyage| v.sector.prize);
-        let prize: Option<Tier> = (self.event == WaveEvent::Boss).then_some(best);
+        let prize: Option<Tier> = match self.event {
+            _ if self.risk_wave => Some(Tier::Void),
+            WaveEvent::Boss => Some(best),
+            _ => None,
+        };
         deck::deal(&self.players[pilot].loadout, self.players[pilot].special, prize, &mut self.rng)
     }
 
@@ -3227,7 +3298,11 @@ fn swept(enemy: &Enemy, pos: Vec2) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::common::{ARENA_SIZE, GUARD_RADIUS};
+    use crate::{
+        common::{ARENA_SIZE, GUARD_RADIUS},
+        quirk::Perk,
+        stop::Stop,
+    };
 
     pub const DT: f32 = 1.0 / 60.0;
 
@@ -3359,8 +3434,58 @@ pub mod tests {
         let mut known: World = World::new(3, Ship::Vanguard, FINAL_WAVE);
         assert!(known.at_crossroads() && known.rules().is_empty());
         assert_eq!(known.routes()[0].number, 6);
-        known.start_wave(5);
+        known.start_wave(4);
         assert!(!known.at_crossroads());
+        known.start_wave(5);
+        assert!(known.at_crossroads());
+        let stops: [Sector; 2] = known.routes();
+        assert!(
+            stops
+                .iter()
+                .all(|s: &Sector| s.stopover && s.stop.is_some_and(|t: Stop| t != Stop::Workshop))
+        );
+        known.crossing = Some(false);
+        assert!(!known.at_crossroads());
+        known.start_wave(6);
+        assert!(known.crossing.is_none());
+    }
+
+    #[test]
+    fn every_way_beyond_known_space_stops_somewhere() {
+        let mut world: World = World::beyond(3, Ship::Vanguard);
+        world.start_wave(BOSS_EVERY);
+        for _ in 0..20 {
+            assert!(world.routes().iter().all(|s: &Sector| s.stop.is_some() && !s.stopover));
+        }
+    }
+
+    #[test]
+    fn stops_charge_and_pay_what_they_say() {
+        let mut world: World = World::new(3, Ship::Vanguard, 1);
+        world.players[0].loadout.points = 2;
+        world.pay_merchant(0);
+        assert_eq!(world.players[0].loadout.points, 1);
+
+        let whole: f32 = world.players[0].loadout.max_health();
+        world.sacrifice();
+        assert!((world.players[0].loadout.max_health() - whole * (1.0 - ALTAR_TOLL)).abs() < 1e-3);
+        assert!(world.players[0].health <= world.players[0].loadout.max_health());
+
+        world.players[0].quirk = Some(Quirk {
+            perk: Perk::Seeking,
+            flaw: Flaw::Rate,
+        });
+        world.rework();
+        let quirk: Quirk = world.players[0].quirk.unwrap();
+        assert!(quirk.perk == Perk::Seeking && quirk.flaw != Flaw::Rate);
+
+        world.risky = true;
+        world.start_wave(2);
+        assert!(world.risk_wave && !world.risky);
+        assert!(world.queue.iter().any(|k: &EnemyKind| k.is_boss()));
+        assert!(world.earns_cards());
+        let cards: Vec<Card> = world.deal(0);
+        assert!(cards.iter().any(|c: &Card| c.tier() == Tier::Void) || cards.is_empty());
     }
 
     #[test]

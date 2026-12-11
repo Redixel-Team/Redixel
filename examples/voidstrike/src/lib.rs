@@ -23,6 +23,7 @@ pub mod relic;
 pub mod render;
 pub mod sector;
 pub mod ship;
+pub mod stop;
 pub mod touch;
 pub mod tree;
 pub mod upgrade;

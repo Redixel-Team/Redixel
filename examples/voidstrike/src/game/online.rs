@@ -486,7 +486,8 @@ impl Voidstrike {
             let cards: Vec<crate::deck::Card> = self.world.deal(seat);
             if let Some(Link::Host(host)) = &mut self.link {
                 host.seats[seat].hand = cards.clone();
-                host.send(ctx.network(), seat, &ToCrew::Deal(cards));
+                let relics: bool = self.world.relic_due;
+                host.send(ctx.network(), seat, &ToCrew::Deal { cards, relics });
             }
         }
     }
@@ -605,7 +606,17 @@ impl Voidstrike {
                 }
                 phase
             }
-            ToCrew::Deal(cards) => {
+            ToCrew::Stop(crate::stop::Stop::Altar) => {
+                let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
+                Phase::Relics {
+                    menu: Menu::new(super::CARD_LOCK),
+                    relics,
+                    age: 0.0,
+                }
+            }
+            ToCrew::Stop(_) => phase,
+            ToCrew::Deal { cards, relics } => {
+                self.world.relic_due = relics;
                 self.sound(ctx, Sfx::Deal, 0.6);
                 Phase::Cards {
                     menu:  Menu::new(0.0),
@@ -714,6 +725,13 @@ impl Voidstrike {
     /// Plays the card picked, here and on the host.
     pub(super) fn pick_card(&mut self, ctx: &mut dyn GameContext<Action>, index: usize) {
         self.ask(ctx, &ToHost::Pick(index));
+    }
+
+    /// Tells the crew where the way on stopped, on the host.
+    pub(super) fn tell_stop(&self, ctx: &mut dyn GameContext<Action>, stop: crate::stop::Stop) {
+        if self.hosting() {
+            self.tell(ctx, &ToCrew::Stop(stop));
+        }
     }
 
     /// Keeps a relic, here and on the host.

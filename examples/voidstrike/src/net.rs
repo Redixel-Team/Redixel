@@ -80,8 +80,10 @@ pub enum ToCrew {
     Events { cues: Vec<Cue>, fx: Vec<Fx> },
     /// Every ship's upgrades, as they now stand.
     Loadouts(Vec<LoadoutState>),
-    /// Cards for this member to pick one of.
-    Deal(Vec<Card>),
+    /// Cards for this member to pick one of, and whether a relic comes after.
+    Deal { cards: Vec<Card>, relics: bool },
+    /// Where the way on stopped, for those that need every member to choose.
+    Stop(crate::stop::Stop),
     /// The ways out of the sector to vote between.
     Routes(Box<[Sector; 2]>),
     /// The way each seat voted for so far, if it has.

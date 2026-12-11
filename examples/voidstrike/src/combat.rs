@@ -4,7 +4,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
-    effects::Effects,
+    effects::{Burn, Effects},
     enemy::{Enemy, EnemyKind},
     quirk::{Flaw, Quirk},
     upgrade::Upgrade,
@@ -552,8 +552,13 @@ impl World {
     }
 
     pub(crate) fn step_bullets(&mut self, dt: f32, trail_due: bool) {
-        let mut sparks: Vec<(Vec2, Rgb)> = Vec::new();
+        let mut sparks: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
         let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
+        let homes: Vec<Option<Vec2>> = self
+            .players
+            .iter()
+            .map(|p: &Player| p.alive().then_some(p.pos))
+            .collect();
         let on_map =
             |pos: Vec2| -> bool { (0.0..=ARENA_SIZE.x).contains(&pos.x) && (0.0..=ARENA_SIZE.y).contains(&pos.y) };
 
@@ -561,9 +566,20 @@ impl World {
             let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(bullet.pos + bullet.vel * dt);
             if bullet.returns && halfway {
                 bullet.returns = false;
+                bullet.back = true;
                 let ship: Vec2 = ships[bullet.owner.min(ships.len() - 1)];
                 bullet.vel = (ship - bullet.pos).normalise() * bullet.vel.length();
                 bullet.struck.clear();
+            }
+            if bullet.back {
+                match homes[bullet.owner.min(homes.len() - 1)] {
+                    Some(ship) if (ship - bullet.pos).length() < PLAYER_SIZE => bullet.destroyed = true,
+                    Some(ship) => {
+                        bullet.vel = (ship - bullet.pos).normalise() * bullet.vel.length();
+                        bullet.life += dt;
+                    }
+                    None => bullet.back = false,
+                }
             }
             if bullet.friendly && bullet.homing > 0.0 {
                 Self::home_in(bullet, &self.enemies, dt);
@@ -574,7 +590,7 @@ impl World {
             bullet.life -= dt;
 
             if !bullet.ghost && self.arena.solid_at(to) && !self.arena.solid_at(from) {
-                sparks.push((from, bullet.color()));
+                sparks.push((from, -bullet.vel.normalise(), bullet.color()));
                 if bullet.bounces > 0 {
                     bullet.bounces -= 1;
                     bullet.struck.clear();
@@ -607,8 +623,9 @@ impl World {
             }
         }
 
-        for (pos, color) in sparks {
-            self.burst(pos, color, 4, 140.0, 0.25, 4.0);
+        for (pos, back, color) in sparks {
+            let seed: f32 = self.rng.unit() * 100.0;
+            self.fx.spawn_spray(pos, back, color, seed);
         }
         self.fork_bullets();
     }
@@ -679,6 +696,7 @@ impl World {
         };
         let enemy: &mut Enemy = &mut self.enemies[index];
         let (id, pos, kind): (u32, Vec2, EnemyKind) = (enemy.id, enemy.pos, enemy.kind);
+        let before: f32 = enemy.health.max(0.0);
         if !enemy.hurt(damage, from) {
             let edge: Vec2 = pos + (from - pos).normalise() * (kind.stats().size / 2.0);
             self.burst(edge, (200, 220, 255), 4, 220.0, 0.25, 4.0);
@@ -705,6 +723,7 @@ impl World {
         self.fx.spawn_popup(pos, "CRIT!".into(), COLOR);
         self.fx.spawn_ring(pos, CRIT_REACH, COLOR);
         for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.id != id) {
+            let before: f32 = enemy.health.max(0.0);
             if (enemy.pos - pos).length() < CRIT_REACH && enemy.hurt(damage, pos) {
                 enemy.flash = 0.08;
                 enemy.slayer = pilot;
@@ -880,6 +899,8 @@ impl World {
                     player_damage: 0.0,
                     color:         bullet.color(),
                     owner:         Some(bullet.owner),
+                    burn:          Burn::Fire,
+                    weapon:        Some(bullet.weapon),
                 });
             }
             if let Some(split) = bullet.split {
@@ -893,6 +914,7 @@ impl World {
 mod tests {
     use super::*;
     use crate::{
+        arena::Arena,
         common::VENOM_LIMIT,
         deck::{Card, Tuning},
         quirk::Perk,
@@ -1371,6 +1393,31 @@ mod tests {
         fly(&mut world, 70);
         assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
         assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    #[test]
+    fn phase_blades_find_their_way_back_however_far_the_ship_warped() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(300.0, 300.0);
+        world.players[0].base = WeaponType::Needle;
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        let blades: usize = world.bullets.len();
+        assert!(blades > 0);
+
+        fly(&mut world, 35);
+        world.players[0].pos = Vec2::new(1700.0, 1000.0);
+        for _ in 0..400 {
+            if world.bullets.is_empty() {
+                break;
+            }
+            fly(&mut world, 1);
+            let ship: Vec2 = world.players[0].pos;
+            for blade in world.bullets.iter().filter(|b: &&Bullet| b.back) {
+                assert!(blade.vel.normalise().dot((ship - blade.pos).normalise()) > 0.99);
+            }
+        }
+        assert!(world.bullets.is_empty(), "{} blades never came back", world.bullets.len());
     }
 
     #[test]

@@ -278,6 +278,67 @@ pub struct HazardState {
     pub bolt:   bool,
 }
 
+/// What there is to see of an enemy.
+fn enemy_state(e: &Enemy) -> EnemyState {
+    EnemyState {
+        id:         e.id,
+        kind:       e.kind,
+        pos:        point(e.pos),
+        vel:        point(e.vel),
+        health:     e.health,
+        max_health: e.max_health,
+        flash:      e.flash,
+        burn:       e.burn,
+        chill:      e.chill,
+        stun:       e.stun,
+        venom:      e.venom,
+        venom_time: e.venom_time,
+        elite:      e.elite,
+        mode:       e.mode,
+        aim:        point(e.aim),
+        phase:      e.phase,
+        shifting:   e.shifting,
+        guard:      e.guard,
+        wards:      e.wards,
+        dizzy:      e.dizzy,
+        turn:       e.turn,
+        beam_rest:  e.beam_rest,
+        cast:       e.cast,
+    }
+}
+
+/// An enemy as `state` shows it, carrying on from what it was in `old` if it was
+/// there already.
+fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate::common::Rng) -> Enemy {
+    let mut enemy: Enemy = match old.iter().position(|e: &Enemy| e.id == state.id) {
+        Some(index) => old.swap_remove(index),
+        None => Enemy::new(state.id, state.kind, vec(state.pos), wave, rng),
+    };
+    enemy.kind = state.kind;
+    enemy.pos = vec(state.pos);
+    enemy.vel = vec(state.vel);
+    enemy.health = state.health;
+    enemy.max_health = state.max_health;
+    enemy.flash = state.flash;
+    enemy.burn = state.burn;
+    enemy.chill = state.chill;
+    enemy.stun = state.stun;
+    enemy.venom = state.venom;
+    enemy.venom_time = state.venom_time;
+    enemy.elite = state.elite;
+    enemy.mode = state.mode;
+    enemy.aim = vec(state.aim);
+    enemy.phase = state.phase;
+    enemy.shifting = state.shifting;
+    enemy.guard = state.guard;
+    enemy.wards = state.wards;
+    enemy.dizzy = state.dizzy;
+    enemy.turn = state.turn;
+    enemy.beam_rest = state.beam_rest;
+    enemy.cast = state.cast;
+    enemy
+}
+
 impl World {
     /// Everything there is to see of the wave being fought.
     pub fn snapshot(&self) -> Snapshot {
@@ -322,30 +383,7 @@ impl World {
             enemies:     self
                 .enemies
                 .iter()
-                .map(|e: &Enemy| EnemyState {
-                    id:         e.id,
-                    kind:       e.kind,
-                    pos:        point(e.pos),
-                    vel:        point(e.vel),
-                    health:     e.health,
-                    max_health: e.max_health,
-                    flash:      e.flash,
-                    burn:       e.burn,
-                    chill:      e.chill,
-                    stun:       e.stun,
-                    venom:      e.venom,
-                    venom_time: e.venom_time,
-                    elite:      e.elite,
-                    mode:       e.mode,
-                    aim:        point(e.aim),
-                    phase:      e.phase,
-                    shifting:   e.shifting,
-                    guard:      e.guard,
-                    wards:      e.wards,
-                    dizzy:      e.dizzy,
-                    turn:       e.turn,
-                    beam_rest:  e.beam_rest,
-                })
+                .map(|c: &crate::boss::Cloud| (point(c.pos), c.radius, c.life, c.anchor))
                 .collect(),
             bullets:     self
                 .bullets
@@ -441,31 +479,7 @@ impl World {
         let wave: u32 = self.wave;
         let mut old: Vec<Enemy> = std::mem::take(&mut self.enemies);
         for state in &snapshot.enemies {
-            let mut enemy: Enemy = match old.iter().position(|e: &Enemy| e.id == state.id) {
-                Some(index) => old.swap_remove(index),
-                None => Enemy::new(state.id, state.kind, vec(state.pos), wave, &mut self.rng),
-            };
-            enemy.kind = state.kind;
-            enemy.pos = vec(state.pos);
-            enemy.vel = vec(state.vel);
-            enemy.health = state.health;
-            enemy.max_health = state.max_health;
-            enemy.flash = state.flash;
-            enemy.burn = state.burn;
-            enemy.chill = state.chill;
-            enemy.stun = state.stun;
-            enemy.venom = state.venom;
-            enemy.venom_time = state.venom_time;
-            enemy.elite = state.elite;
-            enemy.mode = state.mode;
-            enemy.aim = vec(state.aim);
-            enemy.phase = state.phase;
-            enemy.shifting = state.shifting;
-            enemy.guard = state.guard;
-            enemy.wards = state.wards;
-            enemy.dizzy = state.dizzy;
-            enemy.turn = state.turn;
-            enemy.beam_rest = state.beam_rest;
+            let enemy: Enemy = restore(state, &mut old, wave, &mut self.rng);
             self.enemies.push(enemy);
         }
 

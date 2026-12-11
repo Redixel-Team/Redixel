@@ -304,8 +304,8 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     let gold: Color = opaque(if boss { RED } else { GOLD }).lerp(Color::WHITE, 0.3);
     let below: f32 = top + SIZE.y + 18.0;
     draw_rules(canvas, art, world.rules(), Vec2::new(MID, below), gold);
+    let line: f32 = if world.rules().is_empty() { 0.0 } else { 24.0 };
     if let Some(event) = world.event.name() {
-        let line: f32 = if world.rules().is_empty() { 0.0 } else { 24.0 };
         canvas.text_centered(event, MID, below + line, Style::Fine, gold);
     }
 }

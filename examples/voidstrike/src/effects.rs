@@ -21,7 +21,8 @@ pub struct ParticleProps {
     pub size:  f32,
 }
 
-/// A single short-lived spark drifting outward from its spawn point.
+/// A single short-lived spark drifting outward from its spawn point. A `fire`
+/// one cools down through white, yellow, orange and red to smoke as it dies.
 struct Particle {
     pos:      Vec2,
     vel:      Vec2,
@@ -29,6 +30,39 @@ struct Particle {
     max_life: f32,
     color:    Color,
     size:     f32,
+    fire:     bool,
+}
+
+/// A chunk of whatever blew up, flying off and slowing down, with a short trail.
+struct Debris {
+    pos:      Vec2,
+    vel:      Vec2,
+    life:     f32,
+    max_life: f32,
+    color:    Color,
+    size:     f32,
+}
+
+/// A puff of smoke or dust, rising and spreading out as it thins, or, if it
+/// `glows`, a ball of fire cooling down as it swells.
+struct Smoke {
+    pos:      Vec2,
+    vel:      Vec2,
+    radius:   f32,
+    grow:     f32,
+    life:     f32,
+    max_life: f32,
+    color:    Color,
+    glows:    bool,
+}
+
+/// The light at the heart of an explosion, there and gone.
+struct Flash {
+    pos:      Vec2,
+    radius:   f32,
+    life:     f32,
+    max_life: f32,
+    color:    Color,
 }
 
 /// A fading ghost of the ship left behind by boosting.
@@ -64,8 +98,61 @@ struct Popup {
 
 const AFTERIMAGE_LIFE: f32 = 0.35;
 const RING_LIFE: f32 = 0.4;
-const BEAM_LIFE: f32 = 0.15;
+const BEAM_LIFE: f32 = 0.2;
+/// How far apart the kinks of a bolt of lightning are, and how far aside they go.
+const BOLT_STEP: f32 = 30.0;
+const BOLT_KINK: f32 = 13.0;
 const POPUP_LIFE: f32 = 0.7;
+const FLASH_LIFE: f32 = 0.06;
+
+/// The most of each kind of effect there can be at once, the oldest giving way:
+/// enough for a screen full of explosions, few enough for a phone to keep up.
+const MOST_PARTICLES: usize = 1600;
+const MOST_DEBRIS: usize = 160;
+const MOST_SMOKE: usize = 140;
+
+/// The colors fire goes through as it dies, from the hottest.
+const FIRE: [Rgb; 5] = [
+    (255, 250, 220),
+    (255, 220, 90),
+    (255, 140, 40),
+    (200, 60, 30),
+    (90, 80, 80),
+];
+
+/// How big an explosion is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Size {
+    Small,
+    Medium,
+    Large,
+    Huge,
+}
+
+impl Size {
+    fn scale(self) -> f32 {
+        match self {
+            Size::Small => 1.0,
+            Size::Medium => 1.8,
+            Size::Large => 3.0,
+            Size::Huge => 5.0,
+        }
+    }
+
+    /// How many of something there are in an explosion this big, from a small one
+    /// on up.
+    fn pick(self, counts: [usize; 4]) -> usize {
+        counts[self as usize]
+    }
+}
+
+/// What blows up: something burning, rock, or something alive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Burn {
+    Fire,
+    Dust,
+    Goo,
+}
 
 /// One of the bigger effects, as it crosses the network for another game to
 /// show too. Sparks, after-images and trails stay where they are made.
@@ -106,6 +193,19 @@ pub enum Fx {
         facing: f32,
     },
     Shake(f32),
+    Explosion {
+        pos:   [f32; 2],
+        size:  Size,
+        burn:  Burn,
+        color: Rgb,
+        seed:  f32,
+    },
+    Spray {
+        pos:   [f32; 2],
+        back:  [f32; 2],
+        color: Rgb,
+        seed:  f32,
+    },
 }
 
 /// A self-contained cosmetic system — particles, after-images, shockwaves,
@@ -114,6 +214,9 @@ pub enum Fx {
 #[derive(Default)]
 pub struct Effects {
     particles:   Vec<Particle>,
+    debris:      Vec<Debris>,
+    smoke:       Vec<Smoke>,
+    flashes:     Vec<Flash>,
     afterimages: Vec<Afterimage>,
     rings:       Vec<Ring>,
     beams:       Vec<Beam>,
@@ -172,6 +275,14 @@ impl Effects {
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
                 Fx::Shake(amount) => self.add_shake(amount),
+                Fx::Explosion {
+                    pos,
+                    size,
+                    burn,
+                    color,
+                    seed,
+                } => self.spawn_explosion(at(pos), size, burn, color, seed),
+                Fx::Spray { pos, back, color, seed } => self.spawn_spray(at(pos), at(back), color, seed),
             }
         }
     }
@@ -204,7 +315,132 @@ impl Effects {
             max_life: life,
             color: opaque(color),
             size,
+            fire: false,
         });
+    }
+
+    /// Sets off an explosion at `pos`: a flash, fire or droplets, sparks, chunks
+    /// flying off, smoke, and a mark on the ground, more of each the bigger it is.
+    /// The same `seed` makes the same explosion.
+    pub fn spawn_explosion(&mut self, pos: Vec2, size: Size, burn: Burn, color: Rgb, seed: f32) {
+        self.note(Fx::Explosion {
+            pos: [pos.x, pos.y],
+            size,
+            burn,
+            color,
+            seed,
+        });
+        let scale: f32 = size.scale();
+        let mut k: f32 = 0.0;
+        let mut roll = || -> f32 {
+            k += 1.0;
+            wobble(seed, k)
+        };
+
+        let (glare, chunk, haze): (Rgb, Rgb, Option<(Rgb, f32)>) = match burn {
+            Burn::Fire => (FIRE[0], (70, 60, 55), Some(((60, 55, 55), 0.35))),
+            Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.3))),
+            Burn::Goo => (lighter(color), darker(color), None),
+        };
+        self.flashes.push(Flash {
+            pos,
+            radius: 7.0 * scale,
+            life: FLASH_LIFE * if size == Size::Huge { 2.0 } else { 1.0 },
+            max_life: FLASH_LIFE * if size == Size::Huge { 2.0 } else { 1.0 },
+            color: opaque(glare),
+        });
+
+        if burn == Burn::Fire {
+            for _ in 0..size.pick([2, 3, 6, 12]) {
+                let life: f32 = 0.25 + 0.2 * roll();
+                let away: Vec2 = from_angle(roll() * TAU) * ((20.0 + 50.0 * roll()) * scale.sqrt());
+                self.smoke.push(Smoke {
+                    pos: pos + away * 0.25,
+                    vel: away,
+                    radius: (4.0 + 3.0 * roll()) * scale.powf(0.7),
+                    grow: 1.6,
+                    life,
+                    max_life: life,
+                    color: opaque(FIRE[0]),
+                    glows: true,
+                });
+            }
+        }
+
+        let (flames, reach): (usize, f32) = match burn {
+            Burn::Goo => ((8.0 * scale) as usize, 110.0),
+            _ => ((5.0 * scale) as usize, 60.0),
+        };
+        for _ in 0..flames {
+            let vel: Vec2 = from_angle(roll() * TAU) * ((reach + 110.0 * roll()) * scale.sqrt());
+            let life: f32 = 0.35 + 0.25 * roll();
+            self.particles.push(Particle {
+                pos,
+                vel,
+                life,
+                max_life: life,
+                color: opaque(if burn == Burn::Fire { FIRE[0] } else { color }),
+                size: 6.0 + 2.0 * scale * roll(),
+                fire: burn == Burn::Fire,
+            });
+        }
+        for _ in 0..(3.0 * scale) as usize {
+            let vel: Vec2 = from_angle(roll() * TAU) * (220.0 + 140.0 * roll());
+            self.spawn_spark(pos, vel, color, 0.2 + 0.1 * roll(), 3.0);
+        }
+        for _ in 0..size.pick([1, 3, 6, 12]) {
+            let life: f32 = 0.5 + 0.4 * roll();
+            self.debris.push(Debris {
+                pos,
+                vel: from_angle(roll() * TAU) * (160.0 + 140.0 * roll()) * scale.sqrt(),
+                life,
+                max_life: life,
+                color: opaque(chunk),
+                size: 4.0 + 2.0 * roll(),
+            });
+        }
+        if let Some((shade, alpha)) = haze {
+            for _ in 0..size.pick([1, 2, 4, 8]) {
+                let life: f32 = 0.8 + 0.6 * roll();
+                let away: Vec2 = from_angle(roll() * TAU) * (20.0 + 30.0 * roll()) * scale.sqrt();
+                self.smoke.push(Smoke {
+                    pos: pos + away * 0.2,
+                    vel: away + Vec2::new(0.0, -18.0),
+                    radius: (5.0 + 3.0 * roll()) * scale,
+                    grow: 1.2,
+                    life,
+                    max_life: life,
+                    color: opaque(shade).with_alpha(alpha),
+                    glows: false,
+                });
+            }
+        }
+        if size >= Size::Large {
+            self.rings.push(Ring {
+                pos,
+                radius: 40.0 * scale,
+                life: RING_LIFE,
+                color: opaque(color),
+            });
+        }
+    }
+
+    /// Has a shot that hit something solid at `pos` throw sparks and grit back
+    /// the way it came, along `back`.
+    pub fn spawn_spray(&mut self, pos: Vec2, back: Vec2, color: Rgb, seed: f32) {
+        self.note(Fx::Spray {
+            pos: [pos.x, pos.y],
+            back: [back.x, back.y],
+            color,
+            seed,
+        });
+        let heading: f32 = back.y.atan2(back.x);
+        for i in 0..5 {
+            let angle: f32 = heading + (wobble(seed, i as f32) - 0.5) * 1.8;
+            let speed: f32 = 160.0 + 120.0 * wobble(seed, i as f32 + 9.0);
+            let (tint, size): (Rgb, f32) = if i < 3 { (color, 3.0) } else { ((150, 140, 130), 4.0) };
+            self.spawn_spark(pos, from_angle(angle) * speed, tint, 0.22, size);
+        }
     }
 
     /// Emits one particle that falls into `pos` from `distance` away.
@@ -279,6 +515,20 @@ impl Effects {
             life: BEAM_LIFE,
             color: opaque(color),
         });
+        self.flashes.push(Flash {
+            pos:      to,
+            radius:   10.0,
+            life:     FLASH_LIFE,
+            max_life: FLASH_LIFE,
+            color:    opaque(lighter(color)),
+        });
+        let seed: f32 = to.x * 0.37 + to.y * 0.71;
+        let back: f32 = (from - to).y.atan2((from - to).x);
+        for i in 0..4 {
+            let angle: f32 = back + (wobble(seed, i as f32) - 0.5) * 2.4;
+            let speed: f32 = 140.0 + 160.0 * wobble(seed, i as f32 + 5.0);
+            self.spawn_spark(to, from_angle(angle) * speed, lighter(color), 0.18, 3.0);
+        }
     }
 
     /// Floats `text` up from `pos`.
@@ -319,6 +569,29 @@ impl Effects {
             p.life -= dt;
         }
         self.particles.retain(|p: &Particle| p.life > 0.0);
+        cap(&mut self.particles, MOST_PARTICLES);
+
+        for d in &mut self.debris {
+            d.pos += d.vel * dt;
+            d.vel *= 1.0 - dt * 1.5;
+            d.life -= dt;
+        }
+        self.debris.retain(|d: &Debris| d.life > 0.0);
+        cap(&mut self.debris, MOST_DEBRIS);
+
+        for puff in &mut self.smoke {
+            puff.pos += puff.vel * dt;
+            puff.vel *= 1.0 - dt * 1.2;
+            puff.radius *= 1.0 + dt * puff.grow;
+            puff.life -= dt;
+        }
+        self.smoke.retain(|s: &Smoke| s.life > 0.0);
+        cap(&mut self.smoke, MOST_SMOKE);
+
+        for flash in &mut self.flashes {
+            flash.life -= dt;
+        }
+        self.flashes.retain(|f: &Flash| f.life > 0.0);
 
         for image in &mut self.afterimages {
             image.life -= dt;
@@ -359,9 +632,24 @@ impl Effects {
             canvas.image(art.ship(ship, image.facing), image.pos, 1.0, tint);
         }
 
+        for flash in &self.flashes {
+            let left: f32 = flash.life / flash.max_life;
+            canvas.disc(
+                flash.pos,
+                flash.radius * (0.5 + 0.5 * left),
+                flash.color.with_alpha(left * left),
+            );
+        }
+
+        for ball in self.smoke.iter().filter(|s: &&Smoke| s.glows) {
+            let left: f32 = ball.life / ball.max_life;
+            canvas.disc(ball.pos, ball.radius, cooled(left * 0.8).with_alpha(0.3 + 0.4 * left));
+        }
+
         for p in &self.particles {
             let alpha: f32 = (p.life / p.max_life).clamp(0.0, 1.0);
-            canvas.square(p.pos, p.size, p.color.with_alpha(alpha * 0.7));
+            let color: Color = if p.fire { cooled(alpha) } else { p.color };
+            canvas.square(p.pos, p.size, color.with_alpha(alpha * 0.7));
         }
 
         for ring in &self.rings {
@@ -371,19 +659,35 @@ impl Effects {
 
         for beam in &self.beams {
             let left: f32 = beam.life / BEAM_LIFE;
-            let side: Vec2 = Vec2::new(beam.from.y - beam.to.y, beam.to.x - beam.from.x).normalise();
-            let mut last: Vec2 = beam.from;
-            for i in 1..=6 {
-                let along: Vec2 = beam.from.lerp(beam.to, i as f32 / 6.0);
-                let kink: f32 = if i == 6 {
-                    0.0
-                } else {
-                    (i as f32 * 12.9 + beam.life * 90.0).sin() * 14.0
-                };
-                let next: Vec2 = along + side * kink;
-                canvas.line(last, next, 6.0, beam.color.with_alpha(left));
-                last = next;
+            let flicker: f32 = left * (0.65 + 0.35 * (beam.life * 140.0).sin());
+            let points: Vec<Vec2> = bolt(beam.from, beam.to, (beam.life * 30.0).floor());
+            for pair in points.windows(2) {
+                canvas.line(pair[0], pair[1], 9.0, beam.color.with_alpha(flicker * 0.35));
             }
+            let core: Color = Color::WHITE.lerp(beam.color, 0.25).with_alpha(flicker);
+            for pair in points.windows(2) {
+                canvas.line(pair[0], pair[1], 3.0, core);
+            }
+            for (k, &fork) in points.iter().enumerate().skip(1).step_by(3).take(2) {
+                let away: Vec2 = from_angle(wobble(beam.life.floor() + k as f32, 3.0) * TAU) * (BOLT_STEP * 0.8);
+                let tip: Vec2 = fork + away;
+                let bend: Vec2 = fork.lerp(tip, 0.5) + Vec2::new(-away.y, away.x) * 0.3;
+                canvas.line(fork, bend, 3.0, beam.color.with_alpha(flicker * 0.8));
+                canvas.line(bend, tip, 3.0, beam.color.with_alpha(flicker * 0.5));
+            }
+        }
+    }
+
+    /// Draws what is solid of explosions, over the ships: chunks and smoke.
+    pub fn draw_matter(&self, canvas: &mut Canvas) {
+        for d in &self.debris {
+            let alpha: f32 = (d.life / (d.max_life * 0.3)).min(1.0);
+            canvas.line(d.pos - d.vel * 0.04, d.pos, d.size * 0.5, d.color.with_alpha(alpha * 0.6));
+            canvas.square(d.pos, d.size, d.color.with_alpha(alpha));
+        }
+        for puff in self.smoke.iter().filter(|s: &&Smoke| !s.glows) {
+            let left: f32 = puff.life / puff.max_life;
+            canvas.disc(puff.pos, puff.radius, puff.color.with_alpha(puff.color.a * left));
         }
     }
 
@@ -397,9 +701,87 @@ impl Effects {
     }
 }
 
+/// A number from 0 to 1 that looks random but is always the same for the same
+/// `seed` and `k`.
+fn wobble(seed: f32, k: f32) -> f32 {
+    ((seed * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs()
+}
+
+/// The kinks of a bolt of lightning from `from` to `to`, a new shape for every
+/// `shape`, its ends where they are.
+fn bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
+    let gap: Vec2 = to - from;
+    let steps: usize = ((gap.length() / BOLT_STEP) as usize).clamp(2, 24);
+    let side: Vec2 = Vec2::new(-gap.y, gap.x).normalise();
+    (0..=steps)
+        .map(|i: usize| {
+            let along: Vec2 = from.lerp(to, i as f32 / steps as f32);
+            let ends: bool = i == 0 || i == steps;
+            let kink: f32 = if ends {
+                0.0
+            } else {
+                (wobble(shape, i as f32) - 0.5) * 2.0 * BOLT_KINK
+            };
+            along + side * kink
+        })
+        .collect()
+}
+
+/// What color fire is with `left` of its life to go, in steps.
+fn cooled(left: f32) -> Color {
+    let step: usize = (((1.0 - left) * FIRE.len() as f32) as usize).min(FIRE.len() - 1);
+    opaque(FIRE[step])
+}
+
+fn lighter((r, g, b): Rgb) -> Rgb {
+    let up = |c: u8| -> u8 { c.saturating_add((255 - c) / 2) };
+    (up(r), up(g), up(b))
+}
+
+fn darker((r, g, b): Rgb) -> Rgb {
+    (r / 2, g / 2, b / 2)
+}
+
+/// Lets go of the oldest of `effects` beyond the `most` there can be.
+fn cap<T>(effects: &mut Vec<T>, most: usize) {
+    if effects.len() > most {
+        effects.drain(..effects.len() - most);
+    }
+}
+
 #[cfg(test)]
 impl Effects {
     pub fn particle_count(&self) -> usize {
         self.particles.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explosions_never_pile_up_past_what_a_phone_can_draw() {
+        let mut fx: Effects = Effects::new();
+        for i in 0..400 {
+            fx.spawn_explosion(Vec2::splat(i as f32), Size::Huge, Burn::Fire, (255, 0, 0), i as f32);
+            fx.update(0.001);
+        }
+        assert!(fx.particle_count() <= MOST_PARTICLES);
+        assert!(fx.debris.len() <= MOST_DEBRIS && fx.smoke.len() <= MOST_SMOKE);
+    }
+
+    #[test]
+    fn an_explosion_crosses_the_network_whole() {
+        let mut host: Effects = Effects::new();
+        host.record();
+        host.spawn_explosion(Vec2::new(3.0, 4.0), Size::Huge, Burn::Fire, (10, 20, 30), 7.0);
+        let recorded: Vec<Fx> = host.take_recorded();
+        assert_eq!(recorded.len(), 1);
+
+        let mut guest: Effects = Effects::new();
+        guest.replay(recorded);
+        assert_eq!(guest.particle_count(), host.particle_count());
+        assert_eq!(guest.rings.len(), 1);
     }
 }

@@ -276,7 +276,8 @@ pub struct Split {
 /// - `pull`: how hard it drags enemies along.
 /// - `ignites`, `chills`: sets what it hits on fire, or slows it.
 /// - `stuns`, `venom`: stops what it hits for a moment, or poisons it.
-/// - `returns`: turns back to the ship halfway.
+/// - `returns`: turns back to the ship halfway, and `back`: is on its way back,
+///   chasing the ship wherever it went until it is caught.
 /// - `arcs`: sends lightning from what it hits to what is nearby.
 /// - `split`: what it bursts into.
 /// - `tint`: its color, if not its weapon's.
@@ -306,6 +307,7 @@ pub struct Bullet {
     pub stuns:        bool,
     pub venom:        bool,
     pub returns:      bool,
+    pub back:         bool,
     pub arcs:         bool,
     pub split:        Option<Split>,
     pub tint:         Option<Rgb>,
@@ -346,6 +348,7 @@ impl Bullet {
             stuns: false,
             venom: false,
             returns: false,
+            back: false,
             arcs: false,
             split: None,
             tint: None,

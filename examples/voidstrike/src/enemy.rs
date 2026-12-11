@@ -453,6 +453,9 @@ impl Ailment {
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
 /// - `slayer`: which ship last hurt it, of those in [`World::players`](crate::world::World::players).
+/// - `dummy`: something to practise on, which stays put, does no harm, and
+///   never runs out of health.
+#[derive(Clone)]
 pub struct Enemy {
     pub id:           u32,
     pub kind:         EnemyKind,
@@ -577,6 +580,21 @@ impl Enemy {
     /// Takes `damage` from something at `from`, or however much of it gets
     /// through, and reports whether any did. A boss never loses more than is
     /// left of its current phase.
+    /// What is left of it once dealt its last blow, shaking and flickering for
+    /// `agony` seconds before it blows up: it stays put, and nothing ails it.
+    pub fn husk(&self, agony: f32) -> Self {
+        Self {
+            vel: Vec2::ZERO,
+            shifting: agony,
+            mode: Mode::Windup(agony),
+            burn: 0.0,
+            chill: 0.0,
+            stun: 0.0,
+            venom: 0.0,
+            ..self.clone()
+        }
+    }
+
     pub fn hurt(&mut self, damage: f32, from: Vec2) -> bool {
         let damage: f32 = damage * self.exposure(from);
         if damage <= 0.0 {

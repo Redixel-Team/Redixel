@@ -8,14 +8,14 @@ use crate::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
         BURN_DAMAGE, BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE, CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX,
-        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, FINAL_WAVE, GUARD_RADIUS, GUARD_SPEED,
-        HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE,
-        PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE,
-        SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY,
+        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, ENEMY_BULLET_SIZE, FINAL_WAVE, GUARD_RADIUS,
+        GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE,
+        NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL,
+        SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY,
         WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
     },
     deck::{self, Card, Tier},
-    effects::{Effects, ParticleProps},
+    effects::{Burn, Effects, ParticleProps, Size},
     enemy::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
         plan_wave, toughness,
@@ -40,6 +40,45 @@ const CHAIN_DAMAGE: f32 = 45.0;
 
 /// How often trails leave something behind, in seconds.
 const TRAIL_INTERVAL: f32 = 0.04;
+
+/// How far back the damage a ship is dealing right now is reckoned, in seconds.
+pub const DPS_SPAN: f32 = 5.0;
+
+/// Where a boss's slam lands, how wide, and how hard it hits a ship.
+const SLAM_RADIUS: f32 = 150.0;
+const SLAM_DAMAGE: f32 = 24.0;
+/// How many spots erupt around a ship in a boss's rifts, how far apart, how wide,
+/// how hard each hits, and how long after the one before.
+const RIFTS: usize = 5;
+const RIFT_SPREAD: f32 = 170.0;
+const RIFT_RADIUS: f32 = 95.0;
+const RIFT_DAMAGE: f32 = 18.0;
+const RIFT_STAGGER: f32 = 0.15;
+/// How far a boss's pull reaches, how fast it drags ships in, and how wide and
+/// how hard the blow after it is.
+const PULL_REACH: f32 = 900.0;
+const PULL_SPEED: f32 = 300.0;
+const PULL_BLAST: f32 = 170.0;
+const PULL_DAMAGE: f32 = 22.0;
+/// How hard a cataclysm hits a ship caught outside the safe spots.
+const CATACLYSM_DAMAGE: f32 = 55.0;
+/// The color of the orbs a boss lets go to chase the ships, and of its smog.
+const SEEKER_COLOR: Rgb = (200, 120, 255);
+const SMOG_COLOR: Rgb = (120, 150, 100);
+
+/// A boss's move that began or landed this step: the boss, where it was, where
+/// it aimed, and the move.
+type Move = (u32, Vec2, Vec2, Option<Attack>, Option<Attack>);
+
+/// How far ahead of the ship what is called in to practise on shows up, and how
+/// much health something to practise on has, all of it back every moment.
+const SUMMON_DISTANCE: f32 = 360.0;
+const DUMMY_HEALTH: f32 = 1e7;
+
+/// How long a boss takes to die once dealt its last blow, in seconds, and how
+/// often it blows up on the way.
+const AGONY: f32 = 3.0;
+const AGONY_BEAT: f32 = 0.11;
 
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
@@ -382,6 +421,8 @@ pub struct Blast {
     pub player_damage: f32,
     pub color:         Rgb,
     pub owner:         Option<usize>,
+    pub burn:          Burn,
+    pub weapon:        Option<WeaponType>,
 }
 
 /// Somewhere about to be hit: by lightning if `bolt`, or else by what is left of an
@@ -881,6 +922,7 @@ impl World {
         self.separate_enemies();
         self.step_combat(dt, trail_due);
         self.resolve_deaths();
+        self.step_husks(dt);
 
         let done: bool = self.queue.is_empty() && self.portals.is_empty() && self.enemies.is_empty();
         if done && !self.wave_clearing() {
@@ -1127,14 +1169,15 @@ impl World {
         }
         while let Some(index) = self.asteroids.iter().position(|m: &Asteroid| m.timer <= 0.0) {
             let asteroid: Asteroid = self.asteroids.swap_remove(index);
-            self.burst(asteroid.pos, (190, 130, 90), 24, 260.0, 0.8, 9.0);
             self.blasts.push(Blast {
                 pos:           asteroid.pos,
                 radius:        BLAST_RADIUS * 0.8,
                 enemy_damage:  BURSTER_ENEMY_DAMAGE,
                 player_damage: ASTEROID_DAMAGE,
-                color:         EXHAUST_COLOR,
+                color:         (190, 130, 90),
                 owner:         None,
+                burn:          Burn::Dust,
+                weapon:        None,
             });
         }
     }
@@ -1251,6 +1294,8 @@ impl World {
             player_damage: MINE_DAMAGE.0,
             color:         EXHAUST_COLOR,
             owner:         None,
+            burn:          Burn::Fire,
+            weapon:        None,
         });
     }
 
@@ -1299,6 +1344,8 @@ impl World {
                 player_damage: hazard.damage.0,
                 color,
                 owner: None,
+                burn: Burn::Fire,
+                weapon: None,
             });
         }
     }
@@ -1666,6 +1713,8 @@ impl World {
                 player_damage: 0.0,
                 color,
                 owner: Some(pilot),
+                burn: Burn::Fire,
+                weapon: None,
             });
         }
     }
@@ -1678,6 +1727,7 @@ impl World {
         for enemy in &mut self.enemies {
             let gap: Vec2 = enemy.pos - pos;
             if gap.length() < GUARD_RADIUS + enemy.kind.stats().size / 2.0 {
+                let before: f32 = enemy.health.max(0.0);
                 if enemy.hurt(damage, pos) {
                     enemy.flash = 0.05;
                     enemy.slayer = pilot;
@@ -1774,6 +1824,8 @@ impl World {
                 player_damage: 0.0,
                 color:         self.ship_color(decoy.owner),
                 owner:         Some(decoy.owner),
+                burn:          Burn::Fire,
+                weapon:        None,
             });
         }
     }
@@ -2042,11 +2094,218 @@ impl World {
         }
     }
 
+    /// Counts `dealt` damage to the ship `pilot`, done with `weapon` if it was.
+    pub(crate) fn credit(&mut self, pilot: usize, weapon: Option<WeaponType>, dealt: f32) {
+        let time: f32 = self.time;
+        let Some(player) = self.players.get_mut(pilot).filter(|_: &&mut Player| dealt > 0.0) else {
+            return;
+        };
+        match weapon {
+            Some(weapon) => player.stats.damage[weapon as usize] += dealt,
+            None => player.stats.other += dealt,
+        }
+        player.recent.retain(|&(when, _): &(f32, f32)| time - when < DPS_SPAN);
+        player.recent.push((time, dealt));
+    }
+
+    /// How much damage the ship `pilot` dealt each second over the last
+    /// [`DPS_SPAN`] seconds.
+    pub fn dps(&self, pilot: usize) -> f32 {
+        let recent: f32 = self.players[pilot]
+            .recent
+            .iter()
+            .filter(|&&(when, _): &&(f32, f32)| self.time - when < DPS_SPAN)
+            .fold(0.0, |sum: f32, &(_, dealt): &(f32, f32)| sum + dealt);
+        recent / DPS_SPAN
+    }
+
+    /// Sets off an explosion at `pos`, made up anew each time.
+    pub(crate) fn blow_up(&mut self, pos: Vec2, size: Size, burn: Burn, color: Rgb) {
+        let seed: f32 = self.rng.unit() * 100.0;
+        self.fx.spawn_explosion(pos, size, burn, color, seed);
+    }
+
+    /// Lays out what a boss's move `attack`, aimed at `mark`, warns of: the safe
+    /// spots from a cataclysm, where a slam lands, or where rifts erupt.
+    fn begin_move(&mut self, mark: Vec2, attack: Attack) {
+        let (lead, _): (f32, f32) = attack.timing();
+        match attack {
+            Attack::Cataclysm => {
+                let ships: Vec<Vec2> = self.ships();
+                self.zones = boss::safe_spots(&ships, lead, &self.arena, &mut self.rng);
+                self.cue(Cue::Warning);
+            }
+            Attack::Slam => self.hazards.push(Hazard {
+                pos: mark,
+                timer: lead,
+                lead,
+                radius: SLAM_RADIUS,
+                damage: (SLAM_DAMAGE, 0.0),
+                bolt: false,
+            }),
+            Attack::Rifts => {
+                let turn: f32 = self.rng.unit() * TAU;
+                for i in 0..RIFTS {
+                    let around: Vec2 = if i == 0 {
+                        Vec2::ZERO
+                    } else {
+                        from_angle(turn + TAU * i as f32 / (RIFTS - 1) as f32) * RIFT_SPREAD
+                    };
+                    let timer: f32 = lead + RIFT_STAGGER * i as f32;
+                    self.hazards.push(Hazard {
+                        pos: mark + around,
+                        timer,
+                        lead: timer,
+                        radius: RIFT_RADIUS,
+                        damage: (RIFT_DAMAGE, 0.0),
+                        bolt: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Has a boss's move `attack` land, the boss `id` being at `pos`.
+    fn land_move(&mut self, id: u32, pos: Vec2, attack: Attack) {
+        match attack {
+            Attack::Miasma => {
+                self.clouds.push(Cloud {
+                    pos,
+                    radius: CLOUD_RADIUS,
+                    life: CLOUD_LIFE,
+                    anchor: id,
+                });
+                self.blow_up(pos, Size::Large, Burn::Dust, SMOG_COLOR);
+                self.cue(Cue::Explosion);
+            }
+            Attack::Cataclysm => {
+                for pilot in 0..self.players.len() {
+                    let ship: Vec2 = self.players[pilot].pos;
+                    let safe: bool = self.zones.iter().any(|z: &Vec2| (*z - ship).length() < ZONE_RADIUS);
+                    if !safe {
+                        self.hurt_player(pilot, CATACLYSM_DAMAGE);
+                    }
+                }
+                self.zones.clear();
+                for radius in [400.0, 900.0, 1500.0] {
+                    self.fx.spawn_ring(pos, radius, (255, 90, 60));
+                }
+                self.fx.add_shake(30.0);
+                self.cue(Cue::BossBreak);
+            }
+            Attack::Pull => {
+                self.blasts.push(Blast {
+                    pos,
+                    radius: PULL_BLAST,
+                    enemy_damage: 0.0,
+                    player_damage: PULL_DAMAGE,
+                    color: (190, 140, 255),
+                    owner: None,
+                    burn: Burn::Fire,
+                    weapon: None,
+                });
+            }
+            Attack::Slam => {
+                self.fx.add_shake(14.0);
+                self.cue(Cue::Crash);
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs what bosses' moves keep doing: pulls dragging ships in, smog hurting
+    /// those in it, and safe spots lasting only while a cataclysm is coming.
+    fn step_moves(&mut self, dt: f32) {
+        let pulling: Vec<Vec2> = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| {
+                matches!(
+                    e.cast,
+                    Some(Cast {
+                        attack: Attack::Pull,
+                        active: true,
+                        ..
+                    })
+                )
+            })
+            .map(|e: &Enemy| e.pos)
+            .collect();
+        for boss in pulling {
+            for player in self.players.iter_mut().filter(|p: &&mut Player| p.alive()) {
+                let gap: Vec2 = boss - player.pos;
+                if gap.length() < PULL_REACH {
+                    let drawn: Vec2 = gap.normalise() * (PULL_SPEED * dt).min(gap.length());
+                    player.pos = self.arena.slide(player.pos, PLAYER_SIZE, drawn).pos;
+                }
+            }
+        }
+
+        for cloud in &mut self.clouds {
+            cloud.life -= dt;
+            let anchor: Option<&Enemy> = self.enemies.iter().find(|e: &&Enemy| e.id == cloud.anchor);
+            if let Some(anchor) = anchor {
+                cloud.pos = anchor.pos;
+            }
+        }
+        self.clouds.retain(|c: &Cloud| c.life > 0.0);
+        for pilot in 0..self.players.len() {
+            let ship: Vec2 = self.players[pilot].pos;
+            if self.clouds.iter().any(|c: &Cloud| (c.pos - ship).length() < c.radius) {
+                self.hurt_player(pilot, CLOUD_HIT);
+            }
+        }
+
+        let charging: bool = self
+            .enemies
+            .iter()
+            .any(|e: &Enemy| e.cast.is_some_and(|c: Cast| c.attack == Attack::Cataclysm));
+        if !charging {
+            self.zones.clear();
+        }
+    }
+
+    /// Has the bosses dealt their last blow blow up bit by bit, then all at once.
+    fn step_husks(&mut self, dt: f32) {
+        for i in 0..self.husks.len() {
+            let before: f32 = self.husks[i].shifting;
+            let left: f32 = before - dt;
+            self.husks[i].shifting = left;
+            self.husks[i].mode = Mode::Windup(left.max(0.0));
+            if left > 0.0 && (before / AGONY_BEAT).floor() != (left / AGONY_BEAT).floor() {
+                let (pos, stats): (Vec2, EnemyStats) = (self.husks[i].pos, self.husks[i].kind.stats());
+                let spot: Vec2 = pos + from_angle(self.rng.unit() * TAU) * (stats.size * 0.45 * self.rng.unit());
+                let size: Size = if self.rng.unit() < 0.25 {
+                    Size::Large
+                } else {
+                    Size::Medium
+                };
+                self.blow_up(spot, size, Burn::Fire, stats.color);
+                self.fx.add_shake(5.0);
+                self.cue(Cue::Explosion);
+            }
+        }
+
+        let gone: Vec<Enemy> = self.husks.extract_if(.., |h: &mut Enemy| h.shifting <= 0.0).collect();
+        for husk in gone {
+            let color: Rgb = husk.kind.stats().color;
+            self.blow_up(husk.pos, Size::Huge, Burn::Fire, color);
+            self.blow_up(husk.pos, Size::Large, Burn::Goo, color);
+            for radius in [160.0, 300.0, 440.0] {
+                self.fx.spawn_ring(husk.pos, radius, color);
+            }
+            self.fx.add_shake(25.0);
+            self.cue(Cue::BossDeath);
+        }
+    }
+
     fn explode(&mut self, blast: &Blast) {
         for enemy in &mut self.enemies {
             let reach: f32 = blast.radius + enemy.kind.stats().size / 2.0;
             let gap: Vec2 = enemy.pos - blast.pos;
             if gap.length() < reach {
+                let before: f32 = enemy.health.max(0.0);
                 if enemy.hurt(blast.enemy_damage, blast.pos) {
                     enemy.flash = 0.08;
                     enemy.slayer = blast.owner.unwrap_or(enemy.slayer);
@@ -2069,9 +2328,15 @@ impl World {
             self.set_off(mine);
         }
 
+        let size: Size = match blast.radius {
+            r if r < 70.0 => Size::Small,
+            r if r < 130.0 => Size::Medium,
+            r if r < 220.0 => Size::Large,
+            _ => Size::Huge,
+        };
         self.fx.add_shake(blast.radius * 0.07);
         self.fx.spawn_ring(blast.pos, blast.radius, blast.color);
-        self.burst(blast.pos, blast.color, 40, blast.radius * 4.0, 0.5, 12.0);
+        self.blow_up(blast.pos, size, blast.burn, blast.color);
         self.cue(Cue::Explosion);
     }
 
@@ -2084,6 +2349,7 @@ impl World {
         self.fx.spawn_ring(enemy.pos, stats.size * 1.6, stats.color);
         self.cue(if boss { Cue::BossDeath } else { Cue::Kill });
         if boss {
+            self.bullets.retain(|b: &Bullet| b.friendly);
             self.freeze = self.freeze.max(0.25);
             self.fx.add_shake(25.0);
             self.fx.spawn_ring(enemy.pos, 400.0, stats.color);
@@ -2094,6 +2360,20 @@ impl World {
                 ward.fuse = None;
                 ward.health = 0.0;
             }
+        } else {
+            let size: Size = if enemy.elite || stats.size >= 33.0 {
+                Size::Medium
+            } else {
+                Size::Small
+            };
+            let burn: Burn = if enemy.kind == EnemyKind::Pylon {
+                Burn::Fire
+            } else {
+                Burn::Goo
+            };
+            self.blow_up(enemy.pos, size, burn, stats.color);
+            self.fx.spawn_ring(enemy.pos, stats.size * 1.6, stats.color);
+            self.cue(Cue::Kill);
         }
 
         let volatile: f32 = self.mutated(Mutation::Volatile);
@@ -2125,6 +2405,8 @@ impl World {
                 player_damage: BURSTER_PLAYER_DAMAGE,
                 color:         (255, 190, 90),
                 owner:         None,
+                burn:          Burn::Fire,
+                weapon:        None,
             }),
             EnemyKind::Amoeba => {
                 for i in 0..3 {
@@ -2144,6 +2426,8 @@ impl World {
                     player_damage: 0.0,
                     color:         EXHAUST_COLOR,
                     owner:         Some(slayer),
+                    burn:          Burn::Fire,
+                    weapon:        None,
                 })
             }
             _ => {}
@@ -2961,6 +3245,31 @@ pub mod tests {
         }
         assert!(world.all_down());
         assert_eq!(world.score, 0);
+    }
+
+    #[test]
+    fn a_boss_dealt_its_last_blow_blows_up_for_a_while_before_the_wave_clears() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Overlord, Vec2::new(900.0, 300.0));
+        world.step(DT, &PlayerInput::default());
+        for enemy in &mut world.enemies {
+            enemy.health = 0.0;
+        }
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.husks.len(), 1);
+
+        let mut steps: usize = 0;
+        while !world.husks.is_empty() {
+            assert!(!world.wave_cleared());
+            world.step(DT, &PlayerInput::default());
+            steps += 1;
+            assert!(steps < 600, "the boss never blew up");
+        }
+        assert!(steps as f32 * DT > AGONY, "{steps}");
+        for _ in 0..240 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.wave_cleared());
     }
 
     #[test]

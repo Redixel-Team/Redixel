@@ -58,6 +58,12 @@ pub const BEACON_SIZE: f32 = 60.0;
 const BEACON_BONUS: u32 = 1500;
 const BEACON_REPAIR: f32 = 0.3;
 
+/// How long a boss's pillars stand, and its copies last; and how far from it the
+/// copies show up.
+const PILLAR_LIFE: f32 = 6.0;
+const CLONE_LIFE: f32 = 9.0;
+const CLONE_SPREAD: f32 = 220.0;
+
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
 const TWIN_APART: f32 = 260.0;
@@ -1443,7 +1449,11 @@ impl World {
 
     /// Tells the bosses how much there is to protect them.
     fn count_wards(&mut self) {
-        let wards: u32 = self.enemies.iter().filter(|e: &&Enemy| e.kind.is_rooted()).count() as u32;
+        let wards: u32 = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| e.kind.is_rooted() && !e.barrier)
+            .count() as u32;
         for boss in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.kind.is_boss()) {
             boss.wards = wards;
         }
@@ -1492,7 +1502,7 @@ impl World {
             return;
         }
         self.step_hole(dt);
-        if self.ruled_by(Rule::Mines) {
+        if self.ruled_by(Rule::Mines) || !self.mines.is_empty() {
             self.step_mines(dt);
         }
         if self.ruled_by(Rule::Storm) {
@@ -1563,7 +1573,7 @@ impl World {
     /// Sets off the mines something runs into, and lays others in their place.
     fn step_mines(&mut self, dt: f32) {
         self.mine_timer -= dt;
-        if self.mine_timer <= 0.0 {
+        if self.mine_timer <= 0.0 && self.ruled_by(Rule::Mines) {
             self.mine_timer = MINE_INTERVAL;
             if self.mines.len() < MINES {
                 self.lay_mine();
@@ -2223,6 +2233,8 @@ impl World {
         let mut crashes: Vec<Vec2> = Vec::new();
         let mut ailing: Vec<(usize, f32)> = Vec::new();
         let mut moves: Vec<Move> = Vec::new();
+        let mut pillars: Vec<Vec2> = Vec::new();
+        let mut copies: Vec<(EnemyKind, Vec2)> = Vec::new();
         let mut shot: bool = false;
         let mut sniped: bool = false;
         self.count_wards();
@@ -2275,6 +2287,11 @@ impl World {
             if intent.begun.is_some() || intent.struck.is_some() {
                 moves.push((enemy.id, enemy.pos, enemy.mark, intent.begun, intent.struck));
             }
+            self.mines.extend(intent.mines);
+            pillars.extend(intent.pillars);
+            for _ in 0..intent.clones {
+                copies.push((enemy.kind, enemy.pos));
+            }
             for vel in intent.shots {
                 self.bullets.push(Bullet {
                     forks: if enemy.kind.is_boss() { 0 } else { forks },
@@ -2302,7 +2319,7 @@ impl World {
             if enemy.detonated() {
                 enemy.health = 0.0;
             }
-            let solid: bool = !enemy.dummy && !enemy.phased();
+            let solid: bool = !enemy.dummy && !enemy.phased() && !enemy.illusion;
             for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| solid) {
                 let body: bool = enemy
                     .trail
@@ -2329,6 +2346,12 @@ impl World {
         }
         for (pos, aim) in mimics {
             self.mimic(pos, aim);
+        }
+        for pos in pillars {
+            self.raise_pillar(pos);
+        }
+        for (kind, pos) in copies {
+            self.copy_boss(kind, pos);
         }
         for (id, pos, mark, begun, struck) in moves {
             if let Some(attack) = begun {
@@ -2573,6 +2596,31 @@ impl World {
         }
     }
 
+    /// Raises a pillar a boss called up at `pos`, for a while.
+    fn raise_pillar(&mut self, pos: Vec2) {
+        let mut pillar: Enemy = Enemy::new(self.next_id, EnemyKind::Pylon, pos, self.wave, &mut self.rng);
+        pillar.barrier = true;
+        pillar.fuse = Some(PILLAR_LIFE);
+        self.next_id += 1;
+        self.enemies.push(pillar);
+        self.fx.spawn_ring(pos, 50.0, EnemyKind::Pylon.stats().color);
+    }
+
+    /// Calls up a copy of a boss of that `kind` near `pos`, which bursts at a touch.
+    fn copy_boss(&mut self, kind: EnemyKind, pos: Vec2) {
+        let away: Vec2 = from_angle(self.rng.unit() * TAU) * CLONE_SPREAD;
+        let mut copy: Enemy = Enemy::new(self.next_id, kind, pos + away, self.wave, &mut self.rng);
+        copy.illusion = true;
+        copy.max_health = 1.0;
+        copy.health = 1.0;
+        copy.guard = None;
+        copy.trail.clear();
+        copy.fuse = Some(CLONE_LIFE);
+        self.next_id += 1;
+        self.enemies.push(copy);
+        self.fx.spawn_ring(pos + away, 120.0, kind.stats().color);
+    }
+
     /// Runs what bosses' moves keep doing: pulls dragging ships in, smog hurting
     /// those in it, and safe spots lasting only while a cataclysm is coming.
     fn step_moves(&mut self, dt: f32) {
@@ -2730,6 +2778,12 @@ impl World {
     }
 
     fn on_kill(&mut self, enemy: &Enemy) {
+        if enemy.illusion || enemy.barrier {
+            let size: Size = if enemy.illusion { Size::Medium } else { Size::Small };
+            self.blow_up(enemy.pos, size, Burn::Dust, enemy.kind.stats().color);
+            self.cue(Cue::Blocked);
+            return;
+        }
         let stats: EnemyStats = enemy.kind.stats();
         let boss: bool = enemy.kind.is_boss();
         let slayer: usize = enemy.slayer.min(self.players.len() - 1);
@@ -2758,7 +2812,11 @@ impl World {
             for pilot in 0..self.players.len() {
                 self.heal(pilot, self.players[pilot].loadout.max_health() * BOSS_REPAIR);
             }
-            for ward in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.kind.is_rooted()) {
+            for ward in self
+                .enemies
+                .iter_mut()
+                .filter(|e: &&mut Enemy| e.kind.is_rooted() || e.illusion)
+            {
                 ward.fuse = None;
                 ward.health = 0.0;
             }
@@ -3486,7 +3544,9 @@ pub mod tests {
                 world.players[0].health = world.players[0].loadout.max_health();
                 world.step(DT, &PlayerInput::default());
                 let hostile: usize = world.bullets.iter().filter(|b: &&Bullet| !b.friendly).count();
-                most = most.max(hostile + world.hazards.len() + world.clouds.len() + world.zones.len());
+                let called: usize = world.enemies.len() - 1;
+                let laid: usize = world.hazards.len() + world.clouds.len() + world.zones.len() + world.mines.len();
+                most = most.max(hostile + laid + called);
                 match world.enemies[0].cast {
                     Some(cast) if cast.attack == attack => warned = true,
                     None if warned => ended = true,
@@ -3643,6 +3703,53 @@ pub mod tests {
         let score: u32 = world.score;
         world.step(DT, &PlayerInput::default());
         assert!(world.beacon.is_none() && world.score >= score + BEACON_BONUS);
+    }
+
+    #[test]
+    fn copies_burst_at_a_touch_for_nothing_and_pillars_stand_then_crumble() {
+        let mut world: World = facing(EnemyKind::Overlord, Attack::Clones);
+        world.demo = true;
+        while world.enemies.len() < 3 {
+            world.step(DT, &PlayerInput::default());
+            world.enemies.retain(|e: &Enemy| e.kind != EnemyKind::Pylon);
+        }
+        let copies: Vec<u32> = world
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| e.illusion)
+            .map(|e: &Enemy| e.id)
+            .collect();
+        assert_eq!(copies.len(), 2);
+        let score: u32 = world.score;
+        world
+            .enemies
+            .iter_mut()
+            .find(|e: &&mut Enemy| e.illusion)
+            .unwrap()
+            .health = 0.0;
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.score, score);
+        assert_eq!(world.enemies.iter().filter(|e: &&Enemy| e.illusion).count(), 1);
+
+        let mut world: World = facing(EnemyKind::Overlord, Attack::Walls);
+        world.demo = true;
+        while !world.enemies.iter().any(|e: &Enemy| e.barrier) {
+            world.step(DT, &PlayerInput::default());
+        }
+        let pillar: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.barrier).unwrap();
+        let (id, pos): (u32, Vec2) = (pillar.id, pillar.pos);
+        assert!(
+            !world
+                .enemies
+                .iter_mut()
+                .find(|e: &&mut Enemy| e.id == id)
+                .unwrap()
+                .hurt(50.0, pos + Vec2::X)
+        );
+        for _ in 0..(7.0 / DT) as usize {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.enemies.iter().all(|e: &Enemy| e.id != id));
     }
 
     #[test]

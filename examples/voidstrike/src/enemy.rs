@@ -60,6 +60,13 @@ const REAPER_TURN: f32 = 0.15;
 const REAPER_FEINT: f32 = 0.25;
 const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
 
+/// How many mines a boss lays at once, how many copies of itself it calls up,
+/// and how many pillars it raises and how far apart.
+const MINEFIELD: usize = 7;
+const CLONES: u32 = 2;
+const PILLARS: usize = 5;
+const PILLAR_SPACING: f32 = 70.0;
+
 /// How close the ships can get to a bounty before it runs.
 const FLEE_RANGE: f32 = 650.0;
 /// How much faster than its kind a bounty runs.
@@ -473,7 +480,9 @@ pub enum Mode {
 /// laid, and whether it crashed or fired the player's own charged shot.
 /// `volleys` are shots fired from elsewhere than itself, where from and how fast,
 /// and `seekers` orbs let go that chase the ships. `begun` is a move it started
-/// warning of, and `struck` one that landed.
+/// warning of, and `struck` one that landed. `mines` and `pillars` are where it
+/// lays mines and raises pillars, and `clones` how many copies of itself it
+/// calls up.
 #[derive(Default)]
 pub struct Intent {
     pub shots:   Vec<Vec2>,
@@ -486,6 +495,9 @@ pub struct Intent {
     pub seekers: Vec<Vec2>,
     pub begun:   Option<Attack>,
     pub struck:  Option<Attack>,
+    pub mines:   Vec<Vec2>,
+    pub pillars: Vec<Vec2>,
+    pub clones:  u32,
 }
 
 /// How much tougher, or stronger, than in the first wave enemies are in `wave`.
@@ -540,6 +552,8 @@ impl Ailment {
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
 /// - `quarry`: runs from the ships with a bounty on it.
+/// - `illusion`: a boss's copy, bursting at a touch and harming nobody.
+/// - `barrier`: a pillar a boss raised, which nothing hurts.
 /// - `trail`: where the pieces of a leviathan's body are, from its neck to the
 ///   tip of its tail.
 /// - `attacks`: the moves a boss takes turns making, one more for each phase, and
@@ -589,6 +603,8 @@ pub struct Enemy {
     pub attacks:           Vec<Attack>,
     pub trail:             Vec<Vec2>,
     pub quarry:            bool,
+    pub illusion:          bool,
+    pub barrier:           bool,
     pub cast:              Option<Cast>,
     pub mark:              Vec2,
     attack_timer:          f32,
@@ -646,6 +662,8 @@ impl Enemy {
             summoned: false,
             attacks: Vec::new(),
             quarry: false,
+            illusion: false,
+            barrier: false,
             trail: if kind == EnemyKind::Leviathan {
                 (1..=SEGMENTS)
                     .map(|i: usize| pos + Vec2::Y * (SEGMENT_GAP * i as f32))
@@ -849,7 +867,7 @@ impl Enemy {
     /// The share of the damage coming from `from` that gets through.
     fn exposure(&self, from: Vec2) -> f32 {
         match self.guard {
-            _ if self.shifting > 0.0 || self.deflects(from) || self.phased() => 0.0,
+            _ if self.shifting > 0.0 || self.deflects(from) || self.phased() || self.barrier => 0.0,
             _ if self.needs_pylons() && self.wards > 0 => 0.0,
             Some(Guard::Eggs) => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
             Some(Guard::Ram) if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
@@ -1006,7 +1024,7 @@ impl Enemy {
         self.shift(arena, self.vel * dt);
         self.follow();
 
-        if self.mode == Mode::Roam && !self.quarry {
+        if self.mode == Mode::Roam && !self.quarry && !self.illusion {
             self.fire(dt, target, arena, &stats, &mut intent);
         }
         self.summon(dt, &mut intent);
@@ -1191,6 +1209,24 @@ impl Enemy {
                 intent.shots.extend(Self::radial(16, 0.0, 260.0));
             }
             Attack::Pull => intent.shots.extend(Self::radial(28, 0.0, 300.0)),
+            Attack::Minefield => {
+                let turn: f32 = self.casts as f32 * 0.7;
+                for i in 0..MINEFIELD {
+                    let away: f32 = 120.0 + 60.0 * (i % 3) as f32;
+                    intent
+                        .mines
+                        .push(target + from_angle(turn + TAU * i as f32 / MINEFIELD as f32) * away);
+                }
+            }
+            Attack::Clones => intent.clones = CLONES,
+            Attack::Walls => {
+                let side: Vec2 = Vec2::new(-aim.y, aim.x);
+                let middle: Vec2 = self.pos.lerp(target, 0.55);
+                for i in 0..PILLARS {
+                    let off: f32 = (i as f32 - (PILLARS - 1) as f32 / 2.0) * PILLAR_SPACING;
+                    intent.pillars.push(middle + side * off);
+                }
+            }
             Attack::Miasma | Attack::Cataclysm | Attack::Spiral | Attack::Rifts => {}
         }
     }
@@ -1282,6 +1318,9 @@ impl Enemy {
     /// Calls in reinforcements, or for a mender heals the ones already there, and
     /// lays eggs if it broods.
     fn summon(&mut self, dt: f32, intent: &mut Intent) {
+        if self.illusion {
+            return;
+        }
         if self.broods() {
             self.clutch_timer -= dt;
             if self.clutch_timer <= 0.0 {

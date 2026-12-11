@@ -24,6 +24,9 @@ use crate::{
 /// - `Seekers`: lets go of slow orbs that chase the ships and can be shot down.
 /// - `Slam`: marks where a ship is, leaps there and lands hard.
 /// - `Rifts`: marks spots around a ship that erupt one after another.
+/// - `Minefield`: scatters mines around a ship.
+/// - `Clones`: calls up copies of itself that burst at a touch, to hide among.
+/// - `Walls`: raises pillars across the way to the ships, for a while.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Attack {
     Miasma,
@@ -34,6 +37,9 @@ pub enum Attack {
     Seekers,
     Slam,
     Rifts,
+    Minefield,
+    Clones,
+    Walls,
 }
 
 /// How long a boss rests between two moves, in seconds, and before its first.
@@ -48,7 +54,7 @@ const ZONE_LEEWAY: f32 = 0.6;
 const SLOWEST: f32 = 280.0;
 
 impl Attack {
-    pub const ALL: [Attack; 8] = [
+    pub const ALL: [Attack; 11] = [
         Attack::Miasma,
         Attack::Pull,
         Attack::Cataclysm,
@@ -57,6 +63,9 @@ impl Attack {
         Attack::Seekers,
         Attack::Slam,
         Attack::Rifts,
+        Attack::Minefield,
+        Attack::Clones,
+        Attack::Walls,
     ];
 
     pub fn name(self) -> &'static str {
@@ -69,6 +78,9 @@ impl Attack {
             Attack::Seekers => "SEEKERS",
             Attack::Slam => "SLAM",
             Attack::Rifts => "RIFTS",
+            Attack::Minefield => "MINEFIELD",
+            Attack::Clones => "CLONES",
+            Attack::Walls => "WALLS",
         }
     }
 
@@ -83,6 +95,9 @@ impl Attack {
             Attack::Seekers => (0.7, 0.0),
             Attack::Slam => (0.9, 0.0),
             Attack::Rifts => (1.2, 0.0),
+            Attack::Minefield => (0.8, 0.0),
+            Attack::Clones => (1.0, 0.0),
+            Attack::Walls => (0.9, 0.0),
         }
     }
 
@@ -93,14 +108,20 @@ impl Attack {
             Attack::Pull => Some("PULL AWAY!"),
             Attack::Cataclysm => Some("GET TO A SAFE SPOT!"),
             Attack::Slam => Some("MOVE!"),
+            Attack::Clones => Some("FIND THE REAL ONE"),
             _ => None,
         }
     }
 
     /// Whether a boss guarded by `guard` can make this move and still be fair:
-    /// a pull would drag ships into a ram they cannot see coming.
+    /// a pull would drag ships into a ram they cannot see coming, and copies
+    /// behind armor would leave no telling the real one by where it can be hurt.
     pub fn suits(self, guard: Option<Guard>) -> bool {
-        !(self == Attack::Pull && guard == Some(Guard::Ram))
+        let unfair: bool = matches!(
+            (self, guard),
+            (Attack::Pull, Some(Guard::Ram)) | (Attack::Clones, Some(Guard::Armor))
+        );
+        !unfair
     }
 
     /// Whether it goes with `rule`: safe spots have to be seen to be reached.

@@ -205,9 +205,9 @@ pub fn draw_routes(
         }
     }
     if waiting {
-        canvas.text_centered("WAITING FOR THE CREW...", MID, 621.0, Style::Fine, opaque(GOLD));
+        canvas.text_centered("WAITING FOR THE CREW...", MID, 660.0, Style::Fine, opaque(GOLD));
     } else {
-        canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 621.0, Style::Fine, DIM);
+        canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 660.0, Style::Fine, DIM);
     }
 }
 
@@ -279,8 +279,22 @@ fn draw_route(
     let words: String = format!("ITS BOSS DROPS A {} CARD", sector.prize.name());
     canvas.text_centered(&words, middle, pos.y + 396.0, Style::Fine, prize);
     if let Some(stop) = sector.stop {
-        let line: String = format!("STOP: {} - {}", stop.name(), stop.description());
-        canvas.text_centered(&line, middle, pos.y + 372.0, Style::Fine, opaque(GOLD));
+        let gold: Color = opaque(GOLD);
+        let below: f32 = pos.y + SIZE.y;
+        canvas.text_centered(
+            &format!("STOPS AT THE {}", stop.name()),
+            middle,
+            below + 12.0,
+            Style::Fine,
+            gold,
+        );
+        canvas.text_centered(
+            stop.description(),
+            middle,
+            below + 30.0,
+            Style::Fine,
+            gold.lerp(Color::WHITE, 0.4),
+        );
     }
     draw_plaque(canvas, sector.prize, Vec2::new(middle, pos.y), prize);
 }

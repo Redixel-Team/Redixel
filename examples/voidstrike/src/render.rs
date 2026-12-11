@@ -13,13 +13,13 @@ use crate::{
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
-    hud::{BADGE_CORNER, GREEN, RED, draw_badge},
+    hud::{BADGE_CORNER, GOLD, GREEN, RED, draw_badge},
     sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
-    world::{Asteroid, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World},
+    world::{Asteroid, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World},
 };
 
 /// The backdrop, from the farthest layer to the nearest, and how fast each
@@ -91,6 +91,9 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
     }
+    if let Some(beacon) = &world.beacon {
+        draw_beacon(canvas, art, beacon, world.time);
+    }
 
     if let Some(hole) = world.hole {
         draw_hole(canvas, art, hole, world.time);
@@ -110,6 +113,13 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     for enemy in &world.enemies {
         draw_ailments(canvas, art, enemy);
+    }
+    for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
+        let spin: f32 = world.time * 2.0;
+        for i in 0..8 {
+            let dir: Vec2 = from_angle(spin + TAU * i as f32 / 8.0);
+            canvas.square(quarry.pos + dir * (quarry.kind.stats().size * 0.9), 2.0 * PIXEL, opaque(GOLD));
+        }
     }
     for husk in &world.husks {
         draw_enemy(world, canvas, art, husk);
@@ -185,6 +195,33 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
         canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
         canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
     }
+}
+
+/// Draws the beacon of an escort: a glowing core, pulsing rings, and how much is
+/// left of it.
+fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
+    const CORE: Color = Color::rgb(0.47, 0.86, 1.0);
+    let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
+    let pulse: f32 = (time * 1.5).fract();
+    canvas.blend(Blend::Additive);
+    draw_glow(canvas, art, beacon.pos, 1.6, CORE.with_alpha(0.35));
+    canvas.ring(
+        beacon.pos,
+        BEACON_SIZE * (0.8 + 1.6 * pulse),
+        CORE.with_alpha(0.6 * (1.0 - pulse)),
+    );
+    canvas.blend(Blend::Alpha);
+    canvas.disc(beacon.pos, BEACON_SIZE * 0.55, Color::rgb(0.1, 0.16, 0.26));
+    canvas.disc(
+        beacon.pos,
+        BEACON_SIZE * 0.35,
+        CORE.lerp(Color::WHITE, 0.3 + 0.3 * (time * 4.0).sin()),
+    );
+    canvas.ring(beacon.pos, BEACON_SIZE * 0.55, CORE);
+    let bar: Vec2 = Vec2::new(BEACON_SIZE * 1.4, 2.0 * PIXEL);
+    let corner: Vec2 = snapped(beacon.pos - Vec2::new(bar.x / 2.0, BEACON_SIZE * 0.9));
+    let color: Color = if left > 0.35 { CORE } else { opaque(RED) };
+    canvas.bar(corner, bar, left, color);
 }
 
 /// Draws a leviathan's body, from the tip of its tail up to its neck, the tail

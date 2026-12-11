@@ -187,6 +187,8 @@ pub struct Snapshot {
     pub clouds:      Vec<(Point, f32, f32, u32)>,
     pub zones:       Vec<Point>,
     pub revivals:    Vec<(Point, f32)>,
+    pub beacon:      Option<(Point, f32, f32)>,
+    pub hunt_timer:  f32,
     pub bullets:     Vec<BulletState>,
     pub pickups:     Vec<PickupState>,
     pub portals:     Vec<(Point, f32, EnemyKind)>,
@@ -250,6 +252,7 @@ pub struct EnemyState {
     pub cast:       Option<crate::boss::Cast>,
     pub clock:      f32,
     pub trail:      Vec<Point>,
+    pub quarry:     bool,
 }
 
 /// What there is to see of a bullet.
@@ -315,6 +318,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         cast:       e.cast,
         clock:      e.calm_clock,
         trail:      e.trail.iter().copied().map(point).collect(),
+        quarry:     e.quarry,
     }
 }
 
@@ -349,6 +353,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.cast = state.cast;
     enemy.calm_clock = state.clock;
     enemy.trail = state.trail.iter().copied().map(vec).collect();
+    enemy.quarry = state.quarry;
     enemy
 }
 
@@ -401,6 +406,11 @@ impl World {
                 .map(|c: &crate::boss::Cloud| (point(c.pos), c.radius, c.life, c.anchor))
                 .collect(),
             zones:       self.zones.iter().copied().map(point).collect(),
+            beacon:      self
+                .beacon
+                .as_ref()
+                .map(|b: &crate::world::Beacon| (point(b.pos), b.health, b.max)),
+            hunt_timer:  self.hunt_timer,
             revivals:    self
                 .revivals
                 .iter()
@@ -514,6 +524,14 @@ impl World {
             })
             .collect();
         self.zones = snapshot.zones.iter().copied().map(vec).collect();
+        self.beacon = snapshot
+            .beacon
+            .map(|(pos, health, max): (Point, f32, f32)| crate::world::Beacon {
+                pos: vec(pos),
+                health,
+                max,
+            });
+        self.hunt_timer = snapshot.hunt_timer;
         self.revivals = snapshot
             .revivals
             .iter()

@@ -773,6 +773,12 @@ impl World {
                 self.hit_enemies(i);
                 continue;
             }
+            let (pos, size, damage): (Vec2, f32, f32) = (bullet.pos, bullet.size, bullet.damage);
+            if self.hit_beacon(pos, size, damage) {
+                self.bullets[i].destroyed = true;
+                continue;
+            }
+            let bullet: &mut Bullet = &mut self.bullets[i];
             let struck: Option<usize> = self.players.iter().position(|p: &Player| {
                 p.alive() && p.invulnerable <= 0.0 && squares_overlap(bullet.pos, bullet.size, p.pos, PLAYER_SIZE)
             });

@@ -60,6 +60,11 @@ const REAPER_TURN: f32 = 0.15;
 const REAPER_FEINT: f32 = 0.25;
 const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
 
+/// How close the ships can get to a bounty before it runs.
+const FLEE_RANGE: f32 = 650.0;
+/// How much faster than its kind a bounty runs.
+const QUARRY_SPEED: f32 = 1.25;
+
 /// How many pieces trail behind a leviathan's head, how far apart, and how big
 /// each is.
 const SEGMENTS: usize = 7;
@@ -534,6 +539,7 @@ impl Ailment {
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
+/// - `quarry`: runs from the ships with a bounty on it.
 /// - `trail`: where the pieces of a leviathan's body are, from its neck to the
 ///   tip of its tail.
 /// - `attacks`: the moves a boss takes turns making, one more for each phase, and
@@ -582,6 +588,7 @@ pub struct Enemy {
     pub dummy:             bool,
     pub attacks:           Vec<Attack>,
     pub trail:             Vec<Vec2>,
+    pub quarry:            bool,
     pub cast:              Option<Cast>,
     pub mark:              Vec2,
     attack_timer:          f32,
@@ -638,6 +645,7 @@ impl Enemy {
             volley: 0,
             summoned: false,
             attacks: Vec::new(),
+            quarry: false,
             trail: if kind == EnemyKind::Leviathan {
                 (1..=SEGMENTS)
                     .map(|i: usize| pos + Vec2::Y * (SEGMENT_GAP * i as f32))
@@ -966,6 +974,8 @@ impl Enemy {
             EnemyKind::Spitter if clear => self.orbit(toward, distance, 240.0),
             EnemyKind::Gazer if clear => self.orbit(toward, distance, 520.0),
             EnemyKind::Mender if clear => self.orbit(toward, distance, 420.0),
+            _ if self.quarry && distance < FLEE_RANGE => -toward,
+            _ if self.quarry => self.orbit(toward, distance, FLEE_RANGE),
             EnemyKind::Leviathan => {
                 let side: Vec2 = Vec2::new(-toward.y, toward.x);
                 (toward + side * (WEAVE * (self.calm_clock * WEAVE_RATE).sin())).normalise()
@@ -987,7 +997,8 @@ impl Enemy {
                     false => 1.0,
                 };
                 let quick: f32 = 1.0 + (self.pace - 1.0) * 0.5;
-                let speed: f32 = stats.speed * quick * lit * chilled;
+                let running: f32 = if self.quarry { QUARRY_SPEED } else { 1.0 };
+                let speed: f32 = stats.speed * quick * lit * chilled * running;
                 self.vel.lerp(heading * speed, (dt * 8.0).min(1.0))
             }
         };
@@ -995,7 +1006,7 @@ impl Enemy {
         self.shift(arena, self.vel * dt);
         self.follow();
 
-        if self.mode == Mode::Roam {
+        if self.mode == Mode::Roam && !self.quarry {
             self.fire(dt, target, arena, &stats, &mut intent);
         }
         self.summon(dt, &mut intent);
@@ -1310,6 +1321,9 @@ impl Enemy {
 /// - `Swarm`: a flood of small enemies.
 /// - `Elite`: few enemies, but tough ones.
 /// - `Asteroids`: rocks rain on everyone.
+/// - `Ambush`: enemies show up all around the ships.
+/// - `Hunt`: an elite runs off with a bounty, and gets away unless caught in time.
+/// - `Escort`: a beacon has to be kept standing until the wave is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveEvent {
     None,
@@ -1317,6 +1331,9 @@ pub enum WaveEvent {
     Elite,
     Asteroids,
     Boss,
+    Ambush,
+    Hunt,
+    Escort,
 }
 
 impl WaveEvent {
@@ -1327,6 +1344,9 @@ impl WaveEvent {
             WaveEvent::Elite => Some("ELITE BROOD"),
             WaveEvent::Asteroids => Some("ASTEROID STORM"),
             WaveEvent::Boss => Some("WARNING! BOSS"),
+            WaveEvent::Ambush => Some("AMBUSH"),
+            WaveEvent::Hunt => Some("THE HUNT"),
+            WaveEvent::Escort => Some("ESCORT"),
         }
     }
 
@@ -1346,7 +1366,15 @@ impl WaveEvent {
             return WaveEvent::None;
         }
 
-        [WaveEvent::Swarm, WaveEvent::Elite, WaveEvent::Asteroids][rng.index(3)]
+        const EVENTS: [WaveEvent; 6] = [
+            WaveEvent::Swarm,
+            WaveEvent::Elite,
+            WaveEvent::Asteroids,
+            WaveEvent::Ambush,
+            WaveEvent::Hunt,
+            WaveEvent::Escort,
+        ];
+        EVENTS[rng.index(EVENTS.len())]
     }
 
     fn budget(self, wave: u32) -> u32 {
@@ -1356,7 +1384,8 @@ impl WaveEvent {
             WaveEvent::Swarm => usual * 8 / 5,
             WaveEvent::Elite => usual / 2,
             WaveEvent::Boss => usual / 3,
-            WaveEvent::Asteroids => usual * 4 / 5,
+            WaveEvent::Asteroids | WaveEvent::Hunt => usual * 4 / 5,
+            WaveEvent::Ambush | WaveEvent::Escort => usual,
         }
     }
 }
@@ -1759,6 +1788,9 @@ mod tests {
             WaveEvent::Elite,
             WaveEvent::Asteroids,
             WaveEvent::Boss,
+            WaveEvent::Ambush,
+            WaveEvent::Hunt,
+            WaveEvent::Escort,
         ] {
             assert!(events.contains(&event), "{event:?}");
         }

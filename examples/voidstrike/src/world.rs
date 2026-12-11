@@ -45,6 +45,19 @@ const TRAIL_INTERVAL: f32 = 0.04;
 /// How far back the damage a ship is dealing right now is reckoned, in seconds.
 pub const DPS_SPAN: f32 = 5.0;
 
+/// How far from a ship an ambush springs, how long a bounty takes to get away,
+/// and what it is worth in score.
+const AMBUSH_RING: f32 = 330.0;
+pub const HUNT_TIME: f32 = 25.0;
+const BOUNTY: u32 = 1500;
+/// How much health a beacon has at first and more each wave, how big it is,
+/// what keeping it standing is worth in score, and how much of each ship's hull
+/// it repairs.
+const BEACON_HEALTH: (f32, f32) = (300.0, 20.0);
+pub const BEACON_SIZE: f32 = 60.0;
+const BEACON_BONUS: u32 = 1500;
+const BEACON_REPAIR: f32 = 0.3;
+
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
 const TWIN_APART: f32 = 260.0;
@@ -446,6 +459,13 @@ pub struct Decoy {
     pub owner:  usize,
 }
 
+/// What has to be kept standing through an escort.
+pub struct Beacon {
+    pub pos:    Vec2,
+    pub health: f32,
+    pub max:    f32,
+}
+
 /// Where a twin went down while the other still stands, and how long until it is
 /// back unless the other goes down too.
 pub struct Revival {
@@ -505,6 +525,8 @@ pub struct World {
     pub clouds:             Vec<Cloud>,
     pub zones:              Vec<Vec2>,
     pub revivals:           Vec<Revival>,
+    pub beacon:             Option<Beacon>,
+    pub hunt_timer:         f32,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
     pub rng:                Rng,
@@ -583,6 +605,8 @@ impl World {
             clouds: Vec::new(),
             zones: Vec::new(),
             revivals: Vec::new(),
+            beacon: None,
+            hunt_timer: 0.0,
             fx: Effects::new(),
             cues: Vec::new(),
             rng: Rng::new(seed),
@@ -806,6 +830,96 @@ impl World {
             pickup.life = WEAPON_PICKUP_LIFE;
         }
         self.lay_rules();
+        self.lay_event();
+    }
+
+    /// Sets up what the wave's event needs: the bounty of a hunt, or the beacon of
+    /// an escort.
+    fn lay_event(&mut self) {
+        self.beacon = None;
+        self.hunt_timer = 0.0;
+        match self.event {
+            WaveEvent::Hunt => {
+                let pos: Vec2 = self.free_spot();
+                self.spawn(EnemyKind::Gorer, pos);
+                if let Some(quarry) = self.enemies.last_mut() {
+                    quarry.quarry = true;
+                    if !quarry.elite {
+                        quarry.promote();
+                    }
+                }
+                self.hunt_timer = HUNT_TIME;
+            }
+            WaveEvent::Escort => {
+                let near: Vec2 = center() - Vec2::Y * (2.0 * CELL);
+                let pos: Vec2 = if self.arena.blocked(near, BEACON_SIZE) {
+                    center()
+                } else {
+                    near
+                };
+                let max: f32 = BEACON_HEALTH.0 + BEACON_HEALTH.1 * self.wave as f32;
+                self.beacon = Some(Beacon { pos, health: max, max });
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs what the wave's event keeps doing: a bounty getting away, and enemies
+    /// wearing a beacon down.
+    fn step_event(&mut self, dt: f32) {
+        if self.hunt_timer > 0.0 {
+            self.hunt_timer -= dt;
+            if self.hunt_timer <= 0.0
+                && let Some(index) = self.enemies.iter().position(|e: &Enemy| e.quarry)
+            {
+                let quarry: Enemy = self.enemies.swap_remove(index);
+                self.blow_up(quarry.pos, Size::Medium, Burn::Dust, (255, 210, 80));
+                self.fx.spawn_popup(quarry.pos, "ESCAPED".into(), (255, 210, 80));
+                self.cue(Cue::Portal);
+            }
+        }
+
+        let Some(beacon) = &mut self.beacon else { return };
+        for enemy in self.enemies.iter().filter(|e: &&Enemy| !e.dummy) {
+            let stats: EnemyStats = enemy.kind.stats();
+            if squares_overlap(enemy.pos, stats.size, beacon.pos, BEACON_SIZE) {
+                beacon.health -= stats.contact * 2.0 * dt;
+            }
+        }
+        if beacon.health <= 0.0 {
+            let pos: Vec2 = beacon.pos;
+            self.beacon = None;
+            self.blow_up(pos, Size::Huge, Burn::Fire, (120, 200, 255));
+            self.fx
+                .spawn_popup(pos - Vec2::Y * 60.0, "BEACON LOST".into(), (255, 90, 80));
+            self.fx.add_shake(16.0);
+            self.cue(Cue::Explosion);
+        }
+    }
+
+    /// Hurts the beacon of an escort by `damage`, if there is one at `pos`.
+    pub(crate) fn hit_beacon(&mut self, pos: Vec2, size: f32, damage: f32) -> bool {
+        match &mut self.beacon {
+            Some(beacon) if squares_overlap(pos, size, beacon.pos, BEACON_SIZE) => {
+                beacon.health -= damage;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Rewards a beacon kept standing through the wave.
+    fn reward_escort(&mut self) {
+        let Some(beacon) = self.beacon.take() else { return };
+        let bonus: u32 = BEACON_BONUS * self.multiplier();
+        self.score += bonus;
+        self.fx
+            .spawn_popup(beacon.pos - Vec2::Y * 60.0, format!("BEACON SAFE +{bonus}"), (120, 220, 255));
+        self.fx.spawn_ring(beacon.pos, 300.0, (120, 220, 255));
+        for pilot in 0..self.players.len() {
+            self.heal(pilot, self.players[pilot].loadout.max_health() * BEACON_REPAIR);
+        }
+        self.cue(Cue::Heal);
     }
 
     /// The map of a wave, in known space or in the sector of `voyage`.
@@ -1069,6 +1183,7 @@ impl World {
         }
         self.step_enemies(dt, trail_due);
         self.step_moves(dt);
+        self.step_event(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
         self.resolve_deaths();
@@ -1084,6 +1199,7 @@ impl World {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.asteroids.clear();
             self.hazards.clear();
+            self.reward_escort();
         }
         self.clear_timer = if done { self.clear_timer + dt } else { 0.0 };
     }
@@ -1167,6 +1283,23 @@ impl World {
     }
 
     /// A random open cell, neither on top of a ship nor far from the action.
+    /// Somewhere close all around a ship, for an ambush, or else anywhere free.
+    fn ambush_spot(&mut self) -> Vec2 {
+        let Some(pilot) = self.random_ship() else {
+            return self.free_spot();
+        };
+        let ship: Vec2 = self.players[pilot].pos;
+        for _ in 0..12 {
+            let spot: Vec2 = ship + from_angle(self.rng.unit() * TAU) * AMBUSH_RING;
+            let edge: Vec2 = crate::common::ARENA_SIZE;
+            let inside: bool = (0.0..edge.x).contains(&spot.x) && (0.0..edge.y).contains(&spot.y);
+            if inside && !self.arena.blocked(spot, CELL) {
+                return spot;
+            }
+        }
+        self.free_spot()
+    }
+
     fn free_spot(&mut self) -> Vec2 {
         let ship: Vec2 = self.random_ship().map_or_else(center, |i: usize| self.players[i].pos);
         let ships: Vec<Vec2> = self.ships();
@@ -1232,7 +1365,10 @@ impl World {
     }
 
     fn open_portal(&mut self, kind: EnemyKind) {
-        let pos: Vec2 = self.free_spot();
+        let pos: Vec2 = match self.event {
+            WaveEvent::Ambush => self.ambush_spot(),
+            _ => self.free_spot(),
+        };
         self.portals.push(Portal {
             pos,
             kind,
@@ -2078,6 +2214,7 @@ impl World {
             .map(|p: &Player| (p.pos, p.alive() && !(p.loadout.ship == Ship::Bulwark && p.boosting)))
             .collect();
         let flying: Vec<bool> = self.players.iter().map(Player::alive).collect();
+        let beacon: Option<Vec2> = self.beacon.as_ref().map(|b: &Beacon| b.pos);
         let mut contact: Vec<f32> = vec![0.0; self.players.len()];
         let mut summons: Vec<EnemyKind> = Vec::new();
         let mut healers: Vec<Vec2> = Vec::new();
@@ -2097,6 +2234,7 @@ impl World {
             let target: Vec2 = (0..ships.len())
                 .filter(|&i: &usize| flying[i])
                 .map(|i: usize| ships[i].0)
+                .chain(beacon)
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
             let intent: Intent = if enemy.dummy {
@@ -2715,6 +2853,9 @@ impl World {
             self.siphon(slayer);
         }
 
+        if enemy.quarry {
+            self.pay_bounty(enemy.pos);
+        }
         if boss || self.rng.unit() < HEAL_DROP_CHANCE {
             let reachable: bool = !self.arena.blocked(enemy.pos, PICKUP_SIZE);
             let pos: Vec2 = if reachable { enemy.pos } else { self.free_spot() };
@@ -2725,6 +2866,36 @@ impl World {
                 life: HEAL_PICKUP_LIFE,
             });
         }
+    }
+
+    /// Pays out the bounty of a hunt where it was caught: score, a weapon and
+    /// repairs.
+    fn pay_bounty(&mut self, pos: Vec2) {
+        self.hunt_timer = 0.0;
+        let bonus: u32 = BOUNTY * self.multiplier();
+        self.score += bonus;
+        self.fx
+            .spawn_popup(pos - Vec2::Y * 40.0, format!("BOUNTY +{bonus}"), (255, 210, 80));
+        self.fx.spawn_ring(pos, 200.0, (255, 210, 80));
+        let weapon: WeaponType = self.pick_weapon();
+        let quirk: Option<Quirk> = self.pick_quirk(weapon);
+        let reachable: bool = !self.arena.blocked(pos, PICKUP_SIZE);
+        let spot: Vec2 = if reachable { pos } else { self.free_spot() };
+        self.pickups.push(Pickup {
+            pos: spot,
+            kind: PickupKind::Weapon(weapon),
+            life: WEAPON_PICKUP_LIFE,
+            quirk,
+        });
+        for side in [-1.0, 1.0] {
+            self.pickups.push(Pickup {
+                pos:   spot + Vec2::X * (side * 60.0),
+                kind:  PickupKind::Heal,
+                quirk: None,
+                life:  HEAL_PICKUP_LIFE,
+            });
+        }
+        self.cue(Cue::Pickup);
     }
 
     /// Charges the player's shot a little, for a kill.
@@ -3382,6 +3553,96 @@ pub mod tests {
         assert!(shot_at(&mut world, None) > 0.0);
         assert_eq!(shot_at(&mut world, Some(last / 2)), 0.0);
         assert!(shot_at(&mut world, Some(last)) > 0.0);
+    }
+
+    /// A quiet wave of `event`, nothing in it but what the event brings.
+    fn eventful(event: WaveEvent) -> World {
+        let mut world: World = empty_world();
+        world.demo = true;
+        world.event = event;
+        world.lay_event();
+        world
+    }
+
+    #[test]
+    fn an_ambush_springs_all_around_a_ship() {
+        let mut world: World = eventful(WaveEvent::Ambush);
+        let ship: Vec2 = world.players[0].pos;
+        for _ in 0..30 {
+            world.open_portal(EnemyKind::Skitter);
+        }
+        let close: usize = world
+            .portals
+            .iter()
+            .filter(|p: &&Portal| ((p.pos - ship).length() - AMBUSH_RING).abs() < 1.0)
+            .count();
+        assert!(close > 20, "{close} of 30 close by");
+    }
+
+    #[test]
+    fn a_bounty_runs_pays_out_when_caught_and_gets_away_when_not() {
+        let mut world: World = eventful(WaveEvent::Hunt);
+        let quarry: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.quarry).expect("no bounty");
+        assert!(quarry.elite);
+        let id: u32 = quarry.id;
+        let away = |w: &World| -> f32 {
+            w.enemies
+                .iter()
+                .find(|e: &&Enemy| e.id == id)
+                .map_or(0.0, |e: &Enemy| (e.pos - w.players[0].pos).length())
+        };
+        world.enemies.iter_mut().find(|e: &&mut Enemy| e.id == id).unwrap().pos =
+            world.players[0].pos + Vec2::X * 200.0;
+        let start: f32 = away(&world);
+        for _ in 0..60 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(away(&world) > start, "{start} {}", away(&world));
+
+        let score: u32 = world.score;
+        world
+            .enemies
+            .iter_mut()
+            .find(|e: &&mut Enemy| e.id == id)
+            .unwrap()
+            .health = 0.0;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.score >= score + BOUNTY);
+        assert!(
+            world
+                .pickups
+                .iter()
+                .any(|p: &Pickup| matches!(p.kind, PickupKind::Weapon(_)))
+        );
+        assert_eq!(world.hunt_timer, 0.0);
+
+        let mut world: World = eventful(WaveEvent::Hunt);
+        for _ in 0..((HUNT_TIME + 1.0) / DT) as usize {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.enemies.iter().all(|e: &Enemy| !e.quarry));
+    }
+
+    #[test]
+    fn a_beacon_wears_down_falls_or_pays_off_if_it_stands() {
+        let mut world: World = eventful(WaveEvent::Escort);
+        let pos: Vec2 = world.beacon.as_ref().expect("no beacon").pos;
+        let full: f32 = world.beacon.as_ref().unwrap().health;
+        add_enemy(&mut world, EnemyKind::Behemoth, pos);
+        for _ in 0..30 {
+            world.enemies[0].pos = pos;
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.beacon.as_ref().unwrap().health < full);
+        world.beacon.as_mut().unwrap().health = 0.1;
+        world.enemies[0].pos = pos;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.beacon.is_none());
+
+        let mut world: World = eventful(WaveEvent::Escort);
+        let score: u32 = world.score;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.beacon.is_none() && world.score >= score + BEACON_BONUS);
     }
 
     #[test]

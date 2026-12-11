@@ -310,7 +310,13 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     draw_rules(canvas, art, world.rules(), Vec2::new(MID, below), gold);
     let line: f32 = if world.rules().is_empty() { 0.0 } else { 24.0 };
     if let Some(event) = world.event.name() {
-        canvas.text_centered(event, MID, below + line, Style::Fine, gold);
+        let quarry: bool = world.enemies.iter().any(|e: &Enemy| e.quarry);
+        let words: String = match (world.event, &world.beacon) {
+            (WaveEvent::Hunt, _) if quarry => format!("{event} - {:.0}", world.hunt_timer.max(0.0).ceil()),
+            (WaveEvent::Escort, Some(b)) => format!("{event} - BEACON {:.0}%", 100.0 * b.health.max(0.0) / b.max),
+            _ => event.to_string(),
+        };
+        canvas.text_centered(&words, MID, below + line, Style::Fine, gold);
     }
     if world.training {
         let dps: String = format!("DPS {}", short_number(world.dps(me)));
@@ -536,6 +542,12 @@ pub fn draw_markers(canvas: &mut Canvas, world: &World, bounds: Bounds, view: Ca
     }
     for pickup in &world.pickups {
         targets.push((pickup.pos, pickup.kind.color(), 10.0));
+    }
+    for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
+        targets.push((quarry.pos, GOLD, 16.0));
+    }
+    if let Some(beacon) = &world.beacon {
+        targets.push((beacon.pos, (120, 220, 255), 16.0));
     }
 
     for (pos, color, size) in targets {

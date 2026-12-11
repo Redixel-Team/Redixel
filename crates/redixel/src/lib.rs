@@ -22,12 +22,12 @@ pub mod prelude {
     pub use redixel_core::{
         AudioChannel, Blend, Bloom, Camera2d, Camera3d, ClientId, FontId, Game, GameContext, InputAction, InputSource,
         InternalResolution, KeyCode, KeyState, Layer, MouseButton, MusicOptions, NetworkChannel, NetworkEvent,
-        NetworkManager, Projection, Ray, Rect, RedixelError, SERVER_ID, ScaleFilter, ScaleMode, SequenceBuffer,
-        SoundId, TextureId, Touch, TouchId, TouchPhase,
+        NetworkManager, NoOpNetwork, Projection, Ray, Rect, RedixelError, SERVER_ID, ScaleFilter, ScaleMode,
+        SequenceBuffer, SoundId, TextureId, Touch, TouchId, TouchPhase,
     };
     pub use redixel_math::{Color, Mat4, Vec2, Vec3};
     #[cfg(feature = "net")]
-    pub use redixel_net::{CertSource, DEFAULT_PROTOCOL_ID, NetConfig, NetMode};
+    pub use redixel_net::{CertSource, DEFAULT_PROTOCOL_ID, NetConfig, NetMode, try_build};
     pub use redixel_runtime::RuntimeConfig;
     #[cfg(not(target_arch = "wasm32"))]
     pub use redixel_runtime::{HeadlessRuntime, run_headless};

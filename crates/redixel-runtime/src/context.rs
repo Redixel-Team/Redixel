@@ -325,6 +325,10 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.network.as_mut()
     }
 
+    fn set_network(&mut self, network: Box<dyn NetworkManager>) {
+        self.network = network;
+    }
+
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) {
         self.internal_resolution = resolution.filter(|r: &InternalResolution| r.width > 0 && r.height > 0);
         self.update_mouse_units();

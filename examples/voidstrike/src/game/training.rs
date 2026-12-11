@@ -13,6 +13,7 @@ use crate::{
     hud::MID,
     menu::{self, Menu, Pick, ui_cursor},
     quirk::{Flaw, Perk, Quirk},
+    relic::Relic,
     sector::{Mutation, Rule, Voyage},
     upgrade::Loadout,
     weapon::WeaponType,
@@ -27,7 +28,7 @@ const POINTS: u32 = 99;
 const USE_REACH: f32 = 110.0;
 
 /// The items of the bench, in the order they are drawn.
-pub const ITEMS: usize = 14;
+pub const ITEMS: usize = 15;
 const RESUME: usize = 0;
 const SPAWN: usize = 1;
 const GUARD: usize = 2;
@@ -36,11 +37,12 @@ const DUMMY: usize = 4;
 const CARD: usize = 5;
 const WEAPON: usize = 6;
 const QUIRK: usize = 7;
-const RULE: usize = 8;
-const UPGRADES: usize = 9;
-const GOD: usize = 10;
-const CLEAR: usize = 11;
-const RESET: usize = 12;
+const RELIC: usize = 8;
+const RULE: usize = 9;
+const UPGRADES: usize = 10;
+const GOD: usize = 11;
+const CLEAR: usize = 12;
+const RESET: usize = 13;
 
 /// What is chosen on each item of the bench that offers a choice.
 #[derive(Default)]
@@ -51,6 +53,7 @@ pub struct Bench {
     card:   usize,
     weapon: usize,
     quirk:  usize,
+    relic:  usize,
     rule:   usize,
 }
 
@@ -144,6 +147,7 @@ impl Voidstrike {
             format!("CARD: {}", card_name(every_card()[bench.card])),
             format!("WEAPON: {}", WeaponType::ALL[bench.weapon].name()),
             format!("QUIRK: {} / {}", quirk.perk.name(), quirk.flaw.name()),
+            format!("RELIC: {}", Relic::ALL[bench.relic].name()),
             rule,
             "UPGRADES".into(),
             format!("GOD MODE: {}", if self.world.demo { "ON" } else { "OFF" }),
@@ -196,6 +200,7 @@ impl Voidstrike {
             CARD => turn(&mut bench.card, step, every_card().len()),
             WEAPON => turn(&mut bench.weapon, step, WeaponType::ALL.len()),
             QUIRK => turn(&mut bench.quirk, step, Perk::ALL.len() * Flaw::ALL.len()),
+            RELIC => turn(&mut bench.relic, step, Relic::ALL.len()),
             RULE => turn(&mut bench.rule, step, Rule::ALL.len() + Mutation::ALL.len()),
             GOD => self.world.demo = !self.world.demo,
             _ => {}
@@ -240,6 +245,10 @@ impl Voidstrike {
                 }
                 self.world.players[me].quirk = Some(quirk_at(self.bench.quirk));
                 self.sound(ctx, Sfx::Pickup, 0.6);
+            }
+            RELIC => {
+                let taken: bool = self.world.take_relic(me, Relic::ALL[self.bench.relic]);
+                self.sound(ctx, if taken { Sfx::Upgrade } else { Sfx::Move }, 0.6);
             }
             RULE => match rule_at(self.bench.rule) {
                 Ok(rule) => self.world.toggle_rule(rule),

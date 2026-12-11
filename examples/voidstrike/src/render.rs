@@ -7,19 +7,22 @@ use crate::{
     art::{Art, Place, Sprite},
     boss::{Attack, Cast, Cloud, ZONE_RADIUS},
     common::{
-        ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, PIXEL, PLAYER_SIZE,
-        Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
+        ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
+        PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
     hud::{BADGE_CORNER, GOLD, GREEN, RED, draw_badge},
+    relic::Relic,
     sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
-    world::{Asteroid, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World},
+    world::{
+        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World,
+    },
 };
 
 /// The backdrop, from the farthest layer to the nearest, and how fast each
@@ -320,6 +323,18 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         draw_pull(canvas, boss, world.time);
     }
     draw_twins(world, canvas);
+    for &(pos, life, _) in &world.embers {
+        let left: f32 = life / 1.4;
+        let flicker: f32 = 0.8 + 0.2 * (world.time * 30.0 + pos.x).sin();
+        canvas.disc(pos, 26.0 * left + 6.0, Color::rgba(1.0, 0.45, 0.1, 0.45 * left * flicker));
+        canvas.disc(pos, 12.0 * left + 3.0, Color::rgba(1.0, 0.85, 0.4, 0.6 * left));
+    }
+    for (a, b) in world.tethers() {
+        let (from, to): (Vec2, Vec2) = (world.players[a].pos, world.players[b].pos);
+        let pulse: f32 = 0.55 + 0.35 * (world.time * 9.0).sin();
+        canvas.line(from, to, 2.0 * PIXEL, opaque(world.ship_color(a)).with_alpha(pulse));
+        canvas.line(from, to, PIXEL, Color::WHITE.with_alpha(pulse));
+    }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
         draw_armor(canvas, enemy, world.time);
@@ -829,6 +844,9 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     if ship == Ship::Bulwark && player.boosting {
         let pulse: f32 = 0.75 + 0.2 * (world.time * 18.0).sin();
         canvas.image(&art.shield, player.pos, 1.0, color.with_alpha(pulse));
+        if player.loadout.holds(Relic::Bastion) {
+            canvas.ring(player.pos, GUARD_RADIUS * BASTION_REACH, color.with_alpha(0.6 * pulse));
+        }
     }
     if player.aegis {
         canvas.ring(player.pos, 39.0, color.with_alpha(0.7));

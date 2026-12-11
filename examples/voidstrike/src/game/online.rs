@@ -511,6 +511,9 @@ impl Voidstrike {
                 ToHost::Take(upgrade) => {
                     changed |= self.world.take_upgrade(seat, upgrade);
                 }
+                ToHost::Relic(relic) => {
+                    changed |= self.world.take_relic(seat, relic);
+                }
                 ToHost::Ready(ready) => host.seats[seat].ready = ready,
                 ToHost::Vote(way) => {
                     host.seats[seat].vote = Some(way.min(1));
@@ -711,6 +714,11 @@ impl Voidstrike {
     /// Plays the card picked, here and on the host.
     pub(super) fn pick_card(&mut self, ctx: &mut dyn GameContext<Action>, index: usize) {
         self.ask(ctx, &ToHost::Pick(index));
+    }
+
+    /// Keeps a relic, here and on the host.
+    pub(super) fn ask_relic(&mut self, ctx: &mut dyn GameContext<Action>, relic: crate::relic::Relic) {
+        self.ask(ctx, &ToHost::Relic(relic));
     }
 
     /// Spends a point, here and on the host.

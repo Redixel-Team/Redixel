@@ -7,9 +7,10 @@ use crate::{
     effects::{Burn, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
     quirk::{Flaw, Quirk},
+    relic::Relic,
     upgrade::Upgrade,
     weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
-    world::{Blast, Cue, Player, World},
+    world::{Blast, Cue, GRAVITON_AHEAD, GRAVITON_LIFE, Player, World},
 };
 
 /// How far ahead of the ship's middle its guns are.
@@ -376,6 +377,19 @@ impl World {
         let power: f32 = each * charge;
         let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };
         let (pos, facing): (Vec2, f32) = (self.muzzle(pilot), self.players[pilot].facing);
+        if self.players[pilot].loadout.holds(Relic::Graviton) {
+            self.bullets.push(Bullet {
+                vel: Vec2::ZERO,
+                size: 30.0,
+                well: true,
+                pull: WELL_PULL,
+                life: GRAVITON_LIFE,
+                max_life: GRAVITON_LIFE,
+                damage: 0.0,
+                charged: false,
+                ..Bullet::new(WeaponType::Plasma, pos + from_angle(facing) * GRAVITON_AHEAD, Vec2::ZERO)
+            });
+        }
         let has = |upgrade: Upgrade| -> bool { self.players[pilot].loadout.has(upgrade) };
         let extra = |upgrade: Upgrade, amount: u32| -> u32 { if has(upgrade) { amount } else { 0 } };
         let (slugs, relays, blades): (bool, u32, u32) =

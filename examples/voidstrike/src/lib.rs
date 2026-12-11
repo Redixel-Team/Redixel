@@ -18,6 +18,7 @@ pub mod link;
 pub mod menu;
 pub mod net;
 pub mod quirk;
+pub mod relic;
 pub mod render;
 pub mod sector;
 pub mod ship;

@@ -57,6 +57,8 @@ pub enum ToHost {
     Ready(bool),
     /// Wants to go this way out of the sector.
     Vote(usize),
+    /// Keeps this relic a boss left.
+    Relic(crate::relic::Relic),
 }
 
 /// What the host sends its crew.

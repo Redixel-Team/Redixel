@@ -1,6 +1,7 @@
 use crate::{
     common::{BOOST_DRAIN, BOOST_REGEN, CHARGE_REST, CHARGE_TIME, Rgb},
     deck::{Card, TUNING_CAP, Tuning},
+    relic::Relic,
     ship::Ship,
     weapon::WeaponType,
 };
@@ -417,6 +418,7 @@ pub enum Obstacle {
 pub struct Loadout {
     pub points: u32,
     pub ship:   Ship,
+    pub relics: Vec<Relic>,
     ranks:      [u32; Upgrade::ALL.len()],
     tunings:    [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
 }
@@ -428,6 +430,7 @@ pub struct LoadoutState {
     pub ship:    Ship,
     pub ranks:   Vec<u32>,
     pub tunings: Vec<u32>,
+    pub relics:  Vec<Relic>,
 }
 
 impl From<&Loadout> for LoadoutState {
@@ -437,6 +440,7 @@ impl From<&Loadout> for LoadoutState {
             ship:    loadout.ship,
             ranks:   loadout.ranks.to_vec(),
             tunings: loadout.tunings.iter().flatten().copied().collect(),
+            relics:  loadout.relics.clone(),
         }
     }
 }
@@ -445,6 +449,7 @@ impl From<&LoadoutState> for Loadout {
     fn from(state: &LoadoutState) -> Self {
         let mut loadout: Loadout = Loadout::new(state.ship);
         loadout.points = state.points;
+        loadout.relics = state.relics.clone();
         for (rank, sent) in loadout.ranks.iter_mut().zip(&state.ranks) {
             *rank = *sent;
         }
@@ -460,6 +465,7 @@ impl Loadout {
         Self {
             points: 0,
             ship,
+            relics: Vec::new(),
             ranks: [0; Upgrade::ALL.len()],
             tunings: [[0; Tuning::ALL.len()]; WeaponType::ALL.len()],
         }
@@ -472,6 +478,11 @@ impl Loadout {
 
     pub fn has(&self, upgrade: Upgrade) -> bool {
         self.rank(upgrade) > 0
+    }
+
+    /// Whether a boss left it `relic`.
+    pub fn holds(&self, relic: Relic) -> bool {
+        self.relics.contains(&relic)
     }
 
     /// What stands in the way of taking `upgrade` from the tree, if anything.

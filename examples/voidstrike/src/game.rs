@@ -10,9 +10,10 @@ use crate::{
     audio::{Audio, Sfx, Track},
     beyond,
     cards::{self, PICK_TIME, Table},
-    common::{BOSS_EVERY, Rgb},
+    common::{BOSS_EVERY, Rgb, opaque},
     deck::{Card, Tier},
     enemy::WaveEvent,
+    font::Style,
     hud::{self, Crosshair},
     link::Link,
     menu::{self, Menu, OptionsView, Pick, ui_cursor},
@@ -100,6 +101,7 @@ pub enum Action {
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
 /// - `Bench`: what there is to call in and try out on a training ground.
+/// - `Relics`: what a boss left behind, to keep one of.
 enum Phase {
     Title(Menu),
     Multiplayer(Menu),
@@ -150,6 +152,11 @@ enum Phase {
     },
     Bench {
         menu: Menu,
+    },
+    Relics {
+        menu:   Menu,
+        relics: Vec<crate::relic::Relic>,
+        age:    f32,
     },
 }
 
@@ -409,6 +416,7 @@ impl Voidstrike {
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
             Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
             Phase::Bench { menu } => self.run_bench(menu, ctx, dt, back),
+            Phase::Relics { menu, relics, age } => self.run_relics(menu, (relics, age), ctx, dt, back),
         }
     }
 
@@ -662,6 +670,17 @@ impl Voidstrike {
             }
             self.play_card(table.cards[index]);
             self.pick_card(ctx, index);
+            if self.world.event == WaveEvent::Boss {
+                let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
+                if !relics.is_empty() {
+                    self.sound(ctx, Sfx::Reveal, 0.7);
+                    return Phase::Relics {
+                        menu: Menu::new(CARD_LOCK),
+                        relics,
+                        age: 0.0,
+                    };
+                }
+            }
             return Phase::between_waves();
         }
         if back {
@@ -719,6 +738,37 @@ impl Voidstrike {
         if let Some(audio) = &self.audio {
             audio.play(ctx, sound, volume, pitch);
         }
+    }
+
+    fn run_relics(
+        &mut self,
+        mut menu: Menu,
+        (relics, age): (Vec<crate::relic::Relic>, f32),
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let before: usize = menu.selected;
+        let pick: Option<Pick> = menu.relics(ctx, dt, relics.len());
+        if menu.selected != before {
+            self.sound(ctx, Sfx::Move, 0.4);
+        }
+        if let Some(pick) = pick.filter(|p: &Pick| p.pressed) {
+            let relic: crate::relic::Relic = relics[pick.item];
+            self.world.take_relic(self.me, relic);
+            self.ask_relic(ctx, relic);
+            let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
+            self.world.fx.spawn_ring(pos, 160.0, color);
+            self.sound(ctx, Sfx::Upgrade, 0.8);
+            return Phase::between_waves();
+        }
+        let stay: Phase = Phase::Relics {
+            menu,
+            relics,
+            age: age + dt,
+        };
+        if back { Phase::paused(stay) } else { stay }
     }
 
     fn play_card(&mut self, card: Card) {
@@ -942,6 +992,7 @@ impl Voidstrike {
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
             Phase::Bench { menu } => menu::draw_bench(canvas, bounds, menu, &self.bench_labels(), time),
+            Phase::Relics { menu, relics, age } => menu::draw_relics(canvas, bounds, menu, relics, (*age, time)),
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
                 if let Some(voyage) = &world.voyage {
@@ -976,6 +1027,12 @@ impl Voidstrike {
                     self.draw_phase(resume, canvas, art, frame);
                 }
                 menu::draw_paused(canvas, bounds, menu, world.voyage.as_ref(), time);
+                let relics: &[crate::relic::Relic] = &world.players[self.me].loadout.relics;
+                if !relics.is_empty() {
+                    let names: Vec<&str> = relics.iter().map(|r: &crate::relic::Relic| r.name()).collect();
+                    let line: String = format!("RELICS: {}", names.join(", "));
+                    canvas.text_centered(&line, hud::MID, 480.0, Style::Fine, opaque(hud::GOLD));
+                }
             }
             Phase::Options { menu, .. } => menu::draw_options(canvas, bounds, menu, &frame.options, time),
             Phase::Ended { menu, won, record, age } => {

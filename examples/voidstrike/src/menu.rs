@@ -14,6 +14,7 @@ use crate::{
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay, short_number},
     net::Berth,
+    relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
@@ -82,6 +83,14 @@ impl Menu {
         let turn: i32 =
             i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
         self.run(ctx, dt, Ship::ALL.len(), hovered, turn, 0)
+    }
+
+    /// Runs the relics to choose from.
+    pub fn relics(&mut self, ctx: &dyn GameContext<Action>, dt: f32, count: usize) -> Option<Pick> {
+        let hovered: Option<usize> = ui_cursor(ctx).and_then(|pos: Vec2| relic_at(pos, count));
+        let turn: i32 =
+            i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
+        self.run(ctx, dt, count, hovered, turn, 0)
     }
 
     /// Runs the two ways on from a sector.
@@ -495,16 +504,16 @@ pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
 pub const WIN_ITEMS: [&str; 2] = ["ENTER AETERNUM", "TITLE"];
 pub const END_TOP: f32 = 468.0;
 
-pub const BENCH_TOP: f32 = 117.0;
+pub const BENCH_TOP: f32 = 96.0;
 
 /// Draws what there is to call in and try out on a training ground, over it.
 pub fn draw_bench(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, labels: &[String], time: f32) {
     draw_overlay(canvas, bounds, MENU_SHADE);
-    Headline::new("TRAINING", 48.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    Headline::new("TRAINING", 36.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     let items: Vec<&str> = labels.iter().map(String::as_str).collect();
     draw_list(canvas, &items, BENCH_TOP, menu.selected);
     let hint: &str = "A AND D, OR THE SIDES, TO CHOOSE   ENTER, OR THE MIDDLE, TO USE";
-    canvas.text_centered(hint, MID, 678.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
+    canvas.text_centered(hint, MID, 690.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
 }
 
 /// Where what each ship did over a run starts, and how wide it is for each.
@@ -578,6 +587,56 @@ fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, col
             .collect();
         canvas.text(&format!("REVIVED {}", names.join(", ")), Vec2::new(left, y), Style::Fine, light);
     }
+}
+
+/// How big each relic to choose from is drawn, how far apart, and where.
+const RELIC_SIZE: Vec2 = Vec2::new(360.0, 270.0);
+const RELIC_SPACING: f32 = 420.0;
+const RELIC_TOP: f32 = 210.0;
+
+fn relic_corner(index: usize, count: usize) -> Vec2 {
+    let column: f32 = index as f32 - (count as f32 - 1.0) / 2.0;
+    Vec2::new(MID + column * RELIC_SPACING - RELIC_SIZE.x / 2.0, RELIC_TOP)
+}
+
+/// Which of `count` relics the cursor is on, if any.
+pub fn relic_at(cursor: Vec2, count: usize) -> Option<usize> {
+    (0..count).find(|&i: &usize| {
+        let offset: Vec2 = cursor - relic_corner(i, count);
+        (0.0..RELIC_SIZE.x).contains(&offset.x) && (0.0..RELIC_SIZE.y).contains(&offset.y)
+    })
+}
+
+/// Draws the relics a boss left to choose one of, each with what it does and
+/// which ship it is for.
+pub fn draw_relics(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, relics: &[Relic], (age, time): (f32, f32)) {
+    draw_overlay(canvas, bounds, MENU_SHADE);
+    Headline::new("A RELIC LEFT BEHIND", 108.0, Style::Large, GOLD).draw(canvas, age, time);
+    for (i, relic) in relics.iter().enumerate() {
+        let corner: Vec2 = relic_corner(i, relics.len());
+        let chosen: bool = menu.selected == i;
+        let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
+        let edge: Color = if chosen {
+            opaque(tint)
+        } else {
+            opaque(tint).lerp(Color::BLACK, 0.6)
+        };
+        canvas.rect(corner, RELIC_SIZE, PANEL);
+        canvas.frame(corner, RELIC_SIZE, edge);
+        let middle: f32 = corner.x + RELIC_SIZE.x / 2.0;
+        let glow: f32 = if chosen { 0.8 + 0.2 * (time * 4.0).sin() } else { 0.45 };
+        canvas.disc(Vec2::new(middle, corner.y + 78.0), 33.0, opaque(tint).with_alpha(0.25 * glow));
+        canvas.disc(
+            Vec2::new(middle, corner.y + 78.0),
+            18.0,
+            opaque(tint).lerp(Color::WHITE, 0.4).with_alpha(glow),
+        );
+        canvas.text_centered(relic.name(), middle, corner.y + 135.0, Style::Medium, opaque(tint));
+        let owner: &str = relic.ship().map_or("ANY SHIP", Ship::name);
+        canvas.text_centered(owner, middle, corner.y + 177.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
+        canvas.text_centered(relic.description(), middle, corner.y + 213.0, Style::Fine, Color::WHITE);
+    }
+    canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 531.0, Style::Fine, DIM);
 }
 
 /// What a run came to.

@@ -22,6 +22,7 @@ use crate::{
         elite_chance, ferocity, plan_wave, toughness,
     },
     quirk::{Flaw, Quirk},
+    relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     upgrade::{Loadout, Upgrade},
@@ -64,6 +65,35 @@ const PILLAR_LIFE: f32 = 6.0;
 const CLONE_LIFE: f32 = 9.0;
 const CLONE_SPREAD: f32 = 220.0;
 
+/// How long fire left by a boost burns, how far it reaches, and how hard.
+const EMBER_LIFE: f32 = 1.4;
+const EMBER_REACH: f32 = 46.0;
+const EMBER_DAMAGE: f32 = 70.0;
+/// How far around a boosting ship enemy shots are wiped out by a slipstream.
+const SLIPSTREAM_REACH: f32 = 54.0;
+/// How much farther a bastion's shield reaches than a plain one.
+pub const BASTION_REACH: f32 = 2.4;
+/// How hard a rift hurts what lies on the way of a warp, and how wide it is.
+const RIFT_HURT: f32 = 90.0;
+const RIFT_WIDTH: f32 = 30.0;
+/// How long a phantom can warp again for free after warping.
+const ECHO_WINDOW: f32 = 1.0;
+/// How long a singularity left by a charged shot lasts, and how far ahead of
+/// the ship it is left.
+pub const GRAVITON_LIFE: f32 = 2.2;
+pub const GRAVITON_AHEAD: f32 = 240.0;
+/// How long a kill keeps a ship faster, and by how much.
+const RUSH_TIME: f32 = 2.0;
+const RUSH_SPEED: f32 = 1.3;
+/// How far lightning from a hit reaches, and how hard it hurts.
+const VOLTAIC_REACH: f32 = 450.0;
+const VOLTAIC_DAMAGE: f32 = 70.0;
+/// How far apart allies can be for a tether to bind them, how close to it
+/// something has to come to be hurt, and how hard.
+pub const TETHER_RANGE: f32 = 520.0;
+const TETHER_WIDTH: f32 = 28.0;
+const TETHER_DAMAGE: f32 = 80.0;
+
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
 const TWIN_APART: f32 = 260.0;
@@ -91,6 +121,13 @@ const CATACLYSM_DAMAGE: f32 = 55.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
 const SEEKER_COLOR: Rgb = (200, 120, 255);
 const SMOG_COLOR: Rgb = (120, 150, 100);
+
+/// How far `pos` is from the segment between `from` and `to`.
+fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
+    let line: Vec2 = to - from;
+    let along: f32 = ((pos - from).dot(line) / line.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    (pos - (from + line * along)).length()
+}
 
 /// A boss's move that began or landed this step: the boss, where it was, where
 /// it aimed, and the move.
@@ -244,6 +281,8 @@ pub enum Cue {
 ///   it alone, until the game shakes it.
 /// - `thrust`: the way its pilot is steering, if any, for its engine to show.
 /// - `absent`: its pilot left the run, which goes on without the ship.
+/// - `rush`: how much longer kills keep it faster, and `echo` how much longer it
+///   can warp again for free.
 /// - `stats`: what it has done so far in the run, and `recent` when it dealt how
 ///   much damage lately, for how hard it is hitting right now.
 pub struct Player {
@@ -280,6 +319,8 @@ pub struct Player {
     pub jolt:           f32,
     pub thrust:         Vec2,
     pub absent:         bool,
+    pub rush:           f32,
+    pub echo:           f32,
     pub stats:          Stats,
     pub recent:         Vec<(f32, f32)>,
 }
@@ -339,6 +380,8 @@ impl Player {
             jolt:           0.0,
             thrust:         Vec2::ZERO,
             absent:         false,
+            rush:           0.0,
+            echo:           0.0,
             stats:          Stats::default(),
             recent:         Vec::new(),
         }
@@ -532,6 +575,7 @@ pub struct World {
     pub zones:              Vec<Vec2>,
     pub revivals:           Vec<Revival>,
     pub beacon:             Option<Beacon>,
+    pub embers:             Vec<(Vec2, f32, usize)>,
     pub hunt_timer:         f32,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
@@ -613,6 +657,7 @@ impl World {
             revivals: Vec::new(),
             beacon: None,
             hunt_timer: 0.0,
+            embers: Vec::new(),
             fx: Effects::new(),
             cues: Vec::new(),
             rng: Rng::new(seed),
@@ -656,6 +701,25 @@ impl World {
         }));
         world.start_wave(1);
         world
+    }
+
+    /// The relics a boss leaves the ship `pilot` to choose one of.
+    pub fn relics_for(&mut self, pilot: usize) -> Vec<Relic> {
+        let crew: bool = self.players.len() > 1;
+        let loadout: &Loadout = &self.players[pilot].loadout;
+        crate::relic::offer(loadout.ship, &loadout.relics, crew, &mut self.rng)
+    }
+
+    /// Gives the ship `pilot` a relic, unless it has it already or it is another
+    /// ship's.
+    pub fn take_relic(&mut self, pilot: usize, relic: Relic) -> bool {
+        let loadout: &mut Loadout = &mut self.players[pilot].loadout;
+        let fits: bool = relic.ship().is_none_or(|ship: Ship| ship == loadout.ship);
+        if loadout.holds(relic) || !fits {
+            return false;
+        }
+        loadout.relics.push(relic);
+        true
     }
 
     /// Calls in an enemy of that `kind` a little ahead of the first ship, guarded
@@ -783,6 +847,7 @@ impl World {
         self.clouds.clear();
         self.zones.clear();
         self.revivals.clear();
+        self.embers.clear();
         self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
@@ -1190,6 +1255,8 @@ impl World {
         self.step_enemies(dt, trail_due);
         self.step_moves(dt);
         self.step_event(dt);
+        self.step_embers(dt);
+        self.step_tethers(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
         self.resolve_deaths();
@@ -1257,6 +1324,9 @@ impl World {
         let taken: f32 = (damage * ferocity(self.wave)).min(self.players[pilot].loadout.max_health() * WORST_HIT);
         self.players[pilot].health -= taken;
         self.players[pilot].stats.taken += taken;
+        if self.players[pilot].loadout.holds(Relic::Voltaic) {
+            self.zap(pilot);
+        }
         if !self.players[pilot].alive()
             && self.players[pilot].failsafe
             && self.players[pilot].loadout.has(Upgrade::Failsafe)
@@ -1768,6 +1838,9 @@ impl World {
 
         self.burst(pickup.pos, color, 30, 350.0, 0.6, 8.0);
         self.fx.spawn_ring(pickup.pos, 60.0, color);
+        if self.players[pilot].loadout.holds(Relic::ScrapShield) {
+            self.players[pilot].aegis = true;
+        }
     }
 
     /// Switches between the ship's own weapon and the one carried besides it.
@@ -1784,6 +1857,8 @@ impl World {
         player.invulnerable = (player.invulnerable - dt).max(0.0);
         player.ambush = (player.ambush - dt).max(0.0);
         player.charge_rest = (player.charge_rest - dt).max(0.0);
+        player.rush = (player.rush - dt).max(0.0);
+        player.echo = (player.echo - dt).max(0.0);
 
         if let Some(aim) = input.aim
             && (aim - player.pos).length_sq() > 1.0
@@ -1803,8 +1878,14 @@ impl World {
             Ship::Bulwark => GUARD_SPEED,
             _ => BOOST_SPEED,
         };
+        let rushing: f32 = if self.players[pilot].rush > 0.0 {
+            RUSH_SPEED
+        } else {
+            1.0
+        };
         let speed: f32 =
-            self.players[pilot].loadout.ship.stats().speed * faster * self.players[pilot].share(Flaw::Speed);
+            self.players[pilot].loadout.ship.stats().speed * faster * rushing * self.players[pilot].share(Flaw::Speed);
+        self.step_boost_relics(pilot, trail_due);
         let grip: f32 = if self.ruled_by(Rule::Ice) { ICE_GRIP } else { GRIP };
         self.players[pilot].vel = self.players[pilot].vel.lerp(dir * speed, (dt * grip).min(1.0));
         if input.shoot && self.players[pilot].shoot_cooldown <= 0.0 && !self.players[pilot].charging() {
@@ -1824,6 +1905,100 @@ impl World {
         if trail_due && dir != Vec2::ZERO {
             self.exhaust(pilot, dir);
         }
+    }
+
+    /// Has a boosting vanguard leave fire behind, and wipe out the shots it flies
+    /// through, if relics say so.
+    fn step_boost_relics(&mut self, pilot: usize, trail_due: bool) {
+        let player: &Player = &self.players[pilot];
+        if !player.boosting || player.loadout.ship != Ship::Vanguard {
+            return;
+        }
+        let pos: Vec2 = player.pos;
+        if trail_due && player.loadout.holds(Relic::CometTrail) {
+            self.embers.push((pos, EMBER_LIFE, pilot));
+        }
+        if player.loadout.holds(Relic::Slipstream) {
+            let wiped: Vec<Bullet> = self
+                .bullets
+                .extract_if(.., |b: &mut Bullet| {
+                    !b.friendly && !b.charged && (b.pos - pos).length() < SLIPSTREAM_REACH
+                })
+                .collect();
+            for bullet in wiped {
+                self.fx
+                    .spawn_spark(bullet.pos, bullet.vel * -0.3, self.ship_color(pilot), 0.3, 5.0);
+            }
+        }
+    }
+
+    /// Burns whatever stands in fire left by a boost, and the fire out.
+    fn step_embers(&mut self, dt: f32) {
+        for ember in &mut self.embers {
+            ember.1 -= dt;
+        }
+        self.embers.retain(|e: &(Vec2, f32, usize)| e.1 > 0.0);
+        let mut burnt: Vec<(usize, f32)> = Vec::new();
+        for &(pos, _, owner) in &self.embers {
+            for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
+                if (enemy.pos - pos).length() < EMBER_REACH + enemy.kind.stats().size / 2.0 {
+                    let before: f32 = enemy.health.max(0.0);
+                    if enemy.hurt(EMBER_DAMAGE * dt, pos) {
+                        enemy.slayer = owner;
+                        enemy.burn = enemy.burn.max(0.5);
+                        burnt.push((owner, before - enemy.health.max(0.0)));
+                    }
+                }
+            }
+        }
+        for (owner, dealt) in burnt {
+            self.credit(owner, None, dealt);
+        }
+    }
+
+    /// Hurts whatever comes between two allies bound by a tether.
+    fn step_tethers(&mut self, dt: f32) {
+        let mut bound: Vec<(usize, Vec2, Vec2)> = Vec::new();
+        for (a, b) in self.tethers() {
+            let holder: usize = if self.players[a].loadout.holds(Relic::TetherLink) {
+                a
+            } else {
+                b
+            };
+            bound.push((holder, self.players[a].pos, self.players[b].pos));
+        }
+        let mut hurt: Vec<(usize, f32)> = Vec::new();
+        for (holder, from, to) in bound {
+            for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
+                let reach: f32 = TETHER_WIDTH + enemy.kind.stats().size / 2.0;
+                if distance_to_segment(enemy.pos, from, to) < reach {
+                    let before: f32 = enemy.health.max(0.0);
+                    if enemy.hurt(TETHER_DAMAGE * dt, from) {
+                        enemy.slayer = holder;
+                        hurt.push((holder, before - enemy.health.max(0.0)));
+                    }
+                }
+            }
+        }
+        for (holder, dealt) in hurt {
+            self.credit(holder, None, dealt);
+        }
+    }
+
+    /// The pairs of ships bound by a tether: close enough, and one of them
+    /// holding it.
+    pub fn tethers(&self) -> Vec<(usize, usize)> {
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for a in 0..self.players.len() {
+            for b in (a + 1)..self.players.len() {
+                let (pa, pb): (&Player, &Player) = (&self.players[a], &self.players[b]);
+                let holds: bool = pa.loadout.holds(Relic::TetherLink) || pb.loadout.holds(Relic::TetherLink);
+                if holds && pa.alive() && pb.alive() && (pa.pos - pb.pos).length() < TETHER_RANGE {
+                    pairs.push((a, b));
+                }
+            }
+        }
+        pairs
     }
 
     /// Lets a wreck come back once an ally has stayed by it for long enough.
@@ -1977,7 +2152,8 @@ impl World {
                 }
             }
             Ship::Phantom => {
-                if pressed && self.players[pilot].energy >= self.players[pilot].loadout.warp_cost() {
+                let free: bool = self.players[pilot].echo > 0.0;
+                if pressed && (free || self.players[pilot].energy >= self.players[pilot].loadout.warp_cost()) {
                     self.warp(pilot, dir);
                 }
             }
@@ -2046,6 +2222,12 @@ impl World {
         let pos: Vec2 = self.players[pilot].pos;
         let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
         let mut rammed: f32 = 0.0;
+        let shocks: bool = self.players[pilot].loadout.holds(Relic::Shockplate);
+        let cover: f32 = if self.players[pilot].loadout.holds(Relic::Bastion) {
+            GUARD_RADIUS * BASTION_REACH
+        } else {
+            GUARD_RADIUS
+        };
         for enemy in &mut self.enemies {
             let gap: Vec2 = enemy.pos - pos;
             if gap.length() < GUARD_RADIUS + enemy.kind.stats().size / 2.0 {
@@ -2053,6 +2235,9 @@ impl World {
                 if enemy.hurt(damage, pos) {
                     enemy.flash = 0.05;
                     enemy.slayer = pilot;
+                    if shocks {
+                        enemy.freeze();
+                    }
                     rammed += before - enemy.health.max(0.0);
                 }
                 if !enemy.kind.is_boss() {
@@ -2066,7 +2251,7 @@ impl World {
         let color: Rgb = self.ship_color(pilot);
         let mut caught: Vec<Vec2> = Vec::new();
         for bullet in self.bullets.iter_mut().filter(|b: &&mut Bullet| !b.friendly) {
-            if (bullet.pos - pos).length() > GUARD_RADIUS {
+            if (bullet.pos - pos).length() > cover {
                 continue;
             }
 
@@ -2124,15 +2309,67 @@ impl World {
             });
         }
 
+        if self.players[pilot].loadout.holds(Relic::Rift) {
+            self.tear(pilot, from, to);
+        }
         let player: &mut Player = &mut self.players[pilot];
         player.pos = to;
-        player.energy -= player.loadout.warp_cost();
+        if player.echo > 0.0 {
+            player.echo = 0.0;
+        } else {
+            player.energy -= player.loadout.warp_cost();
+            if player.loadout.holds(Relic::Echo) {
+                player.echo = ECHO_WINDOW;
+            }
+        }
         player.energy_delay = BOOST_DELAY;
         player.invulnerable = player.invulnerable.max(untouchable);
         if player.loadout.has(Upgrade::Ambush) {
             player.ambush = AMBUSH_TIME;
         }
         self.cue(Cue::Warp);
+    }
+
+    /// Sends lightning from a ship just hit into the nearest enemy.
+    fn zap(&mut self, pilot: usize) {
+        let from: Vec2 = self.players[pilot].pos;
+        let nearest: Option<usize> = (0..self.enemies.len())
+            .filter(|&i: &usize| !self.enemies[i].illusion && (self.enemies[i].pos - from).length() < VOLTAIC_REACH)
+            .min_by(|&a: &usize, &b: &usize| {
+                let gap = |i: usize| -> f32 { (self.enemies[i].pos - from).length_sq() };
+                gap(a).total_cmp(&gap(b))
+            });
+        let Some(index) = nearest else { return };
+        let damage: f32 = VOLTAIC_DAMAGE * self.damage_multiplier(pilot);
+        let enemy: &mut Enemy = &mut self.enemies[index];
+        let before: f32 = enemy.health.max(0.0);
+        if enemy.hurt(damage, from) {
+            enemy.flash = 0.08;
+            enemy.slayer = pilot;
+        }
+        let (to, dealt): (Vec2, f32) = (self.enemies[index].pos, before - self.enemies[index].health.max(0.0));
+        self.credit(pilot, None, dealt);
+        self.fx.spawn_beam(from, to, (190, 220, 255));
+        self.cue(Cue::Hit);
+    }
+
+    /// Hurts whatever lies on the way a phantom warped along.
+    fn tear(&mut self, pilot: usize, from: Vec2, to: Vec2) {
+        let damage: f32 = RIFT_HURT * self.damage_multiplier(pilot);
+        let mut dealt: f32 = 0.0;
+        for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
+            let reach: f32 = RIFT_WIDTH + enemy.kind.stats().size / 2.0;
+            if distance_to_segment(enemy.pos, from, to) < reach {
+                let before: f32 = enemy.health.max(0.0);
+                if enemy.hurt(damage, from) {
+                    enemy.flash = 0.08;
+                    enemy.slayer = pilot;
+                    dealt += before - enemy.health.max(0.0);
+                }
+            }
+        }
+        self.credit(pilot, None, dealt);
+        self.fx.spawn_beam(from, to, self.ship_color(pilot));
     }
 
     fn step_decoys(&mut self, dt: f32) {
@@ -2788,6 +3025,9 @@ impl World {
         let boss: bool = enemy.kind.is_boss();
         let slayer: usize = enemy.slayer.min(self.players.len() - 1);
         self.players[slayer].stats.kills += 1;
+        if self.players[slayer].loadout.holds(Relic::Bloodlust) {
+            self.players[slayer].rush = RUSH_TIME;
+        }
 
         let partnered: bool = enemy.kind == EnemyKind::Twin
             && self
@@ -2985,7 +3225,7 @@ fn swept(enemy: &Enemy, pos: Vec2) -> bool {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::common::ARENA_SIZE;
+    use crate::common::{ARENA_SIZE, GUARD_RADIUS};
 
     pub const DT: f32 = 1.0 / 60.0;
 
@@ -3750,6 +3990,137 @@ pub mod tests {
             world.step(DT, &PlayerInput::default());
         }
         assert!(world.enemies.iter().all(|e: &Enemy| e.id != id));
+    }
+
+    /// A quiet open map for `ship` holding `relic`, with nothing else in it.
+    fn holding(ship: Ship, relic: Relic) -> World {
+        let mut world: World = World::training(6, ship);
+        world.arena = Arena::open();
+        world.players[0].pos = center();
+        world.players[0].energy = 1.0;
+        assert!(world.take_relic(0, relic));
+        world
+    }
+
+    fn boosting(dir: Vec2) -> PlayerInput {
+        PlayerInput {
+            direction: dir,
+            ability: true,
+            ..PlayerInput::default()
+        }
+    }
+
+    #[test]
+    fn a_vanguard_s_relics_leave_fire_and_wipe_shots_out() {
+        let mut world: World = holding(Ship::Vanguard, Relic::CometTrail);
+        for _ in 0..20 {
+            world.step(DT, &boosting(Vec2::X));
+        }
+        assert!(!world.embers.is_empty());
+        let spot: Vec2 = world.embers[0].0;
+        add_enemy(&mut world, EnemyKind::Behemoth, spot);
+        let full: f32 = world.enemies[0].health;
+        world.step_embers(0.1);
+        assert!(world.enemies[0].health < full);
+
+        let mut world: World = holding(Ship::Vanguard, Relic::Slipstream);
+        world.step(DT, &boosting(Vec2::X));
+        let near: Vec2 = world.players[0].pos + Vec2::Y * 20.0;
+        world.bullets.push(Bullet::hostile(near, Vec2::ZERO, 10.0));
+        world.step(DT, &boosting(Vec2::X));
+        assert!(world.bullets.iter().all(|b: &Bullet| b.friendly));
+    }
+
+    #[test]
+    fn a_bulwark_s_relics_cover_allies_and_stun() {
+        for (relic, caught) in [(Relic::Bastion, true), (Relic::Shockplate, false)] {
+            let mut world: World = holding(Ship::Bulwark, relic);
+            world.step(DT, &boosting(Vec2::ZERO));
+            let far: Vec2 = world.players[0].pos + Vec2::X * (GUARD_RADIUS * 1.8);
+            world.bullets.push(Bullet::hostile(far, Vec2::ZERO, 10.0));
+            world.step(DT, &boosting(Vec2::ZERO));
+            assert_eq!(world.bullets.iter().all(|b: &Bullet| b.friendly), caught, "{relic:?}");
+        }
+
+        let mut world: World = holding(Ship::Bulwark, Relic::Shockplate);
+        let spot: Vec2 = world.players[0].pos + Vec2::X * 40.0;
+        add_enemy(&mut world, EnemyKind::Behemoth, spot);
+        world.enemies[0].health = 1e6;
+        world.step(DT, &boosting(Vec2::ZERO));
+        world.step(DT, &boosting(Vec2::ZERO));
+        assert!(world.enemies[0].stun > 0.0);
+    }
+
+    #[test]
+    fn a_phantom_s_relics_tear_through_and_warp_again_for_free() {
+        let mut world: World = holding(Ship::Phantom, Relic::Rift);
+        let spot: Vec2 = world.players[0].pos + Vec2::X * 120.0;
+        add_enemy(&mut world, EnemyKind::Behemoth, spot);
+        world.enemies[0].health = 1e6;
+        world.step(DT, &boosting(Vec2::X));
+        assert!(world.enemies[0].health < 1e6);
+
+        let mut world: World = holding(Ship::Phantom, Relic::Echo);
+        world.step(DT, &boosting(Vec2::X));
+        let spent: f32 = world.players[0].energy;
+        let start: Vec2 = world.players[0].pos;
+        world.step(DT, &PlayerInput::default());
+        world.step(DT, &boosting(Vec2::Y));
+        assert!(world.players[0].pos != start);
+        assert!(world.players[0].energy >= spent);
+    }
+
+    #[test]
+    fn relics_for_any_ship_do_what_they_say() {
+        let mut world: World = holding(Ship::Vanguard, Relic::Graviton);
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        assert!(world.bullets.iter().any(|b: &Bullet| b.well && b.vel == Vec2::ZERO));
+
+        let mut world: World = holding(Ship::Vanguard, Relic::ScrapShield);
+        let pickup: Pickup = Pickup {
+            pos:   world.players[0].pos,
+            kind:  PickupKind::Heal,
+            life:  5.0,
+            quirk: None,
+        };
+        world.collect(0, &pickup);
+        assert!(world.players[0].aegis);
+
+        let mut world: World = holding(Ship::Vanguard, Relic::Bloodlust);
+        let spot: Vec2 = world.players[0].pos + Vec2::X * 500.0;
+        add_enemy(&mut world, EnemyKind::Skitter, spot);
+        world.enemies[0].health = 0.0;
+        world.step(DT, &PlayerInput::default());
+        assert!(world.players[0].rush > 0.0);
+
+        let mut world: World = holding(Ship::Vanguard, Relic::Voltaic);
+        let spot: Vec2 = world.players[0].pos + Vec2::X * 200.0;
+        add_enemy(&mut world, EnemyKind::Behemoth, spot);
+        world.enemies[0].health = 1e6;
+        world.players[0].invulnerable = 0.0;
+        assert!(world.hurt_player(0, 5.0));
+        assert!(world.enemies[0].health < 1e6);
+
+        let mut world: World = crew_of_two();
+        world.players[1].pos = world.players[0].pos + Vec2::X * 300.0;
+        assert!(world.take_relic(0, Relic::TetherLink));
+        let spot: Vec2 = world.players[0].pos + Vec2::X * 150.0;
+        add_enemy(&mut world, EnemyKind::Behemoth, spot);
+        world.enemies[0].health = 1e6;
+        world.step_tethers(0.1);
+        assert_eq!(world.tethers(), vec![(0, 1)]);
+        assert!(world.enemies[0].health < 1e6);
+    }
+
+    #[test]
+    fn a_relic_is_kept_once_and_only_by_its_ship() {
+        let mut world: World = World::training(6, Ship::Vanguard);
+        assert!(world.take_relic(0, Relic::Bloodlust));
+        assert!(!world.take_relic(0, Relic::Bloodlust));
+        assert!(!world.take_relic(0, Relic::Echo));
+        let offer: Vec<Relic> = world.relics_for(0);
+        assert!(offer.iter().all(|r: &Relic| *r != Relic::Bloodlust));
     }
 
     #[test]

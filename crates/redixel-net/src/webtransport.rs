@@ -622,6 +622,10 @@ impl NetworkManager for WebTransportServer {
         true
     }
 
+    fn certificate_hash(&self) -> Option<[u8; 32]> {
+        self.cert_hash
+    }
+
     fn local_client(&self) -> Option<ClientId> {
         None
     }
@@ -1043,6 +1047,15 @@ mod tests {
 
         let free: NetConfig = NetConfig::server("127.0.0.1:0".parse().unwrap());
         assert!(try_build(&free, 60.0).unwrap().is_server());
+    }
+
+    #[test]
+    fn a_server_gives_browsers_its_certificate_and_a_client_has_none() {
+        let (server, client): (WebTransportServer, WebTransportClient) = loopback_pair();
+        let hash: Option<[u8; 32]> = NetworkManager::certificate_hash(&server);
+        assert!(hash.is_some());
+        assert_eq!(hash, server.cert_hash());
+        assert_eq!(NetworkManager::certificate_hash(&client), None);
     }
 
     #[test]

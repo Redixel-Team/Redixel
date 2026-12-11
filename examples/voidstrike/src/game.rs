@@ -3,6 +3,7 @@ use redixel::prelude::{
 };
 
 pub mod online;
+pub mod training;
 
 use crate::{
     art::Art,
@@ -87,7 +88,7 @@ pub enum Action {
 
 /// The screen being shown. Those that open over another keep it to go back to.
 ///
-/// - `Hangar`: `endless` is whether the run is to go beyond known space.
+/// - `Hangar`: choosing the ship to fly the `run` in.
 /// - `Overture`: on the way there.
 /// - `Briefing`: about the sector just reached.
 /// - `Routes`: picking one leads to the next sector.
@@ -98,6 +99,7 @@ pub enum Action {
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
+/// - `Bench`: what there is to call in and try out on a training ground.
 enum Phase {
     Title(Menu),
     Multiplayer(Menu),
@@ -109,8 +111,8 @@ enum Phase {
         endless: bool,
     },
     Hangar {
-        menu:    Menu,
-        endless: bool,
+        menu: Menu,
+        run:  Run,
     },
     Overture {
         age: f32,
@@ -146,6 +148,17 @@ enum Phase {
         record: bool,
         age:    f32,
     },
+    Bench {
+        menu: Menu,
+    },
+}
+
+/// What a run flown alone is: the campaign, AETERNUM beyond it, or practice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Campaign,
+    Aeternum,
+    Training,
 }
 
 impl Phase {
@@ -153,10 +166,10 @@ impl Phase {
         Phase::Title(Menu::new(MENU_LOCK))
     }
 
-    fn hangar(endless: bool) -> Self {
+    fn hangar(run: Run) -> Self {
         Phase::Hangar {
             menu: Menu::new(MENU_LOCK),
-            endless,
+            run,
         }
     }
 
@@ -226,6 +239,7 @@ pub struct Voidstrike {
     invite:     Option<online::Invite>,
     tick:       u64,
     heard:      Vec<Cue>,
+    bench:      training::Bench,
 }
 
 impl Voidstrike {
@@ -251,6 +265,7 @@ impl Voidstrike {
             invite:     None,
             tick:       0,
             heard:      Vec::new(),
+            bench:      training::Bench::default(),
         }
     }
 
@@ -383,7 +398,7 @@ impl Voidstrike {
             Phase::Multiplayer(menu) => self.run_multiplayer(menu, ctx, dt, back),
             Phase::Join { address } => self.run_join(address, ctx, back),
             Phase::Lobby { menu, endless } => self.run_lobby((menu, endless), ctx, dt, back),
-            Phase::Hangar { menu, endless } => self.run_hangar((menu, endless), ctx, dt, back),
+            Phase::Hangar { menu, run } => self.run_hangar((menu, run), ctx, dt, back),
             Phase::Overture { age } => self.run_overture(age, ctx, dt, back),
             Phase::Briefing { age } => self.run_briefing(age + dt, ctx, back),
             Phase::Playing => self.run_battle(ctx, dt, back),
@@ -393,6 +408,7 @@ impl Voidstrike {
             Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
             Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
+            Phase::Bench { menu } => self.run_bench(menu, ctx, dt, back),
         }
     }
 
@@ -432,9 +448,11 @@ impl Voidstrike {
             self.notice = None;
         }
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
-            Some(item @ 0..=1) => Phase::hangar(item == 1),
-            Some(2) => Phase::Multiplayer(Menu::new(0.0)),
-            Some(3) => Phase::options(Phase::Title(menu)),
+            Some(0) => Phase::hangar(Run::Campaign),
+            Some(1) => Phase::hangar(Run::Aeternum),
+            Some(2) => Phase::hangar(Run::Training),
+            Some(3) => Phase::Multiplayer(Menu::new(0.0)),
+            Some(4) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -446,7 +464,7 @@ impl Voidstrike {
 
     fn run_hangar(
         &mut self,
-        (mut menu, endless): (Menu, bool),
+        (mut menu, run): (Menu, Run),
         ctx: &mut dyn GameContext<Action>,
         dt: f32,
         back: bool,
@@ -460,12 +478,12 @@ impl Voidstrike {
 
         if let Some(pick) = pick {
             self.sound(ctx, Sfx::Ready, 0.6);
-            return self.start_run(ctx, Ship::ALL[pick.item], endless);
+            return self.start_run(ctx, Ship::ALL[pick.item], run);
         }
         if back {
             Phase::title()
         } else {
-            Phase::Hangar { menu, endless }
+            Phase::Hangar { menu, run }
         }
     }
 
@@ -554,6 +572,7 @@ impl Voidstrike {
     }
 
     fn run_battle(&mut self, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
+        self.keep_training();
         let input: PlayerInput = self.read_input(ctx);
         let clearing: bool = self.world.clear_time() > 0.0;
         if self.guesting() {
@@ -580,7 +599,11 @@ impl Voidstrike {
         }
 
         if back || ctx.input().just_pressed(Action::Pause) || self.pad.tapped(Button::Pause) {
-            Phase::paused(Phase::Playing)
+            if self.world.training {
+                Phase::Bench { menu: Menu::new(0.0) }
+            } else {
+                Phase::paused(Phase::Playing)
+            }
         } else {
             Phase::Playing
         }
@@ -589,6 +612,9 @@ impl Voidstrike {
     /// Where a step of the run led, on the game running it: the end of the run,
     /// or of the wave.
     fn after_step(&mut self, ctx: &mut dyn GameContext<Action>) -> Option<Phase> {
+        if self.world.training {
+            return None;
+        }
         if self.world.all_down() {
             self.sound(ctx, Sfx::GameOver, 0.8);
             return Some(self.end_run(false));
@@ -712,6 +738,7 @@ impl Voidstrike {
         if between_waves || self.link.is_none() {
             self.world.settle(dt);
         }
+        self.keep_training();
         let age: f32 = age + dt;
         let stay: Phase = Phase::Upgrades { age, between_waves };
         if between_waves && self.waiting() {
@@ -839,7 +866,11 @@ impl Voidstrike {
             },
             Some(0) if won => self.reward(ctx),
             Some(0) if self.hosting() => self.reopen(ctx),
-            Some(0) => Phase::hangar(self.world.voyage.is_some()),
+            Some(0) => Phase::hangar(if self.world.voyage.is_some() {
+                Run::Aeternum
+            } else {
+                Run::Campaign
+            }),
             Some(_) => self.leave_run(ctx),
             None if back => self.leave_run(ctx),
             None => Phase::Ended {
@@ -869,14 +900,22 @@ impl Voidstrike {
     }
 
     /// Replaces the world with a fresh run, seeded by when the player started it.
-    fn start_run(&mut self, ctx: &dyn GameContext<Action>, ship: Ship, endless: bool) -> Phase {
+    fn start_run(&mut self, ctx: &dyn GameContext<Action>, ship: Ship, run: Run) -> Phase {
         let seed: u64 = ctx.elapsed_time().to_bits();
-        if endless {
-            self.world = World::beyond(seed, ship);
-            return Phase::Overture { age: 0.0 };
+        match run {
+            Run::Aeternum => {
+                self.world = World::beyond(seed, ship);
+                Phase::Overture { age: 0.0 }
+            }
+            Run::Training => {
+                self.world = World::training(seed, ship);
+                Phase::Playing
+            }
+            Run::Campaign => {
+                self.world = World::new(seed, ship, 1);
+                Phase::Playing
+            }
         }
-        self.world = World::new(seed, ship, 1);
-        Phase::Playing
     }
 
     fn next_wave(&mut self, ctx: &mut dyn GameContext<Action>) {
@@ -902,6 +941,7 @@ impl Voidstrike {
                 }
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
+            Phase::Bench { menu } => menu::draw_bench(canvas, bounds, menu, &self.bench_labels(), time),
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
                 if let Some(voyage) = &world.voyage {
@@ -917,7 +957,7 @@ impl Voidstrike {
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
-                let paused: bool = matches!(self.phase, Phase::Paused { .. });
+                let paused: bool = matches!(self.phase, Phase::Paused { .. } | Phase::Bench { .. });
                 hud::draw_hud(canvas, art, world, bounds, (!paused, !self.pad.active), self.me);
             }
             Phase::Cards { table, .. } => {
@@ -946,6 +986,7 @@ impl Voidstrike {
                     age:    *age,
                 };
                 menu::draw_end(canvas, bounds, menu, world, &result, time);
+                menu::draw_stats(canvas, world, *age);
             }
         }
     }

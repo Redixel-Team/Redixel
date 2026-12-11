@@ -12,12 +12,13 @@ use crate::{
     },
     genesis,
     headline::{self, Headline},
-    hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay},
+    hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, RED, draw_overlay, short_number},
     net::Berth,
     sector::{Mutation, Rule, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
     view::{Bounds, Canvas, surface_size, ui_camera},
-    world::World,
+    weapon::WeaponType,
+    world::{Stats, World},
 };
 
 pub const BLUE: Rgb = (122, 202, 255);
@@ -190,8 +191,8 @@ fn draw_list_but(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize,
     }
 }
 
-pub const TITLE_ITEMS: [&str; 5] = ["START", "AETERNUM", "MULTIPLAYER", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 360.0;
+pub const TITLE_ITEMS: [&str; 6] = ["START", "AETERNUM", "TRAINING", "MULTIPLAYER", "OPTIONS", "QUIT"];
+pub const TITLE_TOP: f32 = 342.0;
 
 /// Draws the title screen, with `notice` under the name if something went wrong.
 pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (notice, time): (Option<&str>, f32)) {
@@ -218,7 +219,7 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (
     .enumerate()
     {
         let color: Color = DIM.lerp(Color::WHITE, 0.3);
-        canvas.text_centered(hint, MID, 576.0 + line as f32 * 21.0, Style::Fine, color);
+        canvas.text_centered(hint, MID, 591.0 + line as f32 * 21.0, Style::Fine, color);
     }
 }
 
@@ -494,6 +495,91 @@ pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
 pub const WIN_ITEMS: [&str; 2] = ["ENTER AETERNUM", "TITLE"];
 pub const END_TOP: f32 = 468.0;
 
+pub const BENCH_TOP: f32 = 117.0;
+
+/// Draws what there is to call in and try out on a training ground, over it.
+pub fn draw_bench(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, labels: &[String], time: f32) {
+    draw_overlay(canvas, bounds, MENU_SHADE);
+    Headline::new("TRAINING", 48.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    let items: Vec<&str> = labels.iter().map(String::as_str).collect();
+    draw_list(canvas, &items, BENCH_TOP, menu.selected);
+    let hint: &str = "A AND D, OR THE SIDES, TO CHOOSE   ENTER, OR THE MIDDLE, TO USE";
+    canvas.text_centered(hint, MID, 678.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
+}
+
+/// Where what each ship did over a run starts, and how wide it is for each.
+const STATS_TOP: f32 = 570.0;
+const STATS_WIDTH: f32 = 300.0;
+/// How many weapons are shown for each ship, the ones that dealt the most.
+const STATS_WEAPONS: usize = 3;
+
+/// Draws what each ship did over the run, side by side, once the end has had
+/// time to sink in.
+pub fn draw_stats(canvas: &mut Canvas, world: &World, age: f32) {
+    let shown: f32 = ((age - 1.0) * 3.0).clamp(0.0, 1.0);
+    if shown <= 0.0 {
+        return;
+    }
+    let light: Color = DIM.lerp(Color::WHITE, 0.6).with_alpha(shown);
+    let minutes: u32 = (world.time / 60.0) as u32;
+    let seconds: u32 = world.time as u32 % 60;
+    let summary: String = format!("TIME {minutes}:{seconds:02}   BEST COMBO X{}", world.best_combo);
+    canvas.text_centered(&summary, MID, STATS_TOP, Style::Fine, light);
+
+    let pilots: Vec<usize> = (0..world.players.len())
+        .filter(|&i: &usize| !world.players[i].absent)
+        .collect();
+    let start: f32 = MID - STATS_WIDTH * pilots.len() as f32 / 2.0;
+    for (column, &pilot) in pilots.iter().enumerate() {
+        let left: f32 = start + column as f32 * STATS_WIDTH + 18.0;
+        let color: Color = opaque(world.ship_color(pilot)).with_alpha(shown);
+        draw_pilot_stats(canvas, world, pilot, (left, color, light));
+    }
+}
+
+/// Draws what the ship `pilot` did, in a column starting at `left`.
+fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, color, light): (f32, Color, Color)) {
+    const WIDTH: f32 = STATS_WIDTH - 36.0;
+    const BAR: Vec2 = Vec2::new(96.0, 6.0);
+
+    let stats: &Stats = &world.players[pilot].stats;
+    let ship: Ship = world.players[pilot].loadout.ship;
+    let mut y: f32 = STATS_TOP + 24.0;
+    let lead: String = format!("{}  {} KILLS", ship.name(), stats.kills);
+    canvas.text(&lead, Vec2::new(left, y), Style::Fine, color);
+    let dealt: String = format!("{} DMG", short_number(stats.dealt()));
+    canvas.text_right(&dealt, Vec2::new(left + WIDTH, y), Style::Fine, color);
+
+    let mut weapons: Vec<(WeaponType, f32)> = WeaponType::ALL
+        .into_iter()
+        .map(|w: WeaponType| (w, stats.damage[w as usize]))
+        .filter(|&(_, dealt): &(WeaponType, f32)| dealt > 0.0)
+        .collect();
+    weapons.sort_by(|a: &(WeaponType, f32), b: &(WeaponType, f32)| b.1.total_cmp(&a.1));
+    let most: f32 = stats.dealt().max(1.0);
+    let rows = weapons
+        .into_iter()
+        .take(STATS_WEAPONS)
+        .map(|(w, dealt): (WeaponType, f32)| (w.name(), opaque(w.color()), dealt))
+        .chain((stats.other > 0.0).then_some(("OTHER", Color::WHITE, stats.other)));
+    for (name, tint, dealt) in rows {
+        y += 18.0;
+        canvas.text(name, Vec2::new(left, y), Style::Fine, light);
+        let bar: Vec2 = Vec2::new(left + WIDTH - BAR.x - 48.0, y + 4.0);
+        canvas.bar(bar, BAR, dealt / most, tint.with_alpha(light.a));
+        canvas.text_right(&short_number(dealt), Vec2::new(left + WIDTH, y), Style::Fine, light);
+    }
+    if !stats.rescued.is_empty() {
+        y += 18.0;
+        let names: Vec<&str> = stats
+            .rescued
+            .iter()
+            .map(|&i: &u8| world.players[i as usize].loadout.ship.name())
+            .collect();
+        canvas.text(&format!("REVIVED {}", names.join(", ")), Vec2::new(left, y), Style::Fine, light);
+    }
+}
+
 /// What a run came to.
 pub struct Result {
     pub won:    bool,
@@ -561,6 +647,7 @@ mod tests {
             (PAUSE_TOP, PAUSE_ITEMS.len()),
             (OPTIONS_TOP, OPTIONS_COUNT),
             (END_TOP, END_ITEMS.len()),
+            (BENCH_TOP, crate::game::training::ITEMS),
         ] {
             assert!(top + count as f32 * ITEM_SPACING < VIEW_SIZE.y);
         }

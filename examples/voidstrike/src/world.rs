@@ -217,6 +217,8 @@ pub enum Cue {
 ///   it alone, until the game shakes it.
 /// - `thrust`: the way its pilot is steering, if any, for its engine to show.
 /// - `absent`: its pilot left the run, which goes on without the ship.
+/// - `stats`: what it has done so far in the run, and `recent` when it dealt how
+///   much damage lately, for how hard it is hitting right now.
 pub struct Player {
     pub pos:            Vec2,
     pub vel:            Vec2,
@@ -251,6 +253,27 @@ pub struct Player {
     pub jolt:           f32,
     pub thrust:         Vec2,
     pub absent:         bool,
+    pub stats:          Stats,
+    pub recent:         Vec<(f32, f32)>,
+}
+
+/// What a ship did over a run: the damage each weapon dealt, and `other` what
+/// its ability, burns and poisons did; how many it killed; the ships it
+/// `rescued`, by their place in [`World::players`]; and the damage it took.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Stats {
+    pub damage:  [f32; WeaponType::ALL.len()],
+    pub other:   f32,
+    pub kills:   u32,
+    pub rescued: Vec<u8>,
+    pub taken:   f32,
+}
+
+impl Stats {
+    /// All the damage dealt, however it was.
+    pub fn dealt(&self) -> f32 {
+        self.damage.iter().sum::<f32>() + self.other
+    }
 }
 
 impl Player {
@@ -289,6 +312,8 @@ impl Player {
             jolt:           0.0,
             thrust:         Vec2::ZERO,
             absent:         false,
+            stats:          Stats::default(),
+            recent:         Vec::new(),
         }
     }
 
@@ -413,7 +438,8 @@ pub struct Decoy {
     pub owner:  usize,
 }
 
-/// An explosion, and the ship it is credited to if it is any's.
+/// An explosion, the ship it is credited to if it is any's and the weapon that
+/// set it off if one did, and what it is made of.
 pub struct Blast {
     pub pos:           Vec2,
     pub radius:        f32,
@@ -465,10 +491,12 @@ pub struct World {
     pub time:               f32,
     pub wave_time:          f32,
     pub demo:               bool,
+    pub training:           bool,
     pub(crate) flow:        FlowField,
     queue:                  Vec<EnemyKind>,
     pub(crate) combo:       u32,
     pub(crate) combo_timer: f32,
+    pub best_combo:         u32,
     pub(crate) freeze:      f32,
     spawn_timer:            f32,
     asteroid_timer:         f32,
@@ -537,10 +565,12 @@ impl World {
             time: 0.0,
             wave_time: 0.0,
             demo: false,
+            training: false,
             flow,
             queue: Vec::new(),
             combo: 0,
             combo_timer: 0.0,
+            best_combo: 0,
             freeze: 0.0,
             spawn_timer: 0.0,
             asteroid_timer: 0.0,
@@ -630,6 +660,11 @@ impl World {
         roster.reverse();
         self.event = event;
         self.queue = roster;
+        if self.training {
+            self.event = WaveEvent::None;
+            self.queue.clear();
+            self.guard = None;
+        }
 
         self.arena_seed = self.rng.state();
         self.arena = Self::lay_arena(self.voyage.as_ref(), &mut self.rng);
@@ -924,7 +959,11 @@ impl World {
         self.resolve_deaths();
         self.step_husks(dt);
 
-        let done: bool = self.queue.is_empty() && self.portals.is_empty() && self.enemies.is_empty();
+        let done: bool = !self.training
+            && self.queue.is_empty()
+            && self.portals.is_empty()
+            && self.enemies.is_empty()
+            && self.husks.is_empty();
         if done && !self.wave_clearing() {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.asteroids.clear();
@@ -977,8 +1016,9 @@ impl World {
             return false;
         }
 
-        self.players[pilot].health -=
-            (damage * ferocity(self.wave)).min(self.players[pilot].loadout.max_health() * WORST_HIT);
+        let taken: f32 = (damage * ferocity(self.wave)).min(self.players[pilot].loadout.max_health() * WORST_HIT);
+        self.players[pilot].health -= taken;
+        self.players[pilot].stats.taken += taken;
         if !self.players[pilot].alive()
             && self.players[pilot].failsafe
             && self.players[pilot].loadout.has(Upgrade::Failsafe)
@@ -1609,6 +1649,13 @@ impl World {
 
     /// Brings a wreck back with a share of its hull, untouchable for a moment.
     fn raise(&mut self, pilot: usize) {
+        let pos: Vec2 = self.players[pilot].pos;
+        for i in 0..self.players.len() {
+            let near: bool = (self.players[i].pos - pos).length() < REVIVE_RADIUS;
+            if i != pilot && near && self.players[i].alive() {
+                self.players[i].stats.rescued.push(pilot as u8);
+            }
+        }
         let player: &mut Player = &mut self.players[pilot];
         player.health = player.loadout.max_health() * REVIVE_HEALTH;
         player.invulnerable = REVIVE_GRACE;
@@ -1724,6 +1771,7 @@ impl World {
     fn guard(&mut self, pilot: usize, dt: f32) {
         let pos: Vec2 = self.players[pilot].pos;
         let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
+        let mut rammed: f32 = 0.0;
         for enemy in &mut self.enemies {
             let gap: Vec2 = enemy.pos - pos;
             if gap.length() < GUARD_RADIUS + enemy.kind.stats().size / 2.0 {
@@ -1731,12 +1779,14 @@ impl World {
                 if enemy.hurt(damage, pos) {
                     enemy.flash = 0.05;
                     enemy.slayer = pilot;
+                    rammed += before - enemy.health.max(0.0);
                 }
                 if !enemy.kind.is_boss() {
                     enemy.vel += gap.normalise() * (2600.0 * dt);
                 }
             }
         }
+        self.credit(pilot, None, rammed);
 
         let reflects: bool = self.players[pilot].loadout.has(Upgrade::Mirror);
         let color: Rgb = self.ship_color(pilot);
@@ -1945,7 +1995,10 @@ impl World {
             let eaten: f32 = if enemy.venom_time > 0.0 { enemy.venom } else { 0.0 };
             enemy.venom = eaten;
             let burning: f32 = if enemy.burn > 0.0 { BURN_DAMAGE } else { 0.0 };
-            enemy.hurt((burning + eaten) * dt, enemy.pos);
+            let before: f32 = enemy.health.max(0.0);
+            if enemy.hurt((burning + eaten) * dt, enemy.pos) {
+                ailing.push((enemy.slayer, before - enemy.health.max(0.0)));
+            }
             enemy.regrow(regrowth, dt);
             if trail_due && eaten > 0.0 {
                 let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
@@ -1959,7 +2012,7 @@ impl World {
             if enemy.detonated() {
                 enemy.health = 0.0;
             }
-            for (pilot, &(pos, exposed)) in ships.iter().enumerate() {
+            for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| !enemy.dummy) {
                 if exposed && squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE) {
                     contact[pilot] = contact[pilot].max(stats.contact);
                 }
@@ -1996,6 +2049,9 @@ impl World {
         }
         for (pilot, damage) in contact.into_iter().enumerate() {
             self.hurt_player(pilot, damage);
+        }
+        for (pilot, dealt) in ailing {
+            self.credit(pilot, None, dealt);
         }
     }
 
@@ -2301,6 +2357,7 @@ impl World {
     }
 
     fn explode(&mut self, blast: &Blast) {
+        let mut blasted: f32 = 0.0;
         for enemy in &mut self.enemies {
             let reach: f32 = blast.radius + enemy.kind.stats().size / 2.0;
             let gap: Vec2 = enemy.pos - blast.pos;
@@ -2309,6 +2366,7 @@ impl World {
                 if enemy.hurt(blast.enemy_damage, blast.pos) {
                     enemy.flash = 0.08;
                     enemy.slayer = blast.owner.unwrap_or(enemy.slayer);
+                    blasted += before - enemy.health.max(0.0);
                 }
                 if !enemy.kind.is_boss() {
                     enemy.vel += gap.normalise() * 400.0;
@@ -2316,6 +2374,9 @@ impl World {
             }
         }
 
+        if let Some(owner) = blast.owner {
+            self.credit(owner, blast.weapon, blasted);
+        }
         for pilot in 0..self.players.len() {
             if (self.players[pilot].pos - blast.pos).length() < blast.radius {
                 self.hurt_player(pilot, blast.player_damage);
@@ -2344,15 +2405,15 @@ impl World {
         let stats: EnemyStats = enemy.kind.stats();
         let boss: bool = enemy.kind.is_boss();
         let slayer: usize = enemy.slayer.min(self.players.len() - 1);
+        self.players[slayer].stats.kills += 1;
 
-        self.burst(enemy.pos, stats.color, if boss { 120 } else { 28 }, 380.0, 0.7, 9.0);
-        self.fx.spawn_ring(enemy.pos, stats.size * 1.6, stats.color);
-        self.cue(if boss { Cue::BossDeath } else { Cue::Kill });
         if boss {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.freeze = self.freeze.max(0.25);
-            self.fx.add_shake(25.0);
-            self.fx.spawn_ring(enemy.pos, 400.0, stats.color);
+            self.fx.add_shake(14.0);
+            self.fx.spawn_ring(enemy.pos, stats.size * 1.6, stats.color);
+            self.cue(Cue::BossBreak);
+            self.husks.push(enemy.husk(AGONY));
             for pilot in 0..self.players.len() {
                 self.heal(pilot, self.players[pilot].loadout.max_health() * BOSS_REPAIR);
             }
@@ -2438,6 +2499,7 @@ impl World {
         }
 
         self.combo += 1;
+        self.best_combo = self.best_combo.max(self.combo);
         self.combo_timer = COMBO_WINDOW;
         let worth: u32 = stats.score * if enemy.elite { ELITE_SCORE } else { 1 } * self.multiplier();
         self.score += worth;
@@ -2972,6 +3034,8 @@ pub mod tests {
         idle_crew(&mut world, (REVIVE_TIME * 0.6 / DT) as usize);
         let max: f32 = world.players[1].loadout.max_health();
         assert!((world.players[1].health - max * REVIVE_HEALTH).abs() < 1e-3);
+        assert_eq!(world.players[0].stats.rescued, vec![1]);
+        assert!(world.players[1].stats.rescued.is_empty());
 
         world.players[0].health = 0.0;
         world.players[1].health = 0.0;

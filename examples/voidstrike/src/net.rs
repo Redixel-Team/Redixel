@@ -15,7 +15,7 @@ use crate::{
     ship::Ship,
     upgrade::{LoadoutState, Upgrade},
     weapon::{Bullet, WeaponType},
-    world::{Asteroid, Cue, Decoy, Hazard, Pickup, PickupKind, PlayerInput, Portal, World},
+    world::{Asteroid, Cue, Decoy, Hazard, Pickup, PickupKind, PlayerInput, Portal, Stats, World},
 };
 
 /// The port a host listens on unless told otherwise.
@@ -84,6 +84,8 @@ pub enum ToCrew {
     Routes(Box<[Sector; 2]>),
     /// The way each seat voted for so far, if it has.
     Votes(Vec<Option<usize>>),
+    /// What every ship did over the run, and the best combo, as it ends.
+    Stats { stats: Vec<Stats>, best_combo: u32 },
     /// What everyone moves on to.
     Stage(Stage),
 }
@@ -704,6 +706,33 @@ mod tests {
         }
         let sent: LoadoutState = unpack(&pack(&LoadoutState::from(&world.players[1].loadout))).unwrap();
         assert_eq!(LoadoutState::from(&Loadout::from(&sent)), sent);
+    }
+
+    #[test]
+    fn what_each_ship_did_crosses_the_network_whole() {
+        let mut host: World = busy_crew(4, 1);
+        for _ in 0..600 {
+            let inputs: [PlayerInput; 2] = [host.autopilot(0), host.autopilot(1)];
+            host.step_crew(DT, &inputs);
+        }
+        let stats: Vec<Stats> = host
+            .players
+            .iter()
+            .map(|p: &crate::world::Player| p.stats.clone())
+            .collect();
+        assert!(stats.iter().any(|s: &Stats| s.dealt() > 0.0));
+        let message: ToCrew = ToCrew::Stats {
+            stats:      stats.clone(),
+            best_combo: host.best_combo,
+        };
+        let Some(ToCrew::Stats {
+            stats: sent,
+            best_combo,
+        }) = unpack::<ToCrew>(&pack(&message))
+        else {
+            panic!("the stats did not cross");
+        };
+        assert_eq!((sent, best_combo), (stats, host.best_combo));
     }
 
     #[test]

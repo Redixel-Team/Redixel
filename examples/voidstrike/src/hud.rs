@@ -277,7 +277,11 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     let color: Rgb = if boss { RED } else { world.ship_color(me) };
     draw_plate(canvas, Vec2::new(MID - SIZE.x / 2.0, top), SIZE, opaque(color));
 
-    let title: String = format!("WAVE {}", world.wave);
+    let title: String = if world.training {
+        "TRAINING".into()
+    } else {
+        format!("WAVE {}", world.wave)
+    };
     let total: String = if world.voyage.is_none() {
         format!("/{FINAL_WAVE}")
     } else {
@@ -307,6 +311,20 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     let line: f32 = if world.rules().is_empty() { 0.0 } else { 24.0 };
     if let Some(event) = world.event.name() {
         canvas.text_centered(event, MID, below + line, Style::Fine, gold);
+    }
+    if world.training {
+        let dps: String = format!("DPS {}", short_number(world.dps(me)));
+        canvas.text_centered(&dps, MID, below + line, Style::Fine, gold);
+    }
+}
+
+/// A number in a few letters: thousands and millions shortened.
+pub fn short_number(value: f32) -> String {
+    match value {
+        v if v >= 1e6 => format!("{:.1}M", v / 1e6),
+        v if v >= 1e4 => format!("{:.0}K", v / 1e3),
+        v if v >= 1e3 => format!("{:.1}K", v / 1e3),
+        v => format!("{v:.0}"),
     }
 }
 
@@ -429,6 +447,9 @@ fn draw_boss(canvas: &mut Canvas, boss: &Enemy, bounds: Bounds, time: f32) {
 /// Announces the wave as it starts, and celebrates its end.
 fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
     let age: f32 = world.wave_time;
+    if world.training {
+        return;
+    }
 
     if world.clear_time() > 0.0 {
         let age: f32 = world.clear_time();

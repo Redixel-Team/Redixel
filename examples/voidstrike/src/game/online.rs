@@ -16,7 +16,7 @@ use crate::{
     sector::Sector,
     ship::Ship,
     upgrade::{Loadout, LoadoutState},
-    world::{PlayerInput, World},
+    world::{Player, PlayerInput, Stats, World},
 };
 
 /// The keys of the address pad, in the order they are drawn: the last one
@@ -627,6 +627,13 @@ impl Voidstrike {
                 }
                 phase
             }
+            ToCrew::Stats { stats, best_combo } => {
+                for (player, stats) in self.world.players.iter_mut().zip(stats) {
+                    player.stats = stats;
+                }
+                self.world.best_combo = best_combo;
+                phase
+            }
             ToCrew::Stage(stage) => self.move_on(stage, phase),
             ToCrew::Lobby(_) => phase,
         }
@@ -662,6 +669,11 @@ impl Voidstrike {
             && now != before
             && let Some(stage) = now
         {
+            if matches!(stage, Stage::Ended { .. }) {
+                let stats: Vec<Stats> = self.world.players.iter().map(|p: &Player| p.stats.clone()).collect();
+                let best_combo: u32 = self.world.best_combo;
+                self.tell(ctx, &ToCrew::Stats { stats, best_combo });
+            }
             self.tell(ctx, &ToCrew::Stage(stage));
         }
     }

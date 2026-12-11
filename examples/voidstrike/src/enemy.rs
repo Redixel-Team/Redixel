@@ -520,6 +520,7 @@ impl Enemy {
             fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
             slayer: 0,
+            dummy: false,
             mode: Mode::Roam,
             aim: Vec2::X,
             phase: 1,

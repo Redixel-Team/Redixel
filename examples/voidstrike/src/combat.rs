@@ -329,7 +329,7 @@ impl World {
             struck.push(self.enemies[index].id);
             self.fx.spawn_beam(from, to, color);
             bolt.afflict(&mut self.enemies[index]);
-            self.damage_enemy(pilot, index, bolt.damage, from, Vec2::ZERO);
+            self.damage_enemy((pilot, Some(bolt.weapon)), index, bolt.damage, from, Vec2::ZERO);
             from = to;
         }
     }
@@ -348,7 +348,7 @@ impl World {
             self.fx.spawn_beam(from, self.enemies[index].pos, bolt.color());
             self.fx.spawn_beam(from, self.enemies[index].pos, (255, 255, 255));
             bolt.afflict(&mut self.enemies[index]);
-            self.damage_enemy(pilot, index, damage, from, Vec2::ZERO);
+            self.damage_enemy((pilot, Some(bolt.weapon)), index, damage, from, Vec2::ZERO);
         }
     }
 
@@ -686,8 +686,16 @@ impl World {
         }
     }
 
-    /// Hurts an enemy from `from`, sometimes doubly, and knocks it by `push`.
-    fn damage_enemy(&mut self, pilot: usize, index: usize, damage: f32, from: Vec2, push: Vec2) {
+    /// Hurts an enemy from `from`, sometimes doubly, and knocks it by `push`,
+    /// counting it to the ship `pilot` and the `weapon` it was dealt with.
+    fn damage_enemy(
+        &mut self,
+        (pilot, weapon): (usize, Option<WeaponType>),
+        index: usize,
+        damage: f32,
+        from: Vec2,
+        push: Vec2,
+    ) {
         let critical: bool = self.rng.unit() < self.players[pilot].loadout.crit_chance();
         let damage: f32 = if critical {
             damage * self.players[pilot].loadout.crit_multiplier()
@@ -709,26 +717,31 @@ impl World {
         if !kind.is_boss() {
             enemy.vel += push;
         }
+        let dealt: f32 = before - enemy.health.max(0.0);
+        self.credit(pilot, weapon, dealt);
         self.burst(pos, kind.stats().color, 5, 200.0, 0.3, 5.0);
         if critical {
-            self.spread_critical(pilot, id, pos, damage * CRIT_SHARE);
+            self.spread_critical((pilot, weapon), id, pos, damage * CRIT_SHARE);
         }
         self.cue(Cue::Hit);
     }
 
     /// Has a critical hit on the enemy `id` at `pos` hurt the ones around it.
-    fn spread_critical(&mut self, pilot: usize, id: u32, pos: Vec2, damage: f32) {
+    fn spread_critical(&mut self, (pilot, weapon): (usize, Option<WeaponType>), id: u32, pos: Vec2, damage: f32) {
         const COLOR: Rgb = (255, 220, 90);
 
         self.fx.spawn_popup(pos, "CRIT!".into(), COLOR);
         self.fx.spawn_ring(pos, CRIT_REACH, COLOR);
+        let mut spread: f32 = 0.0;
         for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.id != id) {
             let before: f32 = enemy.health.max(0.0);
             if (enemy.pos - pos).length() < CRIT_REACH && enemy.hurt(damage, pos) {
                 enemy.flash = 0.08;
                 enemy.slayer = pilot;
+                spread += before - enemy.health.max(0.0);
             }
         }
+        self.credit(pilot, weapon, spread);
     }
 
     /// Resolves bullets against enemies, the ships, and each other.
@@ -791,17 +804,18 @@ impl World {
         let push: Vec2 = bullet.vel.normalise() * force;
         let (lance, arcs, rail): (bool, bool, bool) = (bullet.ghost, bullet.arcs, bullet.weapon == WeaponType::Railgun);
         let pilot: usize = bullet.owner.min(self.players.len() - 1);
+        let shot: WeaponType = bullet.weapon;
         if lance && rail {
             self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
         }
-        self.damage_enemy(pilot, target, damage, from, push);
+        self.damage_enemy((pilot, Some(shot)), target, damage, from, push);
         if rail && self.players[pilot].loadout.has(Upgrade::Recycler) && self.enemies[target].health <= 0.0 {
             let room: f32 = self.room(pilot);
             self.players[pilot].reload(RECLAIMED, room);
         }
         if arcs {
             let share: f32 = if lance { LANCE_ARC_SHARE } else { RAIL_ARC_SHARE };
-            self.arc_from(pilot, target, damage * share, color);
+            self.arc_from((pilot, Some(shot)), target, damage * share, color);
         }
     }
 
@@ -826,7 +840,7 @@ impl World {
     }
 
     /// Lightning from an enemy just hit to the ones nearest to it.
-    fn arc_from(&mut self, pilot: usize, index: usize, damage: f32, color: Rgb) {
+    fn arc_from(&mut self, (pilot, weapon): (usize, Option<WeaponType>), index: usize, damage: f32, color: Rgb) {
         let from: Vec2 = self.enemies[index].pos;
         let mut struck: Vec<u32> = vec![self.enemies[index].id];
 
@@ -835,7 +849,7 @@ impl World {
         {
             struck.push(self.enemies[next].id);
             self.fx.spawn_beam(from, self.enemies[next].pos, color);
-            self.damage_enemy(pilot, next, damage, from, Vec2::ZERO);
+            self.damage_enemy((pilot, weapon), next, damage, from, Vec2::ZERO);
         }
     }
 
@@ -918,7 +932,12 @@ mod tests {
         common::VENOM_LIMIT,
         deck::{Card, Tuning},
         quirk::Perk,
-        world::tests::{DT, add_enemy, empty_world},
+        ship::Ship,
+        upgrade::Loadout,
+        world::{
+            DPS_SPAN, Stats,
+            tests::{DT, add_enemy, empty_world},
+        },
     };
 
     fn fly(world: &mut World, steps: usize) {
@@ -938,6 +957,30 @@ mod tests {
 
         fly(&mut world, 60);
         assert_eq!(world.enemies[0].health, 200.0 - WeaponType::Railgun.stats().damage);
+    }
+
+    #[test]
+    fn damage_counts_to_the_weapon_and_the_ship_that_dealt_it() {
+        let mut world: World = World::crew(1, &[Ship::Vanguard, Ship::Phantom], 1);
+        world.clear_arena();
+        world.arena = Arena::open();
+        world.players[0].pos = Vec2::new(100.0, 400.0);
+        world.players[1].pos = Vec2::new(100.0, 60.0);
+        world.players[1].equip(WeaponType::Railgun);
+        world.players[1].loadout = Loadout::new(Ship::Phantom);
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(200.0, 60.0));
+        world.enemies[0].health = 10_000.0;
+        world.shoot(1);
+        fly(&mut world, 60);
+
+        let dealt: f32 = 10_000.0 - world.enemies[0].health;
+        let stats: &Stats = &world.players[1].stats;
+        assert!(dealt > 0.0);
+        assert!((stats.damage[WeaponType::Railgun as usize] - dealt).abs() < 0.01, "{stats:?}");
+        assert_eq!(stats.dealt(), stats.damage[WeaponType::Railgun as usize]);
+        assert_eq!(world.players[0].stats.dealt(), 0.0);
+        assert!((world.dps(1) - dealt / DPS_SPAN).abs() < 0.01);
+        assert!(world.dps(0).is_sign_positive());
     }
 
     #[test]

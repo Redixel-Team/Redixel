@@ -85,7 +85,8 @@ redixel/
 │   ├── shooter_mp/             # Authoritative-server multiplayer shooter
 │   ├── sprite/                 # Textured 3D crate with tinted 2D sprites drawn over it
 │   ├── triangle/               # Basic 2D rendering example
-│   └── triangle_3d/            # Rotating 3D tetrahedron with perspective and depth
+│   ├── triangle_3d/            # Rotating 3D tetrahedron with perspective and depth
+│   └── voidstrike/             # Roguelite space shooter with an arcade look and sound
 └── tools/
     ├── builder/                # Generates the games manifest for the web playground
     └── fps-bench/              # Frame-time and allocation benchmark run in CI

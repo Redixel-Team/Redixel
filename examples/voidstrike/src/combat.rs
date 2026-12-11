@@ -1,0 +1,1721 @@
+use std::f32::consts::{PI, TAU};
+
+use redixel::prelude::Vec2;
+
+use crate::{
+    combo::{Combo, Traits},
+    common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
+    effects::{Burn, Effects},
+    enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
+    quirk::{Flaw, Quirk},
+    relic::Relic,
+    upgrade::Upgrade,
+    weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
+    world::{Blast, Cue, GRAVITON_AHEAD, GRAVITON_LIFE, Player, World},
+};
+
+/// How far ahead of the ship's middle its guns are.
+pub const MUZZLE: f32 = 27.0;
+
+/// How far a homing bullet looks for a target.
+const HOMING_RANGE: f32 = 420.0;
+
+/// How far around a combo reaches, how long the fire of an inferno burns, and
+/// how many shards a shatter or shrapnel bursts into, each with what share of
+/// the shot's damage.
+const COMBO_REACH: f32 = 140.0;
+const COMBO_FIRE: f32 = 2.2;
+const SHARDS: usize = 6;
+const SHARD_SHARE: f32 = 0.3;
+
+/// How hard an enemy orb that chases the ships turns towards them.
+const SEEK_TURN: f32 = 1.6;
+
+/// How hard a pulse laser's bolts turn once they seek, and how often they bounce
+/// once they rebound.
+const TRACKER_TURN: f32 = 3.5;
+const REBOUNDS: u32 = 2;
+
+/// How hard, and from how far, a plasma bolt drags enemies along.
+const GRAVITY_PULL: f32 = 900.0;
+const GRAVITY_REACH: f32 = 170.0;
+
+/// How many enemies a railgun's hit arcs to, and the share of its damage, or of
+/// its lance's.
+const RAIL_ARCS: usize = 2;
+const RAIL_ARC_SHARE: f32 = 0.4;
+const LANCE_ARC_SHARE: f32 = 0.12;
+
+/// How big a hammer's shells explode once they do, and how hard.
+const QUAKE_BLAST: f32 = 75.0;
+const QUAKE_DAMAGE: f32 = 18.0;
+
+/// How many enemies a skewering needle goes through.
+const SKEWER_PIERCE: u32 = 2;
+
+/// How long a shot flies before it forks, how far apart its halves go, in radians,
+/// and the share of its damage each does.
+const FORK_TIME: f32 = 0.45;
+const FORK_SPREAD: f32 = 0.35;
+const FORK_DAMAGE: f32 = 0.75;
+
+/// How much bigger each power core makes shots.
+const CORE_SIZE: f32 = 0.1;
+
+/// How far a critical hit hurts the enemies around, and the share of its damage.
+const CRIT_REACH: f32 = 90.0;
+const CRIT_SHARE: f32 = 0.4;
+
+/// How fast armor sends a shot back, and how long until the next.
+const DEFLECT_SPEED: f32 = 360.0;
+const DEFLECT_REST: f32 = 0.15;
+
+/// How many shots a railgun gets back for a kill.
+const RECLAIMED: f32 = 2.0;
+
+/// The share of a pickup's ammo that a full charge takes.
+const CHARGED_AMMO: f32 = 0.2;
+
+/// How far lightning reaches from the ship, and then from enemy to enemy.
+const ARC_REACH: f32 = 340.0;
+const ARC_JUMP: f32 = 200.0;
+const ARC_JUMPS: usize = 3;
+
+/// How far a storm strikes, and how many enemies.
+const STORM_REACH: f32 = 520.0;
+const STORM_TARGETS: usize = 10;
+
+/// How far a singularity pulls from, and how hard.
+const WELL_REACH: f32 = 300.0;
+const WELL_PULL: f32 = 1800.0;
+
+/// How quickly it stops moving.
+const WELL_DRAG: f32 = 2.5;
+
+/// How many sparks fall into it each second.
+pub(crate) const WELL_SPARKS: f32 = 6000.0;
+
+/// How many sparks fly off each enemy a lance goes through.
+const LANCE_SPARKS: usize = 200;
+
+/// How far a bullet may move between two checks for a hit.
+const HIT_STEP: f32 = 20.0;
+
+/// How far to each side the halves of a double shot leave.
+const DOUBLE_SIDE: f32 = 8.0;
+
+const DRONE_COOLDOWN: f32 = 0.7;
+const DRONE_DAMAGE: f32 = 10.0;
+
+impl World {
+    /// Where the player's drones are.
+    pub fn drones(&self, pilot: usize) -> impl Iterator<Item = Vec2> + use<> {
+        let (count, time, pos): (u32, f32, Vec2) = (
+            self.players[pilot].loadout.rank(Upgrade::Drone),
+            self.time,
+            self.players[pilot].pos,
+        );
+        (0..count).map(move |i: u32| pos + from_angle(time * 2.0 + PI * i as f32) * 44.0)
+    }
+
+    pub(crate) fn step_drones(&mut self, pilot: usize, dt: f32) {
+        self.players[pilot].drone_cooldown -= dt;
+        if self.players[pilot].drone_cooldown > 0.0 {
+            return;
+        }
+
+        self.players[pilot].drone_cooldown = DRONE_COOLDOWN;
+        for pos in self.drones(pilot) {
+            if let Some(index) = self.nearest_enemy(pos, 450.0, &[]) {
+                let dir: Vec2 = (self.enemies[index].pos - pos).normalise();
+                self.bullets.push(Bullet {
+                    damage: DRONE_DAMAGE * self.damage_multiplier(pilot),
+                    size: 6.0,
+                    owner: pilot,
+                    ..Bullet::new(WeaponType::Pulse, pos, dir)
+                });
+            }
+        }
+    }
+
+    /// The enemy nearest to `pos` that is within `reach` and not in `skipped`.
+    fn nearest_enemy(&self, pos: Vec2, reach: f32, skipped: &[u32]) -> Option<usize> {
+        (0..self.enemies.len())
+            .filter(|&i: &usize| !skipped.contains(&self.enemies[i].id))
+            .map(|i: usize| (i, (self.enemies[i].pos - pos).length()))
+            .filter(|&(_, distance): &(usize, f32)| distance < reach)
+            .min_by(|a: &(usize, f32), b: &(usize, f32)| a.1.total_cmp(&b.1))
+            .map(|(i, _): (usize, f32)| i)
+    }
+
+    /// Where shots leave the ship, short of any wall it is pressed against.
+    pub fn muzzle(&self, pilot: usize) -> Vec2 {
+        self.arena
+            .raycast(self.players[pilot].pos, from_angle(self.players[pilot].facing), MUZZLE)
+    }
+
+    /// What everything the player does is multiplied by right now. Bonuses add
+    /// up rather than multiply each other.
+    pub fn damage_multiplier(&self, pilot: usize) -> f32 {
+        let desperate: bool = self.players[pilot].health < self.players[pilot].loadout.max_health() * 0.4;
+        let mut factor: f32 = 1.0 + self.players[pilot].loadout.damage_bonus();
+        if desperate && self.players[pilot].loadout.has(Upgrade::Meltdown) {
+            factor += 0.6;
+        }
+        if self.players[pilot].charge >= 1.0 && self.players[pilot].loadout.has(Upgrade::Overdrive) {
+            factor += 0.4;
+        }
+        if self.players[pilot].ambush > 0.0 {
+            factor += self.players[pilot].loadout.ambush_bonus();
+        }
+        factor
+    }
+
+    /// What everything the player does with `weapon` is multiplied by right now.
+    fn weapon_multiplier(&self, pilot: usize, weapon: WeaponType) -> f32 {
+        self.damage_multiplier(pilot) + self.players[pilot].loadout.weapon_bonus(weapon)
+    }
+
+    /// How long the weapon in hand takes between shots, in seconds.
+    pub fn cooldown(&self, pilot: usize) -> f32 {
+        self.players[pilot].loadout.cooldown(self.players[pilot].weapon()) / self.players[pilot].share(Flaw::Rate)
+    }
+
+    /// A shot of the weapon in hand, with everything that bears on it.
+    fn forge(&self, pilot: usize, pos: Vec2, dir: Vec2) -> Bullet {
+        let mut bullet: Bullet = self.plain_shot(pilot, self.players[pilot].weapon(), pos, dir);
+        bullet.damage *= self.players[pilot].share(Flaw::Power);
+        bullet.blast_damage *= self.players[pilot].share(Flaw::Power);
+        if let Some(Quirk { perk, .. }) = self.players[pilot].quirk() {
+            perk.lend(&mut bullet);
+        }
+        bullet
+    }
+
+    /// A shot of any `weapon`, with every upgrade that bears on it.
+    pub(crate) fn plain_shot(&self, pilot: usize, weapon: WeaponType, pos: Vec2, dir: Vec2) -> Bullet {
+        let plain: Bullet = Bullet::new(weapon, pos, dir);
+        let has = |upgrade: Upgrade| -> bool { self.players[pilot].loadout.has(upgrade) };
+        let multiplier: f32 = self.weapon_multiplier(pilot, weapon);
+        let damage: f32 = plain.damage * multiplier;
+        let split = |share: f32| -> Option<Split> {
+            Some(Split {
+                weapon,
+                count: 3,
+                damage: damage * share,
+            })
+        };
+
+        let mut bullet: Bullet = Bullet {
+            damage,
+            owner: pilot,
+            size: plain.size * (1.0 + CORE_SIZE * self.players[pilot].loadout.rank(Upgrade::PowerCore) as f32),
+            blast_damage: plain.blast_damage * multiplier,
+            ..plain
+        };
+        for fusion in weapon.fusions().into_iter().filter(|u: &Upgrade| has(*u)) {
+            match fusion {
+                Upgrade::Tracker => bullet.homing = TRACKER_TURN,
+                Upgrade::Rebound => bullet.bounces = REBOUNDS,
+                Upgrade::Quake => {
+                    bullet.blast = QUAKE_BLAST;
+                    bullet.blast_damage = QUAKE_DAMAGE * multiplier;
+                }
+                Upgrade::Concussion => bullet.stuns = true,
+                Upgrade::Skewer => bullet.pierce = SKEWER_PIERCE,
+                Upgrade::Venom => bullet.venom = true,
+                Upgrade::MassDriver => {
+                    let stats: WeaponStats = weapon.stats();
+                    bullet.damage = damage * stats.pellets as f32 * 1.15;
+                    bullet.size = 21.0;
+                    bullet.life = 1.3;
+                    bullet.max_life = bullet.life;
+                    bullet.pierce = 1;
+                }
+                Upgrade::Molten => bullet.ignites = true,
+                Upgrade::Cryo => {
+                    bullet.ignites = has(Upgrade::ChainReaction);
+                    bullet.chills = true;
+                    bullet.tint = Some(CRYO_COLOR);
+                }
+                Upgrade::Cluster => bullet.split = split(0.4),
+                Upgrade::Warhead => {
+                    bullet.blast = 110.0;
+                    bullet.blast_damage = 35.0 * multiplier;
+                }
+                Upgrade::Conductor => bullet.arcs = true,
+                Upgrade::Stasis => bullet.stuns = true,
+                Upgrade::Fission => bullet.split = split(0.5),
+                Upgrade::Gravity => bullet.pull = GRAVITY_PULL,
+                _ => {}
+            }
+        }
+        bullet
+    }
+
+    pub(crate) fn shoot(&mut self, pilot: usize) {
+        let weapon: WeaponType = self.players[pilot].weapon();
+        let stats: WeaponStats = weapon.stats();
+        let facing: Vec2 = from_angle(self.players[pilot].facing);
+        let muzzle: Vec2 = self.muzzle(pilot);
+
+        self.players[pilot].volley += 1;
+        let doubled: bool = self.players[pilot]
+            .loadout
+            .double_every()
+            .is_some_and(|every: u32| self.players[pilot].volley.is_multiple_of(every));
+        if doubled {
+            let side: Vec2 = Vec2::new(-facing.y, facing.x) * DOUBLE_SIDE;
+            self.volley(pilot, weapon, muzzle + side);
+            self.volley(pilot, weapon, muzzle - side);
+        } else {
+            self.volley(pilot, weapon, muzzle);
+        }
+
+        let rush: f32 = if self.players[pilot].boosting && self.players[pilot].loadout.has(Upgrade::Afterburner) {
+            1.4
+        } else {
+            1.0
+        };
+        self.players[pilot].shoot_cooldown = self.cooldown(pilot) / rush;
+        self.players[pilot].vel -= facing * stats.recoil;
+        let cost: f32 = self.players[pilot].loadout.ammo_per_shot();
+        self.players[pilot].spend_ammo(cost);
+        self.jolt(pilot, stats.recoil * 0.015);
+        self.burst(muzzle, weapon.color(), 3, 110.0, 0.15, 8.0);
+        self.cue(Cue::Shoot(weapon));
+    }
+
+    /// Fires everything a single shot of `weapon` takes, from `muzzle`.
+    fn volley(&mut self, pilot: usize, weapon: WeaponType, muzzle: Vec2) {
+        let stats: WeaponStats = weapon.stats();
+        if weapon == WeaponType::Ion {
+            let extra: usize = if self.players[pilot].loadout.has(Upgrade::Relay) {
+                3
+            } else {
+                0
+            };
+            self.arc(pilot, ARC_JUMPS + extra);
+            return;
+        }
+
+        let single: bool = weapon == WeaponType::Scatter && self.players[pilot].loadout.has(Upgrade::MassDriver);
+        let pellets: usize = if single { 1 } else { stats.pellets };
+        for i in 0..pellets {
+            let fan: f32 = (i as f32 - (pellets - 1) as f32 / 2.0) * stats.spread;
+            let angle: f32 = self.players[pilot].facing + fan + self.rng.signed() * stats.jitter;
+            let bullet: Bullet = self.forge(pilot, muzzle, from_angle(angle));
+            self.bullets.push(bullet);
+        }
+    }
+
+    /// Lightning from the ship to the nearest enemy ahead of it, and on from
+    /// there, each jump in sight of the last.
+    fn arc(&mut self, pilot: usize, jumps: usize) {
+        let facing: Vec2 = from_angle(self.players[pilot].facing);
+        let mut from: Vec2 = self.players[pilot].pos;
+        let bolt: Bullet = self.forge(pilot, from, facing);
+        let color: Rgb = bolt.color();
+        let mut struck: Vec<u32> = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| (e.pos - from).normalise().dot(facing) < 0.4)
+            .map(|e: &Enemy| e.id)
+            .collect();
+
+        for jump in 0..jumps {
+            let reach: f32 = if jump == 0 { ARC_REACH } else { ARC_JUMP };
+            let target: Option<usize> = self
+                .nearest_enemy(from, reach, &struck)
+                .filter(|&i: &usize| self.arena.clear_path(from, self.enemies[i].pos, 4.0));
+            let Some(index) = target else {
+                if jump == 0 {
+                    self.fx.spawn_beam(from, self.arena.raycast(from, facing, 120.0), color);
+                }
+                return;
+            };
+
+            let to: Vec2 = self.enemies[index].pos;
+            if jump == 0 {
+                struck.clear();
+            }
+            struck.push(self.enemies[index].id);
+            self.fx.spawn_beam(from, to, color);
+            bolt.afflict(&mut self.enemies[index]);
+            self.damage_enemy((pilot, Some(bolt.weapon)), index, bolt.damage, from, Vec2::ZERO);
+            from = to;
+        }
+    }
+
+    /// Lightning from the ship to every enemy around, walls or not.
+    fn storm(&mut self, pilot: usize, targets: usize, damage: f32) {
+        let from: Vec2 = self.players[pilot].pos;
+        let bolt: Bullet = self.forge(pilot, from, Vec2::ZERO);
+        let mut struck: Vec<u32> = Vec::new();
+        self.fx.spawn_ring(from, STORM_REACH, bolt.color());
+
+        while struck.len() < targets
+            && let Some(index) = self.nearest_enemy(from, STORM_REACH, &struck)
+        {
+            struck.push(self.enemies[index].id);
+            self.fx.spawn_beam(from, self.enemies[index].pos, bolt.color());
+            self.fx.spawn_beam(from, self.enemies[index].pos, (255, 255, 255));
+            bolt.afflict(&mut self.enemies[index]);
+            self.damage_enemy((pilot, Some(bolt.weapon)), index, damage, from, Vec2::ZERO);
+        }
+    }
+
+    /// Fires the charged shot. The weapon in hand decides what it is, and the
+    /// charge how big and strong: damage grows faster than the time spent on
+    /// it, and jumps at the end, so that charging longer always pays. Whatever
+    /// the weapon has been fused with goes for this shot too.
+    pub(crate) fn release_charge(&mut self, pilot: usize) {
+        let charge: f32 = self.players[pilot].charge;
+        let again: bool = charge >= 1.0 && std::mem::take(&mut self.players[pilot].spare_charge);
+        self.players[pilot].charge = if again { 1.0 } else { 0.0 };
+        self.players[pilot].charge_rest = if again {
+            0.0
+        } else {
+            self.players[pilot].loadout.charge_rest() * charge
+        };
+        let growth: f32 = if charge >= 1.0 { CHARGE_FULL_BONUS } else { charge };
+        let weapon: WeaponType = self.players[pilot].weapon();
+        let multiplier: f32 = (self.weapon_multiplier(pilot, weapon) + self.players[pilot].loadout.charged_bonus())
+            * self.players[pilot].share(Flaw::Power);
+        let each: f32 = growth * multiplier;
+        let power: f32 = each * charge;
+        let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };
+        let (pos, facing): (Vec2, f32) = (self.muzzle(pilot), self.players[pilot].facing);
+        if self.players[pilot].loadout.holds(Relic::Graviton) {
+            self.bullets.push(Bullet {
+                vel: Vec2::ZERO,
+                size: 30.0,
+                well: true,
+                pull: WELL_PULL,
+                life: GRAVITON_LIFE,
+                max_life: GRAVITON_LIFE,
+                damage: 0.0,
+                charged: false,
+                ..Bullet::new(WeaponType::Plasma, pos + from_angle(facing) * GRAVITON_AHEAD, Vec2::ZERO)
+            });
+        }
+        let has = |upgrade: Upgrade| -> bool { self.players[pilot].loadout.has(upgrade) };
+        let extra = |upgrade: Upgrade, amount: u32| -> u32 { if has(upgrade) { amount } else { 0 } };
+        let (slugs, relays, blades): (bool, u32, u32) =
+            (has(Upgrade::MassDriver), extra(Upgrade::Relay, 3), extra(Upgrade::Skewer, 2));
+        let wider: f32 = if has(Upgrade::Gravity) { 1.5 } else { 1.0 };
+        let fission: bool = has(Upgrade::Fission);
+        let plain: Bullet = Bullet {
+            charged: true,
+            ..self.forge(pilot, pos, from_angle(facing))
+        };
+        let towards = |angle: f32| -> Vec2 { from_angle(facing + angle) };
+        let fanned = |i: u32, count: u32, spread: f32| -> f32 { (i as f32 - (count - 1) as f32 / 2.0) * spread };
+
+        match weapon {
+            WeaponType::Pulse => self.bullets.push(Bullet {
+                size: 18.0 + 24.0 * charge,
+                damage: 110.0 * power,
+                pierce: count(3),
+                blast: 40.0 + 60.0 * charge,
+                blast_damage: 60.0 * power,
+                ..plain
+            }),
+            WeaponType::Hammer => {
+                let shells: u32 = count(9);
+                for i in 0..shells {
+                    self.bullets.push(Bullet {
+                        vel: towards(fanned(i, shells, 0.15)) * 620.0,
+                        size: 30.0,
+                        damage: 32.0 * power,
+                        life: 0.55,
+                        max_life: 0.55,
+                        pierce: 99,
+                        blast: plain.blast * 0.6,
+                        blast_damage: plain.blast_damage * 0.5,
+                        ..plain.clone()
+                    });
+                }
+            }
+            WeaponType::Needle => {
+                let blades: u32 = count(3) + blades;
+                for i in 0..blades {
+                    self.bullets.push(Bullet {
+                        vel: towards(fanned(i, blades, 0.24)) * 760.0,
+                        size: 24.0,
+                        damage: 27.0 * power,
+                        life: 1.0,
+                        max_life: 1.0,
+                        pierce: 99,
+                        ghost: true,
+                        returns: true,
+                        ..plain.clone()
+                    });
+                }
+            }
+            WeaponType::Scatter => {
+                let pellets: u32 = count(if slugs { 8 } else { 32 });
+                for i in 0..pellets {
+                    self.bullets.push(Bullet {
+                        vel: towards(TAU * i as f32 / pellets as f32) * plain.vel.length(),
+                        damage: if slugs { 80.0 } else { 22.0 } * each,
+                        life: 0.6,
+                        max_life: 0.6,
+                        charged: false,
+                        ..plain.clone()
+                    });
+                }
+            }
+            WeaponType::Flare => self.bullets.push(Bullet {
+                vel: from_angle(facing) * 430.0,
+                size: 18.0 + 15.0 * charge,
+                damage: 50.0 * power,
+                life: 0.9,
+                max_life: 0.9,
+                blast: 40.0 + 60.0 * charge,
+                blast_damage: 45.0 * power,
+                split: Some(Split {
+                    weapon,
+                    count: count(18),
+                    damage: weapon.stats().damage * multiplier,
+                }),
+                ..plain
+            }),
+            WeaponType::Missiles => {
+                let missiles: u32 = count(10);
+                for i in 0..missiles {
+                    self.bullets.push(Bullet {
+                        vel: towards(fanned(i, missiles, 0.28)) * plain.vel.length(),
+                        damage: 32.0 * each,
+                        blast_damage: plain.blast_damage * 0.6,
+                        charged: false,
+                        ..plain.clone()
+                    });
+                }
+            }
+            WeaponType::Railgun => self.bullets.push(Bullet {
+                size: 12.0 + 18.0 * charge,
+                damage: 240.0 * power,
+                pierce: 99,
+                ghost: true,
+                life: 1.2,
+                ..plain
+            }),
+            WeaponType::Plasma => self.bullets.push(Bullet {
+                vel: from_angle(facing) * 420.0,
+                size: 18.0 + 21.0 * charge,
+                well: true,
+                pull: WELL_PULL * wider,
+                split: fission.then_some(Split {
+                    weapon,
+                    count: 3,
+                    damage: 40.0 * power,
+                }),
+                life: 0.8 + 1.2 * charge,
+                blast: 60.0 + 100.0 * charge,
+                blast_damage: 110.0 * power,
+                ..plain
+            }),
+            WeaponType::Ion => self.storm(pilot, (count(STORM_TARGETS as u32) + relays) as usize, 65.0 * each),
+        }
+
+        let color: Rgb = weapon.color();
+        self.players[pilot].vel -= from_angle(facing) * (350.0 * charge);
+        self.jolt(pilot, 4.0 + 8.0 * charge);
+        self.fx.spawn_ring(pos, 50.0 + 60.0 * charge, color);
+        if again {
+            self.fx.spawn_popup(self.players[pilot].pos, "ONE MORE!".into(), color);
+        }
+        if charge >= 1.0 {
+            self.fx
+                .spawn_popup(self.players[pilot].pos - Vec2::Y * 60.0, weapon.charged_name().into(), color);
+        }
+        self.players[pilot].shoot_cooldown = weapon.stats().cooldown;
+        self.players[pilot].spend_ammo(weapon.stats().ammo * CHARGED_AMMO * charge);
+        self.burst(pos, color, 24, 320.0, 0.4, 8.0);
+        self.cue(Cue::ChargedShot);
+    }
+
+    /// Moves every bullet and resolves what it hits, in steps short enough for
+    /// the fastest not to skip over anything.
+    pub(crate) fn step_combat(&mut self, dt: f32, trail_due: bool) {
+        let fastest: f32 = self.bullets.iter().map(|b: &Bullet| b.vel.length()).fold(0.0, f32::max);
+        let steps: usize = ((fastest * dt / HIT_STEP).ceil() as usize).max(1);
+
+        self.step_wells(dt);
+        for step in 0..steps {
+            self.step_bullets(dt / steps as f32, trail_due && step == 0);
+            self.resolve_hits();
+        }
+    }
+
+    /// Has the bullets that pull drag enemies along, singularities hardest of
+    /// all as they slow to a halt.
+    fn step_wells(&mut self, dt: f32) {
+        for well in self.bullets.iter_mut().filter(|b: &&mut Bullet| b.pull > 0.0) {
+            let reach: f32 = if well.well {
+                WELL_REACH * well.pull / WELL_PULL
+            } else {
+                GRAVITY_REACH
+            };
+            for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.kind.is_boss()) {
+                let gap: Vec2 = well.pos - enemy.pos;
+                if gap.length() < reach {
+                    enemy.vel += gap.normalise() * (well.pull * dt);
+                }
+            }
+            if !well.well {
+                continue;
+            }
+
+            well.vel *= (1.0 - WELL_DRAG * dt).max(0.0);
+            let sparks: usize = (WELL_SPARKS * dt + self.rng.unit()) as usize;
+            for _ in 0..sparks {
+                let angle: f32 = self.rng.unit() * TAU;
+                self.fx.spawn_inflow(well.pos, 120.0, angle, well.color());
+            }
+        }
+    }
+
+    pub(crate) fn step_bullets(&mut self, dt: f32, trail_due: bool) {
+        let mut sparks: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
+        let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
+        let homes: Vec<Option<Vec2>> = self
+            .players
+            .iter()
+            .map(|p: &Player| p.alive().then_some(p.pos))
+            .collect();
+        let on_map =
+            |pos: Vec2| -> bool { (0.0..=ARENA_SIZE.x).contains(&pos.x) && (0.0..=ARENA_SIZE.y).contains(&pos.y) };
+
+        for bullet in &mut self.bullets {
+            let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(bullet.pos + bullet.vel * dt);
+            if bullet.returns && halfway {
+                bullet.returns = false;
+                bullet.back = true;
+                let ship: Vec2 = ships[bullet.owner.min(ships.len() - 1)];
+                bullet.vel = (ship - bullet.pos).normalise() * bullet.vel.length();
+                bullet.struck.clear();
+            }
+            if bullet.back {
+                match homes[bullet.owner.min(homes.len() - 1)] {
+                    Some(ship) if (ship - bullet.pos).length() < PLAYER_SIZE => bullet.destroyed = true,
+                    Some(ship) => {
+                        bullet.vel = (ship - bullet.pos).normalise() * bullet.vel.length();
+                        bullet.life += dt;
+                    }
+                    None => bullet.back = false,
+                }
+            }
+            if bullet.friendly && bullet.homing > 0.0 {
+                Self::home_in(bullet, &self.enemies, dt);
+            }
+            if bullet.seeks {
+                let nearest: Option<Vec2> = homes.iter().flatten().copied().min_by(|a: &Vec2, b: &Vec2| {
+                    (*a - bullet.pos).length_sq().total_cmp(&(*b - bullet.pos).length_sq())
+                });
+                if let Some(ship) = nearest {
+                    let speed: f32 = bullet.vel.length();
+                    let turned: Vec2 = bullet
+                        .vel
+                        .lerp((ship - bullet.pos).normalise() * speed, (dt * SEEK_TURN).min(1.0));
+                    bullet.vel = turned.normalise() * speed;
+                }
+            }
+
+            let from: Vec2 = bullet.pos;
+            let to: Vec2 = from + bullet.vel * dt;
+            bullet.life -= dt;
+
+            if !bullet.ghost && self.arena.solid_at(to) && !self.arena.solid_at(from) {
+                sparks.push((from, -bullet.vel.normalise(), bullet.color()));
+                if bullet.bounces > 0 {
+                    bullet.bounces -= 1;
+                    bullet.struck.clear();
+                    let hit_x: bool = self.arena.solid_at(Vec2::new(to.x, from.y));
+                    let hit_y: bool = self.arena.solid_at(Vec2::new(from.x, to.y));
+                    let corner: bool = !hit_x && !hit_y;
+                    if hit_x || corner {
+                        bullet.vel.x = -bullet.vel.x;
+                    }
+                    if hit_y || corner {
+                        bullet.vel.y = -bullet.vel.y;
+                    }
+                } else {
+                    bullet.destroyed = true;
+                }
+            } else {
+                bullet.pos = to;
+            }
+
+            if bullet.life <= 0.0 || !on_map(bullet.pos) {
+                bullet.destroyed = true;
+            }
+
+            if trail_due && bullet.charged && !bullet.well {
+                Self::shed_wake(bullet, &mut self.fx, &mut self.rng);
+            } else if trail_due {
+                let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 25.0;
+                self.fx
+                    .spawn_spark(bullet.pos, drift, bullet.color(), 0.25, bullet.spark_size());
+            }
+        }
+
+        for (pos, back, color) in sparks {
+            let seed: f32 = self.rng.unit() * 100.0;
+            self.fx.spawn_spray(pos, back, color, seed);
+        }
+        self.fork_bullets();
+    }
+
+    /// Splits the shots that do so in flight, once they are well on their way.
+    fn fork_bullets(&mut self) {
+        let ripe = |b: &mut Bullet| -> bool { b.forks > 0 && b.max_life - b.life > FORK_TIME && !b.destroyed };
+        let forking: Vec<Bullet> = self.bullets.extract_if(.., ripe).collect();
+
+        for bullet in forking {
+            let angle: f32 = bullet.vel.y.atan2(bullet.vel.x);
+            let count: u32 = bullet.forks + 1;
+            for i in 0..count {
+                let turn: f32 = (i as f32 - (count - 1) as f32 / 2.0) * FORK_SPREAD;
+                self.bullets.push(Bullet {
+                    vel: from_angle(angle + turn) * bullet.vel.length(),
+                    damage: bullet.damage * FORK_DAMAGE,
+                    forks: 0,
+                    ..bullet.clone()
+                });
+            }
+        }
+    }
+
+    /// Leaves what a charged shot does to the space it crosses: rings spreading
+    /// out, and sparks thrown to both sides like the wake of a ship.
+    fn shed_wake(bullet: &Bullet, fx: &mut Effects, rng: &mut Rng) {
+        let dir: Vec2 = bullet.vel.normalise();
+        let side: Vec2 = Vec2::new(-dir.y, dir.x);
+        let stern: Vec2 = bullet.pos - dir * (bullet.size * 0.8);
+        fx.spawn_ring(stern, bullet.size * 0.9, bullet.color());
+
+        for direction in [-1.0, 1.0] {
+            let thrown: Vec2 = side * (direction * (70.0 + rng.unit() * 130.0)) - dir * (rng.unit() * 120.0);
+            let color: Rgb = if rng.unit() < 0.4 {
+                (255, 255, 255)
+            } else {
+                bullet.color()
+            };
+            fx.spawn_spark(stern, thrown, color, 0.45, 6.0);
+        }
+    }
+
+    fn home_in(bullet: &mut Bullet, enemies: &[Enemy], dt: f32) {
+        let target: Option<Vec2> = enemies
+            .iter()
+            .filter(|e: &&Enemy| !bullet.struck.contains(&e.id))
+            .map(|e: &Enemy| e.pos - bullet.pos)
+            .filter(|gap: &Vec2| gap.length() < HOMING_RANGE)
+            .min_by(|a: &Vec2, b: &Vec2| a.length_sq().total_cmp(&b.length_sq()));
+
+        if let Some(gap) = target {
+            let speed: f32 = bullet.vel.length();
+            let turned: Vec2 = bullet.vel.lerp(gap.normalise() * speed, (dt * bullet.homing).min(1.0));
+            if turned.length_sq() > 1.0 {
+                bullet.vel = turned.normalise() * speed;
+            }
+        }
+    }
+
+    /// Hurts an enemy from `from`, sometimes doubly, and knocks it by `push`,
+    /// counting it to the ship `pilot` and the `weapon` it was dealt with.
+    fn damage_enemy(
+        &mut self,
+        (pilot, weapon): (usize, Option<WeaponType>),
+        index: usize,
+        damage: f32,
+        from: Vec2,
+        push: Vec2,
+    ) {
+        let critical: bool = self.rng.unit() < self.players[pilot].loadout.crit_chance();
+        let damage: f32 = if critical {
+            damage * self.players[pilot].loadout.crit_multiplier()
+        } else {
+            damage
+        };
+        let enemy: &mut Enemy = &mut self.enemies[index];
+        let (id, pos, kind): (u32, Vec2, EnemyKind) = (enemy.id, enemy.pos, enemy.kind);
+        let before: f32 = enemy.health.max(0.0);
+        if !enemy.hurt(damage, from) {
+            let edge: Vec2 = pos + (from - pos).normalise() * (kind.stats().size / 2.0);
+            self.burst(edge, (200, 220, 255), 4, 220.0, 0.25, 4.0);
+            self.cue(Cue::Blocked);
+            return;
+        }
+
+        enemy.flash = 0.08;
+        enemy.slayer = pilot;
+        if !kind.is_boss() {
+            enemy.vel += push;
+        }
+        let dealt: f32 = before - enemy.health.max(0.0);
+        self.credit(pilot, weapon, dealt);
+        self.burst(pos, kind.stats().color, 5, 200.0, 0.3, 5.0);
+        if critical {
+            self.spread_critical((pilot, weapon), id, pos, damage * CRIT_SHARE);
+        }
+        self.cue(Cue::Hit);
+    }
+
+    /// Has a critical hit on the enemy `id` at `pos` hurt the ones around it.
+    fn spread_critical(&mut self, (pilot, weapon): (usize, Option<WeaponType>), id: u32, pos: Vec2, damage: f32) {
+        const COLOR: Rgb = (255, 220, 90);
+
+        self.fx.spawn_popup(pos, "CRIT!".into(), COLOR);
+        self.fx.spawn_ring(pos, CRIT_REACH, COLOR);
+        let mut spread: f32 = 0.0;
+        for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.id != id) {
+            let before: f32 = enemy.health.max(0.0);
+            if (enemy.pos - pos).length() < CRIT_REACH && enemy.hurt(damage, pos) {
+                enemy.flash = 0.08;
+                enemy.slayer = pilot;
+                spread += before - enemy.health.max(0.0);
+            }
+        }
+        self.credit(pilot, weapon, spread);
+    }
+
+    /// Resolves bullets against enemies, the ships, and each other.
+    pub(crate) fn resolve_hits(&mut self) {
+        let mut damage_taken: Vec<f32> = vec![0.0; self.players.len()];
+
+        for i in 0..self.bullets.len() {
+            let bullet: &mut Bullet = &mut self.bullets[i];
+            if bullet.destroyed || bullet.well {
+                continue;
+            }
+
+            if bullet.friendly {
+                self.hit_enemies(i);
+                continue;
+            }
+            let (pos, size, damage): (Vec2, f32, f32) = (bullet.pos, bullet.size, bullet.damage);
+            if self.hit_beacon(pos, size, damage) {
+                self.bullets[i].destroyed = true;
+                continue;
+            }
+            let bullet: &mut Bullet = &mut self.bullets[i];
+            let struck: Option<usize> = self.players.iter().position(|p: &Player| {
+                p.alive() && p.invulnerable <= 0.0 && squares_overlap(bullet.pos, bullet.size, p.pos, PLAYER_SIZE)
+            });
+            if let Some(pilot) = struck {
+                bullet.destroyed = true;
+                damage_taken[pilot] = damage_taken[pilot].max(bullet.damage);
+            }
+        }
+
+        self.cancel_bullets();
+        for (pilot, damage) in damage_taken.into_iter().enumerate() {
+            self.hurt_player(pilot, damage);
+        }
+        self.sweep_bullets();
+    }
+
+    /// Lands the bullet at `index` on the first enemy it touches anew.
+    fn hit_enemies(&mut self, index: usize) {
+        let bullet: &mut Bullet = &mut self.bullets[index];
+        let touched: Option<usize> = self.enemies.iter().position(|e: &Enemy| {
+            let solid: bool = !e.phased();
+            solid
+                && squares_overlap(bullet.pos, bullet.size, e.pos, e.kind.stats().size)
+                && !bullet.struck.contains(&e.id)
+        });
+        let body: Option<(usize, bool)> = self.enemies.iter().enumerate().find_map(|(i, e): (usize, &Enemy)| {
+            let last: usize = e.trail.len().saturating_sub(1);
+            e.trail
+                .iter()
+                .position(|piece: &Vec2| squares_overlap(bullet.pos, bullet.size, *piece, SEGMENT_SIZE))
+                .filter(|_: &usize| !bullet.struck.contains(&e.id))
+                .map(|k: usize| (i, k == last))
+        });
+        let touched: Option<usize> = match body {
+            Some((i, true)) => Some(i),
+            Some((_, false)) => {
+                let pos: Vec2 = bullet.pos;
+                bullet.destroyed = true;
+                self.burst(pos, (200, 220, 255), 4, 220.0, 0.25, 4.0);
+                self.cue(Cue::Blocked);
+                return;
+            }
+            None => touched,
+        };
+        let Some(target) = touched else { return };
+        if self.enemies[target].deflects(bullet.pos) {
+            self.deflect(index, target);
+            return;
+        }
+
+        bullet.struck.push(self.enemies[target].id);
+        if bullet.pierce == 0 {
+            bullet.destroyed = true;
+        } else {
+            bullet.pierce -= 1;
+        }
+
+        let enemy: &mut Enemy = &mut self.enemies[target];
+        let (pos, kind): (Vec2, EnemyKind) = (enemy.pos, enemy.kind);
+        bullet.afflict(enemy);
+
+        let damage: f32 = bullet.current_damage();
+        let shove: f32 = bullet.weapon.stats().shove * if bullet.charged { 1.5 } else { 1.0 };
+        let force: f32 = 300.0 * (damage / 20.0).min(1.5) * (PLAYER_SIZE / kind.stats().size) * shove;
+        let (from, color): (Vec2, Rgb) = (bullet.pos, bullet.color());
+        let push: Vec2 = bullet.vel.normalise() * force;
+        let (lance, arcs, rail): (bool, bool, bool) = (bullet.ghost, bullet.arcs, bullet.weapon == WeaponType::Railgun);
+        let pilot: usize = bullet.owner.min(self.players.len() - 1);
+        let shot: WeaponType = bullet.weapon;
+        let combos: Vec<Combo> = if bullet.shard {
+            Vec::new()
+        } else {
+            Traits::of(bullet).combos()
+        };
+        if lance && rail {
+            self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
+        }
+        self.damage_enemy((pilot, Some(shot)), target, damage, from, push);
+        if rail && self.players[pilot].loadout.has(Upgrade::Recycler) && self.enemies[target].health <= 0.0 {
+            let room: f32 = self.room(pilot);
+            self.players[pilot].reload(RECLAIMED, room);
+        }
+        if arcs {
+            let share: f32 = if lance { LANCE_ARC_SHARE } else { RAIL_ARC_SHARE };
+            self.arc_from((pilot, Some(shot)), target, damage * share, color);
+        }
+        for combo in combos {
+            self.set_off_combo(combo, (pilot, shot), pos, damage);
+        }
+    }
+
+    /// Has `combo` happen where a shot of the ship `pilot` hit, at `pos`, for
+    /// `damage`: the first time in the run, with its name for all to see.
+    fn set_off_combo(&mut self, combo: Combo, (pilot, weapon): (usize, WeaponType), pos: Vec2, damage: f32) {
+        if !self.combos.contains(&combo) {
+            self.combos.push(combo);
+            self.fx
+                .spawn_popup(pos - Vec2::Y * 50.0, combo.name().into(), combo.color());
+        }
+        self.fx.spawn_ring(pos, COMBO_REACH * 0.7, combo.color());
+        let near = |e: &Enemy| -> bool { (e.pos - pos).length() < COMBO_REACH && !e.illusion };
+        match combo {
+            Combo::Inferno => {
+                for k in 0..3 {
+                    let spot: Vec2 = pos + from_angle(k as f32 * TAU / 3.0) * 30.0;
+                    self.embers.push((spot, COMBO_FIRE, pilot));
+                }
+            }
+            Combo::Shatter | Combo::Shrapnel => {
+                let seeking: bool = combo == Combo::Shrapnel;
+                for k in 0..SHARDS {
+                    let dir: Vec2 = from_angle(k as f32 * TAU / SHARDS as f32 + 0.3);
+                    self.bullets.push(Bullet {
+                        damage: damage * SHARD_SHARE,
+                        size: 9.0,
+                        life: 0.6,
+                        max_life: 0.6,
+                        homing: if seeking { 8.0 } else { 0.0 },
+                        owner: pilot,
+                        shard: true,
+                        tint: Some(combo.color()),
+                        ..Bullet::new(weapon, pos + dir * 30.0, dir)
+                    });
+                }
+            }
+            Combo::Plague => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.venom = enemy.venom.max(damage * 0.2);
+                    enemy.venom_time = enemy.venom_time.max(3.0);
+                }
+            }
+            Combo::Superconductor => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.freeze();
+                    enemy.chill = enemy.chill.max(1.5);
+                }
+            }
+            Combo::Wildfire => {
+                for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| near(e)) {
+                    enemy.burn = enemy.burn.max(2.5);
+                    enemy.slayer = pilot;
+                }
+            }
+        }
+    }
+
+    /// Has the armor of the enemy at `target` stop the bullet at `index`, and
+    /// now and then send it back.
+    fn deflect(&mut self, index: usize, target: usize) {
+        let bullet: &mut Bullet = &mut self.bullets[index];
+        let enemy: &mut Enemy = &mut self.enemies[target];
+        let away: Vec2 = (bullet.pos - enemy.pos).normalise();
+        let pos: Vec2 = bullet.pos;
+        bullet.destroyed = true;
+        bullet.blast = 0.0;
+        bullet.split = None;
+
+        if enemy.deflect_rest <= 0.0 {
+            enemy.deflect_rest = DEFLECT_REST;
+            let damage: f32 = enemy.kind.stats().shot_damage;
+            self.bullets.push(Bullet::hostile(pos, away * DEFLECT_SPEED, damage));
+        }
+        self.burst(pos, (255, 240, 200), 5, 240.0, 0.25, 5.0);
+        self.cue(Cue::Blocked);
+    }
+
+    /// Lightning from an enemy just hit to the ones nearest to it.
+    fn arc_from(&mut self, (pilot, weapon): (usize, Option<WeaponType>), index: usize, damage: f32, color: Rgb) {
+        let from: Vec2 = self.enemies[index].pos;
+        let mut struck: Vec<u32> = vec![self.enemies[index].id];
+
+        while struck.len() <= RAIL_ARCS
+            && let Some(next) = self.nearest_enemy(from, ARC_JUMP, &struck)
+        {
+            struck.push(self.enemies[next].id);
+            self.fx.spawn_beam(from, self.enemies[next].pos, color);
+            self.damage_enemy((pilot, weapon), next, damage, from, Vec2::ZERO);
+        }
+    }
+
+    /// Destroys bullets of opposite sides that meet. Charged ones survive it.
+    fn cancel_bullets(&mut self) {
+        let mut sparks: Vec<Vec2> = Vec::new();
+
+        for i in 0..self.bullets.len() {
+            for j in (i + 1)..self.bullets.len() {
+                let (a, b): (&Bullet, &Bullet) = (&self.bullets[i], &self.bullets[j]);
+                if a.friendly != b.friendly
+                    && !a.destroyed
+                    && !b.destroyed
+                    && squares_overlap(a.pos, a.size, b.pos, b.size)
+                {
+                    let spent: (bool, bool) = (!a.charged, !b.charged);
+                    sparks.push(a.pos);
+                    self.bullets[i].destroyed = spent.0;
+                    self.bullets[j].destroyed = spent.1;
+                }
+            }
+        }
+
+        for pos in sparks {
+            self.burst(pos, (255, 255, 168), 6, 200.0, 0.3, 5.0);
+        }
+    }
+
+    /// Sends the pieces of a bullet flying all around. They leave alone
+    /// whatever it hit.
+    fn burst_apart(&mut self, bullet: &Bullet, split: Split) {
+        let start: f32 = self.rng.unit() * TAU;
+        for i in 0..split.count {
+            let dir: Vec2 = from_angle(start + TAU * i as f32 / split.count as f32);
+            let whole: Bullet = Bullet::new(split.weapon, bullet.pos, dir);
+            self.bullets.push(Bullet {
+                damage: split.damage,
+                size: whole.size * 0.8,
+                life: whole.life * 0.6,
+                blast: whole.blast * 0.6,
+                blast_damage: split.damage,
+                ignites: bullet.ignites,
+                chills: bullet.chills,
+                tint: bullet.tint,
+                struck: bullet.struck.clone(),
+                ..whole
+            });
+        }
+    }
+
+    /// Removes spent bullets, setting off those that explode.
+    fn sweep_bullets(&mut self) {
+        let spent: Vec<Bullet> = self.bullets.extract_if(.., |b: &mut Bullet| b.destroyed).collect();
+
+        for bullet in spent {
+            if bullet.friendly && bullet.blast > 0.0 {
+                self.blasts.push(Blast {
+                    pos:           bullet.pos,
+                    radius:        bullet.blast,
+                    enemy_damage:  bullet.blast_damage,
+                    player_damage: 0.0,
+                    color:         bullet.color(),
+                    owner:         Some(bullet.owner),
+                    burn:          Burn::Fire,
+                    weapon:        Some(bullet.weapon),
+                });
+            }
+            if let Some(split) = bullet.split {
+                self.burst_apart(&bullet, split);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        arena::Arena,
+        common::VENOM_LIMIT,
+        deck::{Card, Tuning},
+        quirk::Perk,
+        ship::Ship,
+        upgrade::Loadout,
+        world::{
+            DPS_SPAN, Stats,
+            tests::{DT, add_enemy, empty_world},
+        },
+    };
+
+    fn fly(world: &mut World, steps: usize) {
+        for _ in 0..steps {
+            world.step_combat(DT, false);
+            world.resolve_deaths();
+        }
+    }
+
+    #[test]
+    fn two_traits_together_set_off_a_combo_and_one_alone_does_not() {
+        for (blast, combo) in [(0.0, false), (60.0, true)] {
+            let mut world: World = empty_world();
+            add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(300.0, 60.0));
+            world.enemies[0].health = 1e6;
+            world.bullets.push(Bullet {
+                ignites: true,
+                blast,
+                ..Bullet::new(WeaponType::Pulse, Vec2::new(300.0, 60.0), Vec2::ZERO)
+            });
+            fly(&mut world, 2);
+            assert_eq!(world.combos.contains(&Combo::Inferno), combo, "blast {blast}");
+            assert_eq!(!world.embers.is_empty(), combo, "blast {blast}");
+        }
+
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(300.0, 60.0));
+        world.enemies[0].health = 1e6;
+        world.bullets.push(Bullet {
+            chills: true,
+            bounces: 2,
+            ..Bullet::new(WeaponType::Pulse, Vec2::new(300.0, 60.0), Vec2::ZERO)
+        });
+        fly(&mut world, 1);
+        let shards: usize = world.bullets.iter().filter(|b: &&Bullet| b.shard).count();
+        assert_eq!(shards, SHARDS);
+    }
+
+    #[test]
+    fn a_piercing_bullet_hits_each_enemy_once() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].equip(WeaponType::Railgun);
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(200.0, 60.0));
+        world.shoot(0);
+
+        fly(&mut world, 60);
+        assert_eq!(world.enemies[0].health, 200.0 - WeaponType::Railgun.stats().damage);
+    }
+
+    #[test]
+    fn damage_counts_to_the_weapon_and_the_ship_that_dealt_it() {
+        let mut world: World = World::crew(1, &[Ship::Vanguard, Ship::Phantom], 1);
+        world.clear_arena();
+        world.arena = Arena::open();
+        world.players[0].pos = Vec2::new(100.0, 400.0);
+        world.players[1].pos = Vec2::new(100.0, 60.0);
+        world.players[1].equip(WeaponType::Railgun);
+        world.players[1].loadout = Loadout::new(Ship::Phantom);
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(200.0, 60.0));
+        world.enemies[0].health = 10_000.0;
+        world.shoot(1);
+        fly(&mut world, 60);
+
+        let dealt: f32 = 10_000.0 - world.enemies[0].health;
+        let stats: &Stats = &world.players[1].stats;
+        assert!(dealt > 0.0);
+        assert!((stats.damage[WeaponType::Railgun as usize] - dealt).abs() < 0.01, "{stats:?}");
+        assert_eq!(stats.dealt(), stats.damage[WeaponType::Railgun as usize]);
+        assert_eq!(world.players[0].stats.dealt(), 0.0);
+        assert!((world.dps(1) - dealt / DPS_SPAN).abs() < 0.01);
+        assert!(world.dps(0).is_sign_positive());
+    }
+
+    #[test]
+    fn a_lance_hits_neighbours_once_each_at_any_frame_rate() {
+        for rate in [30, 60, 6000] {
+            let mut world: World = empty_world();
+            world.players[0].pos = Vec2::new(100.0, 60.0);
+            world.players[0].equip(WeaponType::Railgun);
+            world.players[0].charge = 1.0;
+            for y in [42.0, 78.0] {
+                add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(260.0, y));
+            }
+            for enemy in &mut world.enemies {
+                enemy.health = 10_000.0;
+            }
+            world.release_charge(0);
+
+            let damage: f32 = world.bullets[0].damage;
+            for _ in 0..rate {
+                world.step_combat(1.0 / rate as f32, false);
+            }
+            for enemy in &world.enemies {
+                assert!(
+                    (enemy.health - (10_000.0 - damage)).abs() < 0.1,
+                    "{rate} FPS left {}",
+                    enemy.health
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bullets_stop_at_walls_and_ricochet_once_upgraded() {
+        for (bounces, survives) in [(0, false), (1, true)] {
+            let mut world: World = empty_world();
+            for _ in 0..bounces {
+                world.players[0].loadout.grant(Upgrade::Rebound);
+            }
+            world.players[0].pos = Vec2::new(100.0, 190.0);
+            world.shoot(0);
+            fly(&mut world, 10);
+            assert_eq!(!world.bullets.is_empty(), survives);
+        }
+    }
+
+    #[test]
+    fn shots_never_start_inside_a_wall() {
+        let mut world: World = empty_world();
+        for step in 0..64 {
+            world.players[0].facing = TAU * step as f32 / 64.0;
+            world.players[0].pos = Vec2::new(179.0, 190.0);
+            assert!(!world.arena.solid_at(world.muzzle(0)), "facing {}", world.players[0].facing);
+        }
+    }
+
+    #[test]
+    fn the_fastest_bullet_never_skips_the_smallest_enemy() {
+        for offset in 0..20 {
+            let mut world: World = empty_world();
+            world.players[0].pos = Vec2::new(100.0, 60.0);
+            world.players[0].equip(WeaponType::Railgun);
+            add_enemy(&mut world, EnemyKind::Spore, Vec2::new(400.0 + offset as f32 * 3.0, 60.0));
+            world.shoot(0);
+            for _ in 0..20 {
+                world.step_combat(1.0 / 30.0, false);
+                world.resolve_deaths();
+            }
+            assert!(world.enemies.is_empty(), "missed at offset {offset}");
+        }
+    }
+
+    #[test]
+    fn every_weapon_kills_with_plain_and_charged_shots() {
+        for weapon in WeaponType::ALL {
+            for charged in [false, true] {
+                let mut world: World = empty_world();
+                world.players[0].pos = Vec2::new(100.0, 60.0);
+                add_enemy(&mut world, EnemyKind::Skitter, Vec2::new(220.0, 60.0));
+
+                for _ in 0..40 {
+                    world.players[0].equip(weapon);
+                    if charged {
+                        world.players[0].charge = 1.0;
+                        world.release_charge(0);
+                    } else {
+                        world.shoot(0);
+                    }
+                    fly(&mut world, 20);
+                }
+                fly(&mut world, 200);
+                assert!(world.enemies.is_empty(), "{weapon:?}, charged: {charged}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_lance_goes_through_walls() {
+        for (weapon, through) in [(WeaponType::Railgun, true), (WeaponType::Pulse, false)] {
+            let mut world: World = empty_world();
+            world.players[0].pos = Vec2::new(100.0, 190.0);
+            world.players[0].equip(weapon);
+            world.players[0].charge = 1.0;
+            add_enemy(&mut world, EnemyKind::Skitter, Vec2::new(420.0, 190.0));
+            world.release_charge(0);
+            fly(&mut world, 60);
+            assert_eq!(world.enemies.is_empty(), through, "{weapon:?}");
+        }
+    }
+
+    #[test]
+    fn a_singularity_drags_enemies_in() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].equip(WeaponType::Plasma);
+        world.players[0].charge = 1.0;
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(300.0, 60.0));
+        world.release_charge(0);
+        world.step_combat(DT, false);
+        assert!(world.enemies[0].vel.x < 0.0);
+    }
+
+    #[test]
+    fn a_singularity_looks_the_same_at_any_frame_rate() {
+        for rate in [30, 60, 144, 3000] {
+            let mut world: World = empty_world();
+            world.bullets.push(Bullet {
+                well: true,
+                pull: WELL_PULL,
+                ..Bullet::new(WeaponType::Plasma, Vec2::new(100.0, 60.0), Vec2::ZERO)
+            });
+            for _ in 0..rate {
+                world.step_wells(1.0 / rate as f32);
+            }
+
+            let sparks: usize = world.fx.particle_count();
+            assert!(sparks.abs_diff(WELL_SPARKS as usize) < 150, "{sparks} at {rate} FPS");
+        }
+    }
+
+    #[test]
+    fn a_charged_shot_swallows_enemy_bullets() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        world
+            .bullets
+            .push(Bullet::hostile(Vec2::new(160.0, 60.0), Vec2::ZERO, 10.0));
+        fly(&mut world, 10);
+
+        assert_eq!(world.bullets.len(), 1);
+        assert!(world.bullets[0].charged);
+    }
+
+    #[test]
+    fn fire_keeps_burning_after_the_flame() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].equip(WeaponType::Flare);
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(180.0, 60.0));
+        world.shoot(0);
+        fly(&mut world, 20);
+        assert!(world.enemies[0].burn > 0.0);
+    }
+
+    fn after_one_shot(weapon: WeaponType, fusion: Option<Upgrade>, kinds: &[(EnemyKind, Vec2)]) -> World {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].equip(weapon);
+        if let Some(fusion) = fusion {
+            world.players[0].loadout.grant(fusion);
+        }
+        for &(kind, pos) in kinds {
+            add_enemy(&mut world, kind, pos);
+        }
+        world.shoot(0);
+        world
+    }
+
+    #[test]
+    fn ammo_runs_out_and_the_pulse_never_does() {
+        let mut world: World = empty_world();
+        world.players[0].equip(WeaponType::Railgun);
+        for _ in 0..WeaponType::Railgun.stats().ammo as u32 {
+            assert_eq!(world.players[0].weapon(), WeaponType::Railgun);
+            world.shoot(0);
+        }
+        assert_eq!(world.players[0].weapon(), WeaponType::Pulse);
+        assert_eq!(world.players[0].special, None);
+
+        for _ in 0..1000 {
+            world.shoot(0);
+        }
+        assert_eq!(world.players[0].weapon(), WeaponType::Pulse);
+    }
+
+    #[test]
+    fn a_hypercycle_fires_faster_on_the_same_ammo() {
+        let mut world: World = empty_world();
+        world.players[0].equip(WeaponType::Missiles);
+        world.shoot(0);
+        let (plain_rest, plain_ammo): (f32, f32) = (world.players[0].shoot_cooldown, world.players[0].ammo);
+
+        world.players[0].loadout.grant(Upgrade::Hypercycle);
+        world.players[0].equip(WeaponType::Missiles);
+        world.shoot(0);
+        let full: f32 = WeaponType::Missiles.stats().ammo;
+        let per_second = |rest: f32, ammo: f32| -> f32 { (full - ammo) / rest };
+        assert!(world.players[0].shoot_cooldown < plain_rest);
+        assert!(
+            (per_second(world.players[0].shoot_cooldown, world.players[0].ammo) - per_second(plain_rest, plain_ammo))
+                .abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn pulse_fusions_seek_and_rebound() {
+        let seeker: World = after_one_shot(WeaponType::Pulse, Some(Upgrade::Tracker), &[]);
+        assert!(seeker.bullets[0].homing > 0.0);
+        let rebound: World = after_one_shot(WeaponType::Pulse, Some(Upgrade::Rebound), &[]);
+        assert_eq!(rebound.bullets[0].bounces, REBOUNDS);
+    }
+
+    #[test]
+    fn scatter_fusions_merge_or_burn() {
+        let plain: World = after_one_shot(WeaponType::Scatter, None, &[]);
+        let slug: World = after_one_shot(WeaponType::Scatter, Some(Upgrade::MassDriver), &[]);
+        assert_eq!(slug.bullets.len(), 1);
+        assert!(slug.bullets[0].damage > plain.bullets.iter().map(|b: &Bullet| b.damage).sum::<f32>());
+        assert!(slug.bullets[0].life > plain.bullets[0].life);
+
+        let target: [(EnemyKind, Vec2); 1] = [(EnemyKind::Behemoth, Vec2::new(180.0, 60.0))];
+        let mut molten: World = after_one_shot(WeaponType::Scatter, Some(Upgrade::Molten), &target);
+        fly(&mut molten, 20);
+        assert!(molten.enemies[0].burn > 0.0);
+    }
+
+    #[test]
+    fn flare_fusions_freeze_or_explode() {
+        let target: [(EnemyKind, Vec2); 2] = [
+            (EnemyKind::Behemoth, Vec2::new(180.0, 60.0)),
+            (EnemyKind::Behemoth, Vec2::new(250.0, 60.0)),
+        ];
+        let mut cryo: World = after_one_shot(WeaponType::Flare, Some(Upgrade::Cryo), &target);
+        fly(&mut cryo, 20);
+        assert!(cryo.enemies[0].chill > 0.0 && cryo.enemies[0].burn <= 0.0);
+
+        let mut chained: World = after_one_shot(WeaponType::Flare, Some(Upgrade::ChainReaction), &target);
+        fly(&mut chained, 20);
+        chained.enemies[0].health = 0.0;
+        chained.resolve_deaths();
+        assert_eq!(chained.enemies.len(), 1);
+        assert!(chained.enemies[0].health < 200.0);
+    }
+
+    #[test]
+    fn homing_fusions_split_or_explode() {
+        let target: [(EnemyKind, Vec2); 2] = [
+            (EnemyKind::Behemoth, Vec2::new(200.0, 60.0)),
+            (EnemyKind::Behemoth, Vec2::new(270.0, 60.0)),
+        ];
+        for fusion in [Upgrade::Cluster, Upgrade::Warhead] {
+            let mut world: World = after_one_shot(WeaponType::Missiles, Some(fusion), &target);
+            fly(&mut world, 90);
+            assert!(world.enemies[1].health < 200.0, "{fusion:?} never reached the one behind");
+        }
+    }
+
+    #[test]
+    fn railgun_fusions_arc_or_reload() {
+        let target: [(EnemyKind, Vec2); 2] = [
+            (EnemyKind::Behemoth, Vec2::new(220.0, 60.0)),
+            (EnemyKind::Behemoth, Vec2::new(220.0, 180.0)),
+        ];
+        let mut arc: World = after_one_shot(WeaponType::Railgun, Some(Upgrade::Conductor), &target);
+        fly(&mut arc, 30);
+        assert!(arc.enemies[1].health < 200.0);
+
+        let weak: [(EnemyKind, Vec2); 1] = [(EnemyKind::Spore, Vec2::new(220.0, 60.0))];
+        let mut reclaim: World = after_one_shot(WeaponType::Railgun, Some(Upgrade::Recycler), &weak);
+        let before: f32 = reclaim.players[0].ammo;
+        fly(&mut reclaim, 30);
+        assert!(reclaim.players[0].ammo > before);
+        assert!(reclaim.players[0].ammo <= WeaponType::Railgun.stats().ammo);
+    }
+
+    #[test]
+    fn plasma_fusions_split_or_drag() {
+        let target: [(EnemyKind, Vec2); 1] = [(EnemyKind::Behemoth, Vec2::new(220.0, 60.0))];
+        let mut fission: World = after_one_shot(WeaponType::Plasma, Some(Upgrade::Fission), &target);
+        let mut most: usize = 0;
+        for _ in 0..60 {
+            fly(&mut fission, 1);
+            most = most.max(fission.bullets.len());
+        }
+        assert_eq!(most, 3);
+
+        let aside: [(EnemyKind, Vec2); 1] = [(EnemyKind::Behemoth, Vec2::new(220.0, 150.0))];
+        let mut gravity: World = after_one_shot(WeaponType::Plasma, Some(Upgrade::Gravity), &aside);
+        fly(&mut gravity, 12);
+        assert!(gravity.enemies[0].vel.y < 0.0);
+    }
+
+    #[test]
+    fn ion_fusions_freeze_or_jump_farther() {
+        let crowd: Vec<(EnemyKind, Vec2)> = (0..6)
+            .map(|i: i32| (EnemyKind::Behemoth, Vec2::new(200.0 + i as f32 * 60.0, 60.0)))
+            .collect();
+        let struck = |world: &World| -> usize { world.enemies.iter().filter(|e: &&Enemy| e.health < 200.0).count() };
+
+        let plain: World = after_one_shot(WeaponType::Ion, None, &crowd);
+        let relay: World = after_one_shot(WeaponType::Ion, Some(Upgrade::Relay), &crowd);
+        assert_eq!((struck(&plain), struck(&relay)), (3, 6));
+
+        let stasis: World = after_one_shot(WeaponType::Ion, Some(Upgrade::Stasis), &crowd);
+        assert!(stasis.enemies[0].stun > 0.0);
+    }
+
+    #[test]
+    fn every_fusion_changes_the_charged_shot_too() {
+        let outcome = |weapon: WeaponType, fusion: Option<Upgrade>| -> String {
+            let mut world: World = empty_world();
+            world.players[0].pos = Vec2::new(100.0, 60.0);
+            for i in 0..10 {
+                let kind: EnemyKind = if i % 2 == 0 {
+                    EnemyKind::Spore
+                } else {
+                    EnemyKind::Behemoth
+                };
+                add_enemy(
+                    &mut world,
+                    kind,
+                    Vec2::new(190.0 + i as f32 * 45.0, 60.0 + (i % 3) as f32 * 40.0),
+                );
+            }
+            for i in 0..12 {
+                add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(250.0 + i as f32 * 25.0, 180.0));
+            }
+            if let Some(fusion) = fusion {
+                world.players[0].loadout.grant(fusion);
+            }
+            if WeaponType::PICKUPS.contains(&weapon) {
+                world.players[0].special = Some(weapon);
+                world.players[0].special_drawn = true;
+                world.players[0].ammo = weapon.stats().ammo;
+            } else {
+                world.players[0].base = weapon;
+            }
+            let mut seen: String = String::new();
+            for step in 0..140 {
+                if step % 70 == 0 {
+                    world.players[0].facing = if step == 0 { 0.0 } else { -PI / 2.0 };
+                    world.players[0].charge = 1.0;
+                    world.release_charge(0);
+                }
+                fly(&mut world, 1);
+                let health: f32 = world.enemies.iter().map(|e: &Enemy| e.health).sum();
+                let held: f32 = world
+                    .enemies
+                    .iter()
+                    .map(|e: &Enemy| e.stun + e.chill + 2.0 * e.burn + e.venom + e.vel.length())
+                    .sum();
+                seen += &format!("{} {health} {held} {}\n", world.bullets.len(), world.players[0].ammo);
+            }
+            seen
+        };
+
+        for weapon in WeaponType::ALL {
+            for fusion in weapon.fusions() {
+                assert!(outcome(weapon, Some(fusion)) != outcome(weapon, None), "{fusion:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mastered_weapon_is_fused_both_ways() {
+        let forged = |weapon: WeaponType| -> Bullet {
+            let mut world: World = empty_world();
+            world.players[0].loadout.play(Card::Mastery(weapon));
+            world.plain_shot(0, weapon, Vec2::ZERO, Vec2::X)
+        };
+        let pulse: Bullet = forged(WeaponType::Pulse);
+        assert!(pulse.homing > 0.0 && pulse.bounces > 0);
+        let hammer: Bullet = forged(WeaponType::Hammer);
+        assert!(hammer.blast > 0.0 && hammer.stuns);
+        let needle: Bullet = forged(WeaponType::Needle);
+        assert!(needle.venom && needle.pierce > 0);
+        let scatter: Bullet = forged(WeaponType::Scatter);
+        assert!(scatter.ignites && scatter.size > 20.0);
+        let flare: Bullet = forged(WeaponType::Flare);
+        assert!(flare.ignites && flare.chills);
+        let missile: Bullet = forged(WeaponType::Missiles);
+        assert!(missile.split.is_some() && missile.blast > 0.0);
+        let plasma: Bullet = forged(WeaponType::Plasma);
+        assert!(plasma.split.is_some() && plasma.pull > 0.0);
+    }
+
+    #[test]
+    fn tuning_raises_plain_and_charged_damage() {
+        let damage = |tuned: bool, charged: bool| -> f32 {
+            let mut world: World = empty_world();
+            if tuned {
+                world.players[0]
+                    .loadout
+                    .play(Card::Tune(WeaponType::Pulse, Tuning::Damage));
+            }
+            if charged {
+                world.players[0].charge = 1.0;
+                world.release_charge(0);
+            } else {
+                world.shoot(0);
+            }
+            world.bullets[0].damage
+        };
+        for charged in [false, true] {
+            assert!((damage(true, charged) / damage(false, charged) - 1.25).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn hammers_throw_enemies_back_and_needles_poison_more_and_more() {
+        let shoved = |weapon: WeaponType| -> f32 {
+            let mut world: World = after_one_shot(weapon, None, &[(EnemyKind::Behemoth, Vec2::new(180.0, 60.0))]);
+            fly(&mut world, 15);
+            world.enemies[0].vel.x
+        };
+        assert!(shoved(WeaponType::Hammer) > 2.0 * shoved(WeaponType::Pulse));
+        assert!(shoved(WeaponType::Needle) < shoved(WeaponType::Pulse));
+
+        let target: [(EnemyKind, Vec2); 1] = [(EnemyKind::Behemoth, Vec2::new(180.0, 60.0))];
+        let mut venom: World = after_one_shot(WeaponType::Needle, Some(Upgrade::Venom), &target);
+        fly(&mut venom, 15);
+        let once: f32 = venom.enemies[0].venom;
+        venom.shoot(0);
+        fly(&mut venom, 15);
+        assert!(once > 0.0 && venom.enemies[0].venom > once);
+        assert!(venom.enemies[0].venom <= VENOM_LIMIT);
+    }
+
+    #[test]
+    fn phase_blades_come_back_and_hit_on_the_way() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(100.0, 60.0);
+        world.players[0].base = WeaponType::Needle;
+        world.players[0].charge = 1.0;
+        add_enemy(&mut world, EnemyKind::Warden, Vec2::new(300.0, 60.0));
+        world.enemies[0].turn = PI;
+        world.enemies[0].health = 100_000.0;
+        world.release_charge(0);
+        let start: f32 = world.enemies[0].health;
+        let damage: f32 = world.bullets[1].damage;
+        fly(&mut world, 70);
+        assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
+        assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    #[test]
+    fn phase_blades_find_their_way_back_however_far_the_ship_warped() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(300.0, 300.0);
+        world.players[0].base = WeaponType::Needle;
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        let blades: usize = world.bullets.len();
+        assert!(blades > 0);
+
+        fly(&mut world, 35);
+        world.players[0].pos = Vec2::new(1700.0, 1000.0);
+        for _ in 0..400 {
+            if world.bullets.is_empty() {
+                break;
+            }
+            fly(&mut world, 1);
+            let ship: Vec2 = world.players[0].pos;
+            for blade in world.bullets.iter().filter(|b: &&Bullet| b.back) {
+                assert!(blade.vel.normalise().dot((ship - blade.pos).normalise()) > 0.99);
+            }
+        }
+        assert!(world.bullets.is_empty(), "{} blades never came back", world.bullets.len());
+    }
+
+    #[test]
+    fn armor_sends_shots_back_except_through_its_gap() {
+        for (turn, hurt) in [(PI, true), (0.0, false)] {
+            let mut world: World = empty_world();
+            world.players[0].pos = Vec2::new(100.0, 60.0);
+            add_enemy(&mut world, EnemyKind::Warden, Vec2::new(260.0, 60.0));
+            world.enemies[0].turn = turn;
+            world.shoot(0);
+            fly(&mut world, 20);
+            assert_eq!(world.enemies[0].health < world.enemies[0].max_health, hurt);
+            assert_eq!(world.bullets.iter().any(|b: &Bullet| !b.friendly), !hurt);
+        }
+    }
+
+    #[test]
+    fn overclocking_doubles_every_so_many_shots() {
+        let mut world: World = empty_world();
+        for _ in 0..5 {
+            world.players[0].loadout.grant(Upgrade::Overclock);
+        }
+        let every: u32 = world.players[0].loadout.double_every().unwrap_or_default();
+        for shot in 1..=12 {
+            let before: usize = world.bullets.len();
+            world.shoot(0);
+            let fired: usize = world.bullets.len() - before;
+            assert_eq!(fired, if shot % every == 0 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn circumstances_raise_damage() {
+        let mut world: World = empty_world();
+        for upgrade in [Upgrade::Meltdown, Upgrade::Overdrive, Upgrade::Ambush] {
+            world.players[0].loadout.grant(upgrade);
+        }
+        assert_eq!(world.damage_multiplier(0), 1.0);
+
+        world.players[0].health = 10.0;
+        assert_eq!(world.damage_multiplier(0), 1.6);
+        world.players[0].charge = 1.0;
+        assert!((world.damage_multiplier(0) - 2.0).abs() < 0.001);
+        world.players[0].ambush = 1.0;
+        assert!((world.damage_multiplier(0) - 2.15).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_twin_cell_fires_a_full_charge_twice() {
+        let mut world: World = empty_world();
+        world.players[0].loadout.grant(Upgrade::TwinCell);
+        world.fill_charge(0);
+        world.release_charge(0);
+        assert_eq!(world.players[0].charge, 1.0);
+        world.release_charge(0);
+        assert_eq!(world.players[0].charge, 0.0);
+    }
+
+    fn with_quirk(weapon: WeaponType, perk: Perk, flaw: Flaw) -> World {
+        let mut world: World = empty_world();
+        world.players[0].equip(weapon);
+        world.players[0].quirk = Some(Quirk { perk, flaw });
+        world
+    }
+
+    #[test]
+    fn quirks_change_every_kind_of_shot_for_better_and_worse() {
+        let mut usual: World = empty_world();
+        usual.players[0].equip(WeaponType::Railgun);
+        let shot: Bullet = usual.forge(0, Vec2::ZERO, Vec2::X);
+
+        let cold: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Power);
+        let odd: Bullet = cold.forge(0, Vec2::ZERO, Vec2::X);
+        assert!(odd.chills && !shot.chills && odd.damage < shot.damage);
+        assert_ne!(odd.color(), shot.color());
+        assert_eq!(cold.cooldown(0), usual.cooldown(0));
+
+        let mut slow: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Rate);
+        assert_eq!(slow.forge(0, Vec2::ZERO, Vec2::X).damage, shot.damage);
+        assert!(slow.cooldown(0) > usual.cooldown(0));
+        slow.players[0].special_drawn = false;
+        assert!(!slow.forge(0, Vec2::ZERO, Vec2::X).chills && slow.players[0].quirk.is_some());
+
+        let mut spent: World = with_quirk(WeaponType::Railgun, Perk::Freezing, Flaw::Rate);
+        spent.players[0].spend_ammo(f32::MAX);
+        assert!(spent.players[0].quirk.is_none());
+
+        let mut ion: World = with_quirk(WeaponType::Ion, Perk::Venomous, Flaw::Rate);
+        let ahead: Vec2 = ion.players[0].pos + Vec2::X * 100.0;
+        add_enemy(&mut ion, EnemyKind::Behemoth, ahead);
+        ion.players[0].facing = 0.0;
+        ion.shoot(0);
+        assert!(ion.enemies[0].venom > 0.0);
+
+        let mut charged: World = with_quirk(WeaponType::Scatter, Perk::Ricochet, Flaw::Power);
+        charged.players[0].charge = 1.0;
+        charged.release_charge(0);
+        assert!(charged.bullets.iter().all(|b: &Bullet| b.bounces > 0));
+    }
+}

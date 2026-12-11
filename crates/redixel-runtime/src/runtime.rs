@@ -331,8 +331,6 @@ impl<G: Game> Runtime<G> {
     }
 
     fn transition_to_running(&mut self, mut renderer: Renderer, window: WindowManager) -> Result<(), RedixelError> {
-        window.request_redraw();
-
         if self.config.avoid_gpu_irq_cpus {
             match redixel_platform::affinity::keep_current_thread_off_gpu_irq_cpus() {
                 Some(cpus) => log::info!("Frame thread kept off GPU interrupt CPUs; running on {cpus:?}."),
@@ -359,6 +357,11 @@ impl<G: Game> Runtime<G> {
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
         Self::upload_sounds(audio.as_mut(), &mut sim.context);
+
+        // Last, because opening the audio device on Windows dispatches window
+        // messages: a redraw already pending would be consumed there, before
+        // there is a state to draw, and no frame would ever request another.
+        window.request_redraw();
 
         self.state = AppState::Running(Box::new(RunningState {
             renderer,
@@ -770,8 +773,18 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     /// interval has passed, then lets the event loop dispatch window events
     /// again. A frame longer than the interval still gets one dispatch per
     /// frame.
+    ///
+    /// Otherwise each frame asks for the next, and on Windows a request can be
+    /// lost while something else dispatches window messages, leaving the window
+    /// blank until it is resized. Asking again here costs nothing, since
+    /// requests made before the next redraw add up to one.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         if !polls(&self.config) {
+            if cfg!(target_os = "windows")
+                && let AppState::Running(state) = &self.state
+            {
+                state.window.request_redraw();
+            }
             return;
         }
 

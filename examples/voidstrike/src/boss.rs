@@ -1,0 +1,303 @@
+//! What bosses do besides firing: the moves they take turns making, each with a
+//! warning before it lands and a way out of it.
+
+use std::f32::consts::TAU;
+
+use redixel::prelude::Vec2;
+
+use crate::{
+    arena::Arena,
+    common::{ARENA_SIZE, FINAL_WAVE, Rng, from_angle},
+    enemy::{EnemyKind, Guard},
+    sector::Rule,
+};
+
+/// A move a boss makes now and then.
+///
+/// - `Miasma`: shakes, then breathes out a cloud around itself that hurts
+///   whoever stays in it.
+/// - `Pull`: draws everything in, hard, then strikes all around.
+/// - `Cataclysm`: charges a blast that hits the whole map but for a few safe
+///   spots shown while it charges.
+/// - `Spiral`: fires a stream of shots that turns as it goes.
+/// - `Barrage`: fires a wall of shots with a gap in it.
+/// - `Seekers`: lets go of slow orbs that chase the ships and can be shot down.
+/// - `Slam`: marks where a ship is, leaps there and lands hard.
+/// - `Rifts`: marks spots around a ship that erupt one after another.
+/// - `Minefield`: scatters mines around a ship.
+/// - `Clones`: calls up copies of itself that burst at a touch, to hide among.
+/// - `Walls`: raises pillars across the way to the ships, for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Attack {
+    Miasma,
+    Pull,
+    Cataclysm,
+    Spiral,
+    Barrage,
+    Seekers,
+    Slam,
+    Rifts,
+    Minefield,
+    Clones,
+    Walls,
+}
+
+/// How long a boss rests between two moves, in seconds, and before its first.
+pub const ATTACK_REST: f32 = 6.0;
+pub const FIRST_ATTACK: f32 = 3.5;
+
+/// How big a safe spot is, and how far into its charge a ship has to be able
+/// to reach one, as a share of the charge.
+pub const ZONE_RADIUS: f32 = 100.0;
+const ZONE_LEEWAY: f32 = 0.6;
+/// The slowest a ship flies, which every safe spot has to be in reach of.
+const SLOWEST: f32 = 280.0;
+
+impl Attack {
+    pub const ALL: [Attack; 11] = [
+        Attack::Miasma,
+        Attack::Pull,
+        Attack::Cataclysm,
+        Attack::Spiral,
+        Attack::Barrage,
+        Attack::Seekers,
+        Attack::Slam,
+        Attack::Rifts,
+        Attack::Minefield,
+        Attack::Clones,
+        Attack::Walls,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Attack::Miasma => "MIASMA",
+            Attack::Pull => "GRAVITY PULL",
+            Attack::Cataclysm => "CATACLYSM",
+            Attack::Spiral => "SPIRAL",
+            Attack::Barrage => "BARRAGE",
+            Attack::Seekers => "SEEKERS",
+            Attack::Slam => "SLAM",
+            Attack::Rifts => "RIFTS",
+            Attack::Minefield => "MINEFIELD",
+            Attack::Clones => "CLONES",
+            Attack::Walls => "WALLS",
+        }
+    }
+
+    /// How long it gives warning for, and how long it then lasts, in seconds.
+    pub fn timing(self) -> (f32, f32) {
+        match self {
+            Attack::Miasma => (1.0, 0.0),
+            Attack::Pull => (1.0, 1.2),
+            Attack::Cataclysm => (3.5, 0.0),
+            Attack::Spiral => (0.6, 3.0),
+            Attack::Barrage => (0.8, 0.0),
+            Attack::Seekers => (0.7, 0.0),
+            Attack::Slam => (0.9, 0.0),
+            Attack::Rifts => (1.2, 0.0),
+            Attack::Minefield => (0.8, 0.0),
+            Attack::Clones => (1.0, 0.0),
+            Attack::Walls => (0.9, 0.0),
+        }
+    }
+
+    /// What to do about it, while it is coming, for those it is not obvious for.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            Attack::Miasma => Some("BACK AWAY FROM IT"),
+            Attack::Pull => Some("PULL AWAY!"),
+            Attack::Cataclysm => Some("GET TO A SAFE SPOT!"),
+            Attack::Slam => Some("MOVE!"),
+            Attack::Clones => Some("FIND THE REAL ONE"),
+            _ => None,
+        }
+    }
+
+    /// Whether a boss guarded by `guard` can make this move and still be fair:
+    /// a pull would drag ships into a ram they cannot see coming, and copies
+    /// behind armor would leave no telling the real one by where it can be hurt.
+    pub fn suits(self, guard: Option<Guard>) -> bool {
+        let unfair: bool = matches!(
+            (self, guard),
+            (Attack::Pull, Some(Guard::Ram)) | (Attack::Clones, Some(Guard::Armor))
+        );
+        !unfair
+    }
+
+    /// Whether it goes with `rule`: safe spots have to be seen to be reached.
+    pub fn bears(self, rule: Rule) -> bool {
+        !(self == Attack::Cataclysm && rule == Rule::Darkness)
+    }
+
+    /// Whether a boss can have both moves: a pull into its own cloud leaves no way
+    /// out.
+    pub fn mixes_with(self, other: Attack) -> bool {
+        let pair: [Attack; 2] = [self, other];
+        self != other && !(pair.contains(&Attack::Pull) && pair.contains(&Attack::Miasma))
+    }
+}
+
+/// A move a boss is making: what it is, how long is `left` of the stage it is in,
+/// and whether that is the warning or the move itself.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Cast {
+    pub attack: Attack,
+    pub left:   f32,
+    pub active: bool,
+}
+
+impl Cast {
+    pub fn new(attack: Attack) -> Self {
+        Self {
+            attack,
+            left: attack.timing().0,
+            active: false,
+        }
+    }
+
+    /// How far along the warning is, from 0 to 1, or 1 once it is over.
+    pub fn charge(&self) -> f32 {
+        let lead: f32 = self.attack.timing().0;
+        if self.active || lead <= 0.0 {
+            1.0
+        } else {
+            1.0 - self.left / lead
+        }
+    }
+}
+
+/// The moves each boss of the campaign makes, one more for each phase.
+fn campaign(kind: EnemyKind) -> &'static [Attack] {
+    match kind {
+        EnemyKind::Overlord => &[Attack::Spiral, Attack::Rifts],
+        EnemyKind::Hive => &[Attack::Seekers, Attack::Miasma],
+        EnemyKind::Reaper => &[Attack::Barrage, Attack::Rifts, Attack::Slam],
+        EnemyKind::Warden => &[Attack::Spiral, Attack::Pull, Attack::Cataclysm],
+        EnemyKind::Nemesis => &[Attack::Seekers, Attack::Slam, Attack::Cataclysm],
+        EnemyKind::Twin => &[Attack::Barrage],
+        EnemyKind::Leviathan => &[Attack::Rifts, Attack::Seekers],
+        _ => &[],
+    }
+}
+
+/// The moves a boss of that `kind`, guarded by `guard`, makes in `wave` under
+/// `rules`: its own in the campaign, and beyond it as many made up as it has
+/// phases, none unfair with the others or with where it is fought.
+pub fn draft(kind: EnemyKind, guard: Option<Guard>, (wave, rules): (u32, &[Rule]), rng: &mut Rng) -> Vec<Attack> {
+    if wave <= FINAL_WAVE {
+        return campaign(kind).to_vec();
+    }
+    let mut chosen: Vec<Attack> = Vec::new();
+    while chosen.len() < kind.phases() as usize {
+        let fits = |a: &Attack| -> bool {
+            a.suits(guard)
+                && rules.iter().all(|r: &Rule| a.bears(*r))
+                && chosen.iter().all(|c: &Attack| a.mixes_with(*c))
+        };
+        let pool: Vec<Attack> = Attack::ALL.into_iter().filter(fits).collect();
+        if pool.is_empty() {
+            break;
+        }
+        chosen.push(pool[rng.index(pool.len())]);
+    }
+    chosen
+}
+
+/// A cloud a boss breathed out, hurting whoever is in it, around the boss `anchor`
+/// for as long as it is there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cloud {
+    pub pos:    Vec2,
+    pub radius: f32,
+    pub life:   f32,
+    pub anchor: u32,
+}
+
+/// How big a cloud is, how long it lasts, and what it does to a ship each time.
+pub const CLOUD_RADIUS: f32 = 230.0;
+pub const CLOUD_LIFE: f32 = 4.5;
+pub const CLOUD_HIT: f32 = 7.0;
+
+/// Where the safe spots from a cataclysm charging for `charge` seconds are: one
+/// in reach of each ship, and two at least, clear of rocks and inside the map.
+pub fn safe_spots(ships: &[Vec2], charge: f32, arena: &Arena, rng: &mut Rng) -> Vec<Vec2> {
+    let reach: f32 = SLOWEST * charge * ZONE_LEEWAY;
+    let margin: f32 = ZONE_RADIUS + 40.0;
+    let inside = |pos: Vec2| -> Vec2 {
+        Vec2::new(
+            pos.x.clamp(margin, ARENA_SIZE.x - margin),
+            pos.y.clamp(margin, ARENA_SIZE.y - margin),
+        )
+    };
+    let mut spots: Vec<Vec2> = Vec::new();
+    let near = |ship: Vec2, rng: &mut Rng| -> Vec2 {
+        for _ in 0..24 {
+            let away: f32 = ZONE_RADIUS + (reach - ZONE_RADIUS) * rng.unit();
+            let spot: Vec2 = inside(ship + from_angle(rng.unit() * TAU) * away);
+            let reachable: bool = (spot - ship).length() <= reach;
+            if reachable && !arena.solid_at(spot) {
+                return spot;
+            }
+        }
+        inside(ship)
+    };
+    for &ship in ships {
+        spots.push(near(ship, rng));
+    }
+    while spots.len() < 2 {
+        let around: Vec2 = ships.first().copied().unwrap_or(ARENA_SIZE / 2.0);
+        spots.push(near(around, rng));
+    }
+    spots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slowest_ship_reaches_a_safe_spot_from_anywhere() {
+        let mut rng: Rng = Rng::new(5);
+        let arena: Arena = Arena::random(&mut rng);
+        let charge: f32 = Attack::Cataclysm.timing().0;
+        for _ in 0..300 {
+            let ships: Vec<Vec2> = (0..1 + rng.index(4))
+                .map(|_| Vec2::new(rng.unit() * ARENA_SIZE.x, rng.unit() * ARENA_SIZE.y))
+                .collect();
+            let spots: Vec<Vec2> = safe_spots(&ships, charge, &arena, &mut rng);
+            assert!(spots.len() >= 2 && spots.len() >= ships.len());
+            for ship in &ships {
+                let nearest: f32 = spots
+                    .iter()
+                    .map(|s: &Vec2| (*s - *ship).length())
+                    .fold(f32::MAX, f32::min);
+                assert!(nearest - ZONE_RADIUS <= SLOWEST * charge, "{nearest} from {ship:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn made_up_bosses_never_make_unfair_moves() {
+        let mut rng: Rng = Rng::new(9);
+        for _ in 0..500 {
+            let kind: EnemyKind = EnemyKind::ALL[EnemyKind::Overlord as usize + rng.index(5)];
+            let guard: Option<Guard> = Some(Guard::ALL[rng.index(Guard::ALL.len())]);
+            let rules: [Rule; 1] = [Rule::ALL[rng.index(Rule::ALL.len())]];
+            let moves: Vec<Attack> = draft(kind, guard, (FINAL_WAVE + 5, &rules), &mut rng);
+            assert_eq!(moves.len(), kind.phases() as usize);
+            for (i, a) in moves.iter().enumerate() {
+                assert!(a.suits(guard) && a.bears(rules[0]), "{a:?} {guard:?} {rules:?}");
+                assert!(moves[i + 1..].iter().all(|b: &Attack| a.mixes_with(*b)), "{moves:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_campaign_boss_has_a_fair_move_for_each_phase() {
+        for kind in EnemyKind::ALL.into_iter().filter(|k: &EnemyKind| k.is_boss()) {
+            let moves: &[Attack] = campaign(kind);
+            assert_eq!(moves.len(), kind.phases() as usize, "{kind:?}");
+            assert!(moves.iter().all(|a: &Attack| a.suits(kind.guard())), "{kind:?}");
+        }
+    }
+}

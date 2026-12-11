@@ -42,6 +42,7 @@ See [Getting Started](./docs/getting-started.md) for the full setup.
 | [`pong`](./examples/pong)               | Classic 2D game demonstrating input and collision      |
 | [`shooter`](./examples/shooter)         | 2D top-down shooter with AI, weapons, and particles    |
 | [`shooter_mp`](./examples/shooter_mp)   | Authoritative-server multiplayer shooter               |
+| [`voidstrike`](./examples/voidstrike)   | Roguelite space shooter with an arcade look and sound  |
 | [`sprite`](./examples/sprite)           | Textured 3D crate with tinted 2D sprites drawn over it |
 | [`triangle`](./examples/triangle)       | Basic 2D rendering example                             |
 | [`triangle_3d`](./examples/triangle_3d) | Rotating 3D tetrahedron with perspective and depth     |

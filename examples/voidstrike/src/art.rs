@@ -1,0 +1,735 @@
+use std::f32::consts::TAU;
+
+use redixel::prelude::{Color, GameContext, TextureId, Vec2};
+
+use crate::{
+    common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
+    deck::Tuning,
+    enemy::{Ailment, EnemyKind},
+    game::Action,
+    genesis::{Picture, Scene, Weather},
+    quirk::Perk,
+    sector::Rule,
+    ship::Ship,
+    upgrade::Upgrade,
+    weapon::WeaponType,
+    world::PickupKind,
+};
+
+/// How many directions the ship and its missiles are drawn in.
+const DIRECTIONS: usize = 16;
+
+/// How many different looks a sector's small and large rocks have.
+const SMALL_ROCKS: usize = 4;
+const LARGE_ROCKS: usize = 2;
+
+macro_rules! png {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/sprites/", $name, ".png"))
+    };
+}
+
+/// Each [`Ship`], turning clockwise from facing right.
+const SHIPS: [[&[u8]; DIRECTIONS]; Ship::ALL.len()] = [
+    [
+        png!("vanguard_00"),
+        png!("vanguard_01"),
+        png!("vanguard_02"),
+        png!("vanguard_03"),
+        png!("vanguard_04"),
+        png!("vanguard_05"),
+        png!("vanguard_06"),
+        png!("vanguard_07"),
+        png!("vanguard_08"),
+        png!("vanguard_09"),
+        png!("vanguard_10"),
+        png!("vanguard_11"),
+        png!("vanguard_12"),
+        png!("vanguard_13"),
+        png!("vanguard_14"),
+        png!("vanguard_15"),
+    ],
+    [
+        png!("bulwark_00"),
+        png!("bulwark_01"),
+        png!("bulwark_02"),
+        png!("bulwark_03"),
+        png!("bulwark_04"),
+        png!("bulwark_05"),
+        png!("bulwark_06"),
+        png!("bulwark_07"),
+        png!("bulwark_08"),
+        png!("bulwark_09"),
+        png!("bulwark_10"),
+        png!("bulwark_11"),
+        png!("bulwark_12"),
+        png!("bulwark_13"),
+        png!("bulwark_14"),
+        png!("bulwark_15"),
+    ],
+    [
+        png!("phantom_00"),
+        png!("phantom_01"),
+        png!("phantom_02"),
+        png!("phantom_03"),
+        png!("phantom_04"),
+        png!("phantom_05"),
+        png!("phantom_06"),
+        png!("phantom_07"),
+        png!("phantom_08"),
+        png!("phantom_09"),
+        png!("phantom_10"),
+        png!("phantom_11"),
+        png!("phantom_12"),
+        png!("phantom_13"),
+        png!("phantom_14"),
+        png!("phantom_15"),
+    ],
+];
+
+/// Each [`EnemyKind`], as two frames of crawling and a white silhouette.
+const ENEMIES: [[&[u8]; 3]; EnemyKind::ALL.len()] = [
+    [png!("skitter_0"), png!("skitter_1"), png!("skitter_hit")],
+    [png!("spitter_0"), png!("spitter_1"), png!("spitter_hit")],
+    [png!("burster_0"), png!("burster_1"), png!("burster_hit")],
+    [png!("behemoth_0"), png!("behemoth_1"), png!("behemoth_hit")],
+    [png!("amoeba_0"), png!("amoeba_1"), png!("amoeba_hit")],
+    [png!("spore_0"), png!("spore_1"), png!("spore_hit")],
+    [png!("gorer_0"), png!("gorer_1"), png!("gorer_hit")],
+    [png!("gazer_0"), png!("gazer_1"), png!("gazer_hit")],
+    [png!("mender_0"), png!("mender_1"), png!("mender_hit")],
+    [png!("pylon_0"), png!("pylon_1"), png!("pylon_hit")],
+    [png!("egg_0"), png!("egg_1"), png!("egg_hit")],
+    [png!("overlord_0"), png!("overlord_1"), png!("overlord_hit")],
+    [png!("hive_0"), png!("hive_1"), png!("hive_hit")],
+    [png!("reaper_0"), png!("reaper_1"), png!("reaper_hit")],
+    [png!("warden_0"), png!("warden_1"), png!("warden_hit")],
+    [png!("nemesis_0"), png!("nemesis_1"), png!("nemesis_hit")],
+    [png!("twin_0"), png!("twin_1"), png!("twin_hit")],
+    [png!("leviathan_0"), png!("leviathan_1"), png!("leviathan_hit")],
+];
+
+/// How many pixels across an icon is, at most.
+pub const ICON_PIXELS: usize = 9;
+
+/// An icon for each [`Upgrade`].
+const ICONS: [&[u8]; Upgrade::ALL.len()] = [
+    png!("icon_fuel_cell"),
+    png!("icon_reactor"),
+    png!("icon_nova"),
+    png!("icon_afterburner"),
+    png!("icon_plating"),
+    png!("icon_prow"),
+    png!("icon_aegis"),
+    png!("icon_mirror"),
+    png!("icon_phase_coil"),
+    png!("icon_ambush"),
+    png!("icon_decoy"),
+    png!("icon_phase_shift"),
+    png!("icon_power_core"),
+    png!("icon_overclock"),
+    png!("icon_targeting"),
+    png!("icon_drone"),
+    png!("icon_hypercycle"),
+    png!("icon_pinpoint"),
+    png!("icon_bulkheads"),
+    png!("icon_nanobots"),
+    png!("icon_salvage"),
+    png!("icon_tractor"),
+    png!("icon_failsafe"),
+    png!("icon_meltdown"),
+    png!("icon_capacitor"),
+    png!("icon_overload"),
+    png!("icon_siphon"),
+    png!("icon_twin_cell"),
+    png!("icon_overdrive"),
+    png!("icon_tracker"),
+    png!("icon_rebound"),
+    png!("icon_quake"),
+    png!("icon_concussion"),
+    png!("icon_venom"),
+    png!("icon_skewer"),
+    png!("icon_mass_driver"),
+    png!("icon_molten"),
+    png!("icon_cryo"),
+    png!("icon_chain_reaction"),
+    png!("icon_cluster"),
+    png!("icon_warhead"),
+    png!("icon_conductor"),
+    png!("icon_recycler"),
+    png!("icon_fission"),
+    png!("icon_gravity"),
+    png!("icon_stasis"),
+    png!("icon_relay"),
+];
+
+/// A portal, as it spins, at each of its sizes.
+const PORTAL: [[&[u8]; 3]; 8] = [
+    [png!("portal_small_0"), png!("portal_medium_0"), png!("portal_0")],
+    [png!("portal_small_1"), png!("portal_medium_1"), png!("portal_1")],
+    [png!("portal_small_2"), png!("portal_medium_2"), png!("portal_2")],
+    [png!("portal_small_3"), png!("portal_medium_3"), png!("portal_3")],
+    [png!("portal_small_4"), png!("portal_medium_4"), png!("portal_4")],
+    [png!("portal_small_5"), png!("portal_medium_5"), png!("portal_5")],
+    [png!("portal_small_6"), png!("portal_medium_6"), png!("portal_6")],
+    [png!("portal_small_7"), png!("portal_medium_7"), png!("portal_7")],
+];
+
+/// A black hole, spinning.
+const HOLE: [&[u8]; 4] = [png!("hole_0"), png!("hole_1"), png!("hole_2"), png!("hole_3")];
+
+/// A mine, with its light off and on.
+const MINE: [&[u8]; 2] = [png!("mine_0"), png!("mine_1")];
+
+/// What stands for each [`Rule`].
+const RULES: [&[u8]; Rule::ALL.len()] = [
+    png!("rule_ice"),
+    png!("rule_storm"),
+    png!("rule_mines"),
+    png!("rule_swarm"),
+    png!("rule_darkness"),
+    png!("rule_blackhole"),
+];
+
+/// A glow, at each of its sizes.
+const GLOW: [&[u8]; 9] = [
+    png!("glow_7"),
+    png!("glow_11"),
+    png!("glow_15"),
+    png!("glow_19"),
+    png!("glow_23"),
+    png!("glow_27"),
+    png!("glow"),
+    png!("glow_39"),
+    png!("glow_47"),
+];
+
+/// A ball of energy, at each of its sizes.
+const ORB: [&[u8]; 7] = [
+    png!("orb_3"),
+    png!("orb_5"),
+    png!("orb_7"),
+    png!("orb"),
+    png!("orb_11"),
+    png!("orb_13"),
+    png!("orb_17"),
+];
+
+/// An asteroid, tumbling.
+const ASTEROID: [&[u8]; 4] = [
+    png!("asteroid_0"),
+    png!("asteroid_1"),
+    png!("asteroid_2"),
+    png!("asteroid_3"),
+];
+
+/// A missile, turning clockwise from facing right.
+const MISSILE: [&[u8]; DIRECTIONS] = [
+    png!("missile_00"),
+    png!("missile_01"),
+    png!("missile_02"),
+    png!("missile_03"),
+    png!("missile_04"),
+    png!("missile_05"),
+    png!("missile_06"),
+    png!("missile_07"),
+    png!("missile_08"),
+    png!("missile_09"),
+    png!("missile_10"),
+    png!("missile_11"),
+    png!("missile_12"),
+    png!("missile_13"),
+    png!("missile_14"),
+    png!("missile_15"),
+];
+
+/// The pieces a missile splits into, and a scatter cannon's slug.
+const MINI_MISSILE: [&[u8]; DIRECTIONS] = [
+    png!("mini_missile_00"),
+    png!("mini_missile_01"),
+    png!("mini_missile_02"),
+    png!("mini_missile_03"),
+    png!("mini_missile_04"),
+    png!("mini_missile_05"),
+    png!("mini_missile_06"),
+    png!("mini_missile_07"),
+    png!("mini_missile_08"),
+    png!("mini_missile_09"),
+    png!("mini_missile_10"),
+    png!("mini_missile_11"),
+    png!("mini_missile_12"),
+    png!("mini_missile_13"),
+    png!("mini_missile_14"),
+    png!("mini_missile_15"),
+];
+const SLUG: [&[u8]; DIRECTIONS] = [
+    png!("slug_00"),
+    png!("slug_01"),
+    png!("slug_02"),
+    png!("slug_03"),
+    png!("slug_04"),
+    png!("slug_05"),
+    png!("slug_06"),
+    png!("slug_07"),
+    png!("slug_08"),
+    png!("slug_09"),
+    png!("slug_10"),
+    png!("slug_11"),
+    png!("slug_12"),
+    png!("slug_13"),
+    png!("slug_14"),
+    png!("slug_15"),
+];
+
+/// Flames that freeze, going out.
+const CRYO: [[&[u8]; 3]; 4] = [
+    [png!("cryo_0"), png!("cryo_medium_0"), png!("cryo_large_0")],
+    [png!("cryo_1"), png!("cryo_medium_1"), png!("cryo_large_1")],
+    [png!("cryo_2"), png!("cryo_medium_2"), png!("cryo_large_2")],
+    [png!("cryo_3"), png!("cryo_medium_3"), png!("cryo_large_3")],
+];
+
+/// A lick of fire, burning out, at each of its sizes.
+const FIRE: [[&[u8]; 3]; 4] = [
+    [png!("fire_0"), png!("fire_medium_0"), png!("fire_large_0")],
+    [png!("fire_1"), png!("fire_medium_1"), png!("fire_large_1")],
+    [png!("fire_2"), png!("fire_medium_2"), png!("fire_large_2")],
+    [png!("fire_3"), png!("fire_medium_3"), png!("fire_large_3")],
+];
+
+/// What stands for each [`Ailment`].
+const AILMENTS: [&[u8]; Ailment::ALL.len()] = [
+    png!("ailment_burn"),
+    png!("ailment_chill"),
+    png!("ailment_stun"),
+    png!("ailment_venom"),
+];
+
+/// What stands for each [`Perk`].
+const PERKS: [&[u8]; Perk::ALL.len()] = [
+    png!("perk_seeking"),
+    png!("perk_ricochet"),
+    png!("perk_piercing"),
+    png!("perk_burning"),
+    png!("perk_freezing"),
+    png!("perk_venomous"),
+    png!("perk_explosive"),
+    png!("perk_arcing"),
+];
+
+/// What stands for each ship's own weapon.
+const OWN_WEAPONS: [&[u8]; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
+
+/// The capsule each of [`WeaponType::PICKUPS`] comes in.
+const WEAPONS: [&[u8]; WeaponType::PICKUPS.len()] = [
+    png!("pickup_scatter"),
+    png!("pickup_flare"),
+    png!("pickup_missiles"),
+    png!("pickup_railgun"),
+    png!("pickup_plasma"),
+    png!("pickup_ion"),
+];
+
+/// How a sector of known space looks.
+pub struct Theme {
+    pub name: &'static str,
+    edge:     Color,
+    loose:    bool,
+    planet:   (f32, f32),
+    nebula:   &'static [u8],
+    scenery:  &'static [u8],
+    small:    [&'static [u8]; SMALL_ROCKS],
+    large:    [&'static [u8]; LARGE_ROCKS],
+}
+
+/// The sectors of the galaxy, in the order they are fought through.
+pub const THEMES: [Theme; 5] = [
+    Theme {
+        name:    "ORION DRIFT",
+        edge:    Color::rgb(0.12, 0.14, 0.6),
+        loose:   true,
+        planet:  (-330.0, -90.0),
+        nebula:  png!("nebula_0"),
+        scenery: png!("planet_0"),
+        small:   [png!("rock_0_0"), png!("rock_0_1"), png!("rock_0_2"), png!("rock_0_3")],
+        large:   [png!("rock_0_big0"), png!("rock_0_big1")],
+    },
+    Theme {
+        name:    "AMBER RIFT",
+        edge:    Color::rgb(0.5, 0.28, 0.04),
+        loose:   true,
+        planet:  (300.0, -120.0),
+        nebula:  png!("nebula_1"),
+        scenery: png!("planet_1"),
+        small:   [png!("rock_1_0"), png!("rock_1_1"), png!("rock_1_2"), png!("rock_1_3")],
+        large:   [png!("rock_1_big0"), png!("rock_1_big1")],
+    },
+    Theme {
+        name:    "EMERALD VEIL",
+        edge:    Color::rgb(0.04, 0.5, 0.3),
+        loose:   true,
+        planet:  (-280.0, 80.0),
+        nebula:  png!("nebula_2"),
+        scenery: png!("planet_2"),
+        small:   [png!("rock_2_0"), png!("rock_2_1"), png!("rock_2_2"), png!("rock_2_3")],
+        large:   [png!("rock_2_big0"), png!("rock_2_big1")],
+    },
+    Theme {
+        name:    "FROZEN HALO",
+        edge:    Color::rgb(0.2, 0.45, 0.65),
+        loose:   true,
+        planet:  (320.0, 60.0),
+        nebula:  png!("nebula_3"),
+        scenery: png!("planet_3"),
+        small:   [png!("rock_3_0"), png!("rock_3_1"), png!("rock_3_2"), png!("rock_3_3")],
+        large:   [png!("rock_3_big0"), png!("rock_3_big1")],
+    },
+    Theme {
+        name:    "THE VOID",
+        edge:    Color::rgb(0.55, 0.05, 0.4),
+        loose:   false,
+        planet:  (0.0, -60.0),
+        nebula:  png!("nebula_4"),
+        scenery: png!("planet_4"),
+        small:   [png!("rock_4_0"), png!("rock_4_1"), png!("rock_4_2"), png!("rock_4_3")],
+        large:   [png!("rock_4_big0"), png!("rock_4_big1")],
+    },
+];
+
+/// Which sector of known space a wave is fought in.
+pub fn theme_of(wave: u32) -> usize {
+    (wave.saturating_sub(1) / BOSS_EVERY) as usize % THEMES.len()
+}
+
+/// A loaded image, and the size it is drawn at.
+pub struct Sprite {
+    pub texture: TextureId,
+    pub size:    Vec2,
+}
+
+impl Sprite {
+    fn load(ctx: &mut dyn GameContext<Action>, png: &[u8]) -> Self {
+        Self {
+            texture: ctx.load_texture(png),
+            size:    png_size(png) * PIXEL,
+        }
+    }
+}
+
+/// The width and height a PNG's header gives.
+fn png_size(png: &[u8]) -> Vec2 {
+    let field = |at: usize| -> f32 { u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as f32 };
+    Vec2::new(field(16), field(20))
+}
+
+/// Somewhere to fight, all loaded. `loose` is whether its rocks drift rather than
+/// sit in rows, and `weather` what drifts through it, and in which color.
+pub struct Place {
+    pub edge:    Color,
+    pub loose:   bool,
+    pub weather: (Weather, Rgb),
+    pub nebula:  Sprite,
+    pub scenery: (Sprite, Vec2),
+    rocks:       [Vec<Sprite>; 2],
+    enemies:     Vec<Vec<Sprite>>,
+}
+
+impl Place {
+    /// A sector of known space.
+    fn known(theme: &Theme, ctx: &mut dyn GameContext<Action>) -> Self {
+        let (x, y): (f32, f32) = theme.planet;
+        let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
+        Self {
+            edge:    theme.edge,
+            loose:   theme.loose,
+            weather: (Weather::Clear, (0, 0, 0)),
+            nebula:  one(theme.nebula),
+            scenery: (one(theme.scenery), Vec2::new(x, y) + VIEW_SIZE / 2.0),
+            rocks:   [theme.small.map(&mut one).into(), theme.large.map(&mut one).into()],
+            enemies: Vec::new(),
+        }
+    }
+
+    /// Wherever `seed` leads to.
+    fn beyond(seed: u64, ctx: &mut dyn GameContext<Action>) -> Self {
+        let sizes: [(usize, usize); EnemyKind::ALL.len()] = ENEMIES.map(|pngs: [&[u8]; 3]| {
+            let size: Vec2 = png_size(pngs[0]);
+            (size.x as usize, size.y as usize)
+        });
+        let scene: Scene = Scene::new(seed, &sizes);
+        let aside: Vec2 = from_angle(seed as u32 as f32) * 240.0;
+        let mut one = |picture: &Picture| -> Sprite { Sprite::load(ctx, &picture.png()) };
+        Self {
+            edge:    opaque(scene.palette.edge),
+            loose:   true,
+            weather: (scene.weather, scene.palette.accent),
+            nebula:  one(&scene.nebula),
+            scenery: (one(&scene.planet), VIEW_SIZE / 2.0 + aside),
+            rocks:   scene
+                .rocks
+                .map(|looks: Vec<Picture>| looks.iter().map(&mut one).collect()),
+            enemies: scene
+                .enemies
+                .iter()
+                .map(|frames: &[Picture; 3]| frames.iter().map(&mut one).collect())
+                .collect(),
+        }
+    }
+
+    /// Its rocks of one size, each look of them.
+    pub fn rocks(&self, large: bool) -> &[Sprite] {
+        &self.rocks[usize::from(large)]
+    }
+}
+
+/// Every sprite of the game.
+pub struct Art {
+    pub stars_far:  Sprite,
+    pub stars_near: Sprite,
+    pub glow:       Vec<Sprite>,
+    pub drone:      Sprite,
+    pub segment:    Sprite,
+    pub tail:       Sprite,
+    pub tail_hit:   Sprite,
+    pub debris:     Sprite,
+    pub orb:        Vec<Sprite>,
+    pub shield:     Sprite,
+    pub repair:     Sprite,
+    ammo:           Sprite,
+    heal:           Sprite,
+    missile:        Vec<Sprite>,
+    fire:           Vec<Vec<Sprite>>,
+    weapons:        Vec<Sprite>,
+    own_weapons:    Vec<Sprite>,
+    ailments:       Vec<Sprite>,
+    perks:          Vec<Sprite>,
+    asteroid:       Vec<Sprite>,
+    ships:          Vec<Vec<Sprite>>,
+    mini_missile:   Vec<Sprite>,
+    slug:           Vec<Sprite>,
+    cryo:           Vec<Vec<Sprite>>,
+    enemies:        Vec<Vec<Sprite>>,
+    icons:          Vec<Sprite>,
+    portal:         Vec<Vec<Sprite>>,
+    hole:           Vec<Sprite>,
+    mine:           Vec<Sprite>,
+    rules:          Vec<Sprite>,
+    pub darkness:   Sprite,
+    places:         Vec<Place>,
+    beyond:         Option<(u64, Place)>,
+}
+
+impl Art {
+    pub fn load(ctx: &mut dyn GameContext<Action>) -> Self {
+        let places: Vec<Place> = THEMES.iter().map(|theme: &Theme| Place::known(theme, ctx)).collect();
+        let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
+
+        Self {
+            ships: SHIPS.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
+            mini_missile: MINI_MISSILE.map(&mut one).into(),
+            slug: SLUG.map(&mut one).into(),
+            cryo: CRYO.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            shield: one(png!("shield")),
+            repair: one(png!("icon_repair")),
+            ammo: one(png!("icon_ammo")),
+            enemies: ENEMIES.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            icons: ICONS.map(&mut one).into(),
+            portal: PORTAL.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            hole: HOLE.map(&mut one).into(),
+            mine: MINE.map(&mut one).into(),
+            rules: RULES.map(&mut one).into(),
+            darkness: one(png!("darkness")),
+            places,
+            beyond: None,
+            stars_far: one(png!("stars_far")),
+            stars_near: one(png!("stars_near")),
+            glow: GLOW.map(&mut one).into(),
+            drone: one(png!("drone")),
+            segment: one(png!("leviathan_segment")),
+            tail: one(png!("leviathan_tail")),
+            tail_hit: one(png!("leviathan_tail_hit")),
+            debris: one(png!("debris")),
+            orb: ORB.map(&mut one).into(),
+            missile: MISSILE.map(&mut one).into(),
+            fire: FIRE.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            heal: one(png!("pickup_heal")),
+            weapons: WEAPONS.map(&mut one).into(),
+            own_weapons: OWN_WEAPONS.map(&mut one).into(),
+            ailments: AILMENTS.map(&mut one).into(),
+            perks: PERKS.map(&mut one).into(),
+            asteroid: ASTEROID.map(&mut one).into(),
+        }
+    }
+
+    /// Goes wherever beyond known space `seed` leads to, or back home.
+    pub fn explore(&mut self, ctx: &mut dyn GameContext<Action>, seed: Option<u64>) {
+        let here: Option<u64> = self.beyond.as_ref().map(|(seed, _): &(u64, Place)| *seed);
+        if here != seed {
+            self.beyond = seed.map(|seed: u64| (seed, Place::beyond(seed, ctx)));
+        }
+    }
+
+    /// Where `wave` is fought.
+    pub fn place(&self, wave: u32) -> &Place {
+        match &self.beyond {
+            Some((_, place)) => place,
+            None => &self.places[theme_of(wave)],
+        }
+    }
+
+    /// The pictures of an enemy, as they are around here.
+    fn frames(&self, kind: EnemyKind) -> &[Sprite] {
+        let odd: Option<&Vec<Sprite>> = self
+            .beyond
+            .as_ref()
+            .and_then(|(_, place): &(u64, Place)| place.enemies.get(kind as usize));
+        odd.unwrap_or(&self.enemies[kind as usize])
+    }
+
+    /// A black hole, as it spins with `time`.
+    pub fn hole(&self, time: f32) -> &Sprite {
+        &self.hole[(time.max(0.0) * 9.0) as usize % HOLE.len()]
+    }
+
+    pub fn rule(&self, rule: Rule) -> &Sprite {
+        &self.rules[rule as usize]
+    }
+
+    /// A mine, with its light on or off.
+    pub fn mine(&self, lit: bool) -> &Sprite {
+        &self.mine[usize::from(lit)]
+    }
+
+    /// A ship turned towards `facing`.
+    pub fn ship(&self, ship: Ship, facing: f32) -> &Sprite {
+        &self.ships[ship as usize][direction(facing)]
+    }
+
+    /// A missile heading along `angle`.
+    pub fn missile(&self, angle: f32) -> &Sprite {
+        &self.missile[direction(angle)]
+    }
+
+    /// A piece of one.
+    pub fn mini_missile(&self, angle: f32) -> &Sprite {
+        &self.mini_missile[direction(angle)]
+    }
+
+    pub fn slug(&self, angle: f32) -> &Sprite {
+        &self.slug[direction(angle)]
+    }
+
+    /// Fire, from just lit at 0 to burnt out at 1, at each of its sizes.
+    pub fn fire(&self, spent: f32, frozen: bool) -> &[Sprite] {
+        let frames: &[Vec<Sprite>] = if frozen { &self.cryo } else { &self.fire };
+        &frames[(spent.clamp(0.0, 0.99) * frames.len() as f32) as usize]
+    }
+
+    /// An enemy, mid-step or not.
+    pub fn enemy(&self, kind: EnemyKind, stepping: bool) -> &Sprite {
+        &self.frames(kind)[usize::from(stepping)]
+    }
+
+    /// An enemy in white.
+    pub fn enemy_hit(&self, kind: EnemyKind) -> &Sprite {
+        &self.frames(kind)[2]
+    }
+
+    pub fn icon(&self, upgrade: Upgrade) -> &Sprite {
+        &self.icons[upgrade as usize]
+    }
+
+    pub fn ailment(&self, ailment: Ailment) -> &Sprite {
+        &self.ailments[ailment as usize]
+    }
+
+    pub fn perk(&self, perk: Perk) -> &Sprite {
+        &self.perks[perk as usize]
+    }
+
+    /// What stands for a weapon.
+    pub fn weapon(&self, weapon: WeaponType) -> &Sprite {
+        match Ship::ALL.into_iter().position(|ship: Ship| ship.weapon() == weapon) {
+            Some(ship) => &self.own_weapons[ship],
+            None => self.pickup(PickupKind::Weapon(weapon)),
+        }
+    }
+
+    /// What stands for tuning `weapon` a certain way.
+    pub fn tuning(&self, weapon: WeaponType, tuning: Tuning) -> &Sprite {
+        match tuning {
+            Tuning::Damage => self.icon(Upgrade::PowerCore),
+            Tuning::Supply if weapon.stats().ammo.is_infinite() => self.icon(Upgrade::Overclock),
+            Tuning::Supply => &self.ammo,
+        }
+    }
+
+    /// A portal, as it spins with `time`, at each of its sizes.
+    pub fn portal(&self, time: f32) -> &[Sprite] {
+        &self.portal[(time.max(0.0) * 16.0) as usize % PORTAL.len()]
+    }
+
+    /// An asteroid tumbling with `time`.
+    pub fn asteroid(&self, time: f32) -> &Sprite {
+        &self.asteroid[(time.max(0.0) * 12.0) as usize % ASTEROID.len()]
+    }
+
+    pub fn pickup(&self, kind: PickupKind) -> &Sprite {
+        match kind {
+            PickupKind::Heal => &self.heal,
+            PickupKind::Weapon(weapon) => {
+                let index: Option<usize> = WeaponType::PICKUPS.iter().position(|w: &WeaponType| *w == weapon);
+                &self.weapons[index.unwrap_or_default()]
+            }
+        }
+    }
+}
+
+/// Which of the pictures comes closest to facing `angle`.
+fn direction(angle: f32) -> usize {
+    (angle.rem_euclid(TAU) / TAU * DIRECTIONS as f32).round() as usize % DIRECTIONS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::PI;
+
+    use super::*;
+
+    #[test]
+    fn the_ship_turns_through_every_direction() {
+        assert_eq!(direction(0.0), 0);
+        assert_eq!(direction(PI / 2.0), DIRECTIONS / 4);
+        assert_eq!(direction(-PI / 2.0), DIRECTIONS * 3 / 4);
+        assert_eq!(direction(TAU - 0.01), 0);
+    }
+
+    #[test]
+    fn enemies_look_about_as_big_as_they_are() {
+        for kind in EnemyKind::ALL {
+            let drawn: f32 = png_size(ENEMIES[kind as usize][0]).x * PIXEL;
+            assert!(
+                (drawn - kind.stats().size).abs() <= 3.0 * PIXEL,
+                "{kind:?} is drawn {drawn} wide"
+            );
+        }
+    }
+
+    #[test]
+    fn no_icon_is_too_big_for_its_place() {
+        for icon in ICONS
+            .into_iter()
+            .chain([png!("icon_repair") as &[u8], png!("icon_ammo")])
+        {
+            let size: Vec2 = png_size(icon);
+            assert!(size.x.max(size.y) <= ICON_PIXELS as f32, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn every_kind_owns_its_own_pictures() {
+        for (index, kind) in EnemyKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, index);
+        }
+    }
+}

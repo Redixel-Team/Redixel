@@ -18,8 +18,8 @@ use crate::{
     deck::{self, Card, Tier},
     effects::{Burn, Effects, ParticleProps, Size},
     enemy::{
-        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, WaveEvent, elite_chance, ferocity,
-        plan_wave, toughness,
+        ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
+        elite_chance, ferocity, plan_wave, toughness,
     },
     quirk::{Flaw, Quirk},
     sector::{Mutation, Rule, Sector, Voyage},
@@ -44,6 +44,12 @@ const TRAIL_INTERVAL: f32 = 0.04;
 
 /// How far back the damage a ship is dealing right now is reckoned, in seconds.
 pub const DPS_SPAN: f32 = 5.0;
+
+/// How far apart twins show up, how long one that goes down alone takes to come
+/// back, and with how much of its health.
+const TWIN_APART: f32 = 260.0;
+pub const TWIN_REVIVAL: f32 = 6.0;
+const TWIN_RETURN: f32 = 0.5;
 
 /// Where a boss's slam lands, how wide, and how hard it hits a ship.
 const SLAM_RADIUS: f32 = 150.0;
@@ -440,6 +446,13 @@ pub struct Decoy {
     pub owner:  usize,
 }
 
+/// Where a twin went down while the other still stands, and how long until it is
+/// back unless the other goes down too.
+pub struct Revival {
+    pub pos:   Vec2,
+    pub timer: f32,
+}
+
 /// An explosion, the ship it is credited to if it is any's and the weapon that
 /// set it off if one did, and what it is made of.
 pub struct Blast {
@@ -491,6 +504,7 @@ pub struct World {
     pub husks:              Vec<Enemy>,
     pub clouds:             Vec<Cloud>,
     pub zones:              Vec<Vec2>,
+    pub revivals:           Vec<Revival>,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
     pub rng:                Rng,
@@ -568,6 +582,7 @@ impl World {
             husks: Vec::new(),
             clouds: Vec::new(),
             zones: Vec::new(),
+            revivals: Vec::new(),
             fx: Effects::new(),
             cues: Vec::new(),
             rng: Rng::new(seed),
@@ -624,10 +639,10 @@ impl World {
         let pos: Vec2 = Vec2::new(ahead.x.clamp(CELL, edge.x), ahead.y.clamp(CELL, edge.y));
         self.spawn(kind, pos);
         self.guard = None;
-        if let Some(attack) = attack.filter(|_: &Attack| kind.is_boss())
-            && let Some(boss) = self.enemies.iter_mut().rev().find(|e: &&mut Enemy| e.kind == kind)
-        {
-            boss.attacks = vec![attack; kind.phases() as usize];
+        if let Some(attack) = attack.filter(|_: &Attack| kind.is_boss()) {
+            for boss in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.kind == kind) {
+                boss.attacks = vec![attack; kind.phases() as usize];
+            }
         }
     }
 
@@ -737,6 +752,7 @@ impl World {
         self.husks.clear();
         self.clouds.clear();
         self.zones.clear();
+        self.revivals.clear();
         self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
@@ -1062,7 +1078,8 @@ impl World {
             && self.queue.is_empty()
             && self.portals.is_empty()
             && self.enemies.is_empty()
-            && self.husks.is_empty();
+            && self.husks.is_empty()
+            && self.revivals.is_empty();
         if done && !self.wave_clearing() {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.asteroids.clear();
@@ -1252,6 +1269,14 @@ impl World {
         self.enemies.push(enemy);
         if guarded {
             self.raise_pylons(pylons);
+        }
+        let twins: usize = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| e.kind == EnemyKind::Twin)
+            .count();
+        if kind == EnemyKind::Twin && twins == 1 {
+            self.spawn(kind, pos + Vec2::X * TWIN_APART);
         }
     }
 
@@ -2141,7 +2166,11 @@ impl World {
             }
             let solid: bool = !enemy.dummy && !enemy.phased();
             for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| solid) {
-                if exposed && squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE) {
+                let body: bool = enemy
+                    .trail
+                    .iter()
+                    .any(|piece: &Vec2| squares_overlap(*piece, SEGMENT_SIZE, pos, PLAYER_SIZE));
+                if exposed && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
                     contact[pilot] = contact[pilot].max(stats.contact);
                 }
                 if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos) {
@@ -2456,6 +2485,31 @@ impl World {
         if !charging {
             self.zones.clear();
         }
+        self.step_revivals(dt);
+    }
+
+    /// Brings back a twin that went down alone, once the other has stood long
+    /// enough, or lets it go for good once the other is down too.
+    fn step_revivals(&mut self, dt: f32) {
+        if !self.enemies.iter().any(|e: &Enemy| e.kind == EnemyKind::Twin) {
+            self.revivals.clear();
+            return;
+        }
+        for revival in &mut self.revivals {
+            revival.timer -= dt;
+        }
+        let back: Vec<Revival> = self.revivals.extract_if(.., |r: &mut Revival| r.timer <= 0.0).collect();
+        for revival in back {
+            let mut twin: Enemy = Enemy::new(self.next_id, EnemyKind::Twin, revival.pos, self.wave, &mut self.rng);
+            twin.sicken(TWIN_RETURN * (1.0 + CREW_HEALTH * self.extra_ships()));
+            twin.health = twin.max_health;
+            let rules: Vec<Rule> = self.rules().to_vec();
+            twin.attacks = boss::draft(EnemyKind::Twin, twin.guard, (self.wave, &rules), &mut self.rng);
+            self.next_id += 1;
+            self.enemies.push(twin);
+            self.fx.spawn_ring(revival.pos, 160.0, EnemyKind::Twin.stats().color);
+            self.cue(Cue::Portal);
+        }
     }
 
     /// Has the bosses dealt their last blow blow up bit by bit, then all at once.
@@ -2543,7 +2597,20 @@ impl World {
         let slayer: usize = enemy.slayer.min(self.players.len() - 1);
         self.players[slayer].stats.kills += 1;
 
-        if boss {
+        let partnered: bool = enemy.kind == EnemyKind::Twin
+            && self
+                .enemies
+                .iter()
+                .any(|e: &Enemy| e.kind == EnemyKind::Twin && e.health > 0.0);
+        if partnered {
+            self.revivals.push(Revival {
+                pos:   enemy.pos,
+                timer: TWIN_REVIVAL,
+            });
+            self.blow_up(enemy.pos, Size::Large, Burn::Goo, stats.color);
+            self.fx.add_shake(10.0);
+            self.cue(Cue::Kill);
+        } else if boss {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.freeze = self.freeze.max(0.25);
             self.fx.add_shake(14.0);
@@ -3264,6 +3331,60 @@ pub mod tests {
     }
 
     #[test]
+    fn a_twin_down_alone_comes_back_but_not_if_both_go_down_together() {
+        let mut world: World = World::training(4, Ship::Vanguard);
+        world.demo = true;
+        world.summon(EnemyKind::Twin, (None, None));
+        let twins = |w: &World| -> usize { w.enemies.iter().filter(|e: &&Enemy| e.kind == EnemyKind::Twin).count() };
+        assert_eq!(twins(&world), 2);
+
+        world.enemies[0].health = 0.0;
+        world.step(DT, &PlayerInput::default());
+        assert_eq!((twins(&world), world.revivals.len()), (1, 1));
+        assert!(world.husks.is_empty());
+        for _ in 0..((TWIN_REVIVAL + 0.5) / DT) as usize {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert_eq!((twins(&world), world.revivals.len()), (2, 0));
+
+        for twin in world
+            .enemies
+            .iter_mut()
+            .filter(|e: &&mut Enemy| e.kind == EnemyKind::Twin)
+        {
+            twin.health = 0.0;
+        }
+        for _ in 0..((TWIN_REVIVAL + 0.5) / DT) as usize {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert_eq!((twins(&world), world.revivals.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_leviathan_is_hurt_only_in_its_head_and_its_tail() {
+        let mut world: World = World::training(4, Ship::Vanguard);
+        world.demo = true;
+        world.summon(EnemyKind::Leviathan, (None, None));
+        world.step(DT, &PlayerInput::default());
+        let shot_at = |world: &mut World, piece: Option<usize>| -> f32 {
+            let leviathan: &Enemy = &world.enemies[0];
+            let pos: Vec2 = piece.map_or(leviathan.pos, |k: usize| leviathan.trail[k]);
+            let before: f32 = leviathan.health;
+            world.bullets.clear();
+            world.bullets.push(Bullet {
+                damage: 10.0,
+                ..Bullet::new(WeaponType::Pulse, pos, Vec2::ZERO)
+            });
+            world.step_combat(DT, false);
+            before - world.enemies[0].health
+        };
+        let last: usize = world.enemies[0].trail.len() - 1;
+        assert!(shot_at(&mut world, None) > 0.0);
+        assert_eq!(shot_at(&mut world, Some(last / 2)), 0.0);
+        assert!(shot_at(&mut world, Some(last)) > 0.0);
+    }
+
+    #[test]
     fn smog_hurts_those_in_it_and_no_one_else() {
         let mut world: World = crew_of_two();
         world.players[0].invulnerable = 0.0;
@@ -3686,7 +3807,7 @@ pub mod tests {
     #[test]
     fn bosses_beyond_the_campaign_guard_themselves_another_boss_s_way() {
         let mut mixed: Vec<(EnemyKind, Guard)> = Vec::new();
-        for seed in 0..200 {
+        for seed in 0..800 {
             let mut world: World = World::beyond(seed, Ship::Vanguard);
             world.demo = true;
             let wave: u32 = if seed % 4 == 0 {
@@ -3714,7 +3835,7 @@ pub mod tests {
                 mixed.push((kind, guard));
             }
         }
-        assert_eq!(mixed.len(), 22);
+        assert_eq!(mixed.len(), 34);
     }
 
     #[test]

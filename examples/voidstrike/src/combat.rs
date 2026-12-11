@@ -5,7 +5,7 @@ use redixel::prelude::Vec2;
 use crate::{
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
     effects::{Burn, Effects},
-    enemy::{Enemy, EnemyKind},
+    enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
     quirk::{Flaw, Quirk},
     upgrade::Upgrade,
     weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
@@ -798,6 +798,25 @@ impl World {
                 && squares_overlap(bullet.pos, bullet.size, e.pos, e.kind.stats().size)
                 && !bullet.struck.contains(&e.id)
         });
+        let body: Option<(usize, bool)> = self.enemies.iter().enumerate().find_map(|(i, e): (usize, &Enemy)| {
+            let last: usize = e.trail.len().saturating_sub(1);
+            e.trail
+                .iter()
+                .position(|piece: &Vec2| squares_overlap(bullet.pos, bullet.size, *piece, SEGMENT_SIZE))
+                .filter(|_: &usize| !bullet.struck.contains(&e.id))
+                .map(|k: usize| (i, k == last))
+        });
+        let touched: Option<usize> = match body {
+            Some((i, true)) => Some(i),
+            Some((_, false)) => {
+                let pos: Vec2 = bullet.pos;
+                bullet.destroyed = true;
+                self.burst(pos, (200, 220, 255), 4, 220.0, 0.25, 4.0);
+                self.cue(Cue::Blocked);
+                return;
+            }
+            None => touched,
+        };
         let Some(target) = touched else { return };
         if self.enemies[target].deflects(bullet.pos) {
             self.deflect(index, target);

@@ -153,6 +153,8 @@ fn campaign(kind: EnemyKind) -> &'static [Attack] {
         EnemyKind::Reaper => &[Attack::Barrage, Attack::Rifts, Attack::Slam],
         EnemyKind::Warden => &[Attack::Spiral, Attack::Pull, Attack::Cataclysm],
         EnemyKind::Nemesis => &[Attack::Seekers, Attack::Slam, Attack::Cataclysm],
+        EnemyKind::Twin => &[Attack::Barrage],
+        EnemyKind::Leviathan => &[Attack::Rifts, Attack::Seekers],
         _ => &[],
     }
 }

@@ -186,6 +186,7 @@ pub struct Snapshot {
     pub husks:       Vec<EnemyState>,
     pub clouds:      Vec<(Point, f32, f32, u32)>,
     pub zones:       Vec<Point>,
+    pub revivals:    Vec<(Point, f32)>,
     pub bullets:     Vec<BulletState>,
     pub pickups:     Vec<PickupState>,
     pub portals:     Vec<(Point, f32, EnemyKind)>,
@@ -248,6 +249,7 @@ pub struct EnemyState {
     pub beam_rest:  f32,
     pub cast:       Option<crate::boss::Cast>,
     pub clock:      f32,
+    pub trail:      Vec<Point>,
 }
 
 /// What there is to see of a bullet.
@@ -312,6 +314,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         beam_rest:  e.beam_rest,
         cast:       e.cast,
         clock:      e.calm_clock,
+        trail:      e.trail.iter().copied().map(point).collect(),
     }
 }
 
@@ -345,6 +348,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.beam_rest = state.beam_rest;
     enemy.cast = state.cast;
     enemy.calm_clock = state.clock;
+    enemy.trail = state.trail.iter().copied().map(vec).collect();
     enemy
 }
 
@@ -397,6 +401,11 @@ impl World {
                 .map(|c: &crate::boss::Cloud| (point(c.pos), c.radius, c.life, c.anchor))
                 .collect(),
             zones:       self.zones.iter().copied().map(point).collect(),
+            revivals:    self
+                .revivals
+                .iter()
+                .map(|r: &crate::world::Revival| (point(r.pos), r.timer))
+                .collect(),
             bullets:     self
                 .bullets
                 .iter()
@@ -505,6 +514,11 @@ impl World {
             })
             .collect();
         self.zones = snapshot.zones.iter().copied().map(vec).collect();
+        self.revivals = snapshot
+            .revivals
+            .iter()
+            .map(|&(pos, timer): &(Point, f32)| crate::world::Revival { pos: vec(pos), timer })
+            .collect();
         let mut old: Vec<Enemy> = std::mem::take(&mut self.husks);
         for state in &snapshot.husks {
             let husk: Enemy = restore(state, &mut old, wave, &mut self.rng);

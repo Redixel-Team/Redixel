@@ -105,6 +105,8 @@ const ENEMIES: [[&[u8]; 3]; EnemyKind::ALL.len()] = [
     [png!("reaper_0"), png!("reaper_1"), png!("reaper_hit")],
     [png!("warden_0"), png!("warden_1"), png!("warden_hit")],
     [png!("nemesis_0"), png!("nemesis_1"), png!("nemesis_hit")],
+    [png!("twin_0"), png!("twin_1"), png!("twin_hit")],
+    [png!("leviathan_0"), png!("leviathan_1"), png!("leviathan_hit")],
 ];
 
 /// How many pixels across an icon is, at most.
@@ -486,6 +488,9 @@ pub struct Art {
     pub stars_near: Sprite,
     pub glow:       Vec<Sprite>,
     pub drone:      Sprite,
+    pub segment:    Sprite,
+    pub tail:       Sprite,
+    pub tail_hit:   Sprite,
     pub debris:     Sprite,
     pub orb:        Vec<Sprite>,
     pub shield:     Sprite,
@@ -540,6 +545,9 @@ impl Art {
             stars_near: one(png!("stars_near")),
             glow: GLOW.map(&mut one).into(),
             drone: one(png!("drone")),
+            segment: one(png!("leviathan_segment")),
+            tail: one(png!("leviathan_tail")),
+            tail_hit: one(png!("leviathan_tail_hit")),
             debris: one(png!("debris")),
             orb: ORB.map(&mut one).into(),
             missile: MISSILE.map(&mut one).into(),

@@ -60,6 +60,16 @@ const REAPER_TURN: f32 = 0.15;
 const REAPER_FEINT: f32 = 0.25;
 const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
 
+/// How many pieces trail behind a leviathan's head, how far apart, and how big
+/// each is.
+const SEGMENTS: usize = 7;
+pub const SEGMENT_GAP: f32 = 48.0;
+pub const SEGMENT_SIZE: f32 = 54.0;
+
+/// How far a leviathan weaves to each side of its way, and how fast.
+const WEAVE: f32 = 0.8;
+const WEAVE_RATE: f32 = 2.2;
+
 /// How far to each side of where it faces a mirror covers, in radians, and how
 /// fast it turns to face the ships.
 pub const MIRROR_SPAN: f32 = 1.2;
@@ -89,6 +99,10 @@ pub const BEAM_WARNING: f32 = 1.5;
 /// - `Egg`: stays put, shielding a hive, and heals it as it hatches.
 /// - `Overlord`, `Hive`, `Reaper`, `Warden`, `Nemesis`: bosses, which hover over
 ///   walls.
+/// - `Twin`: a boss that comes as a pair, each bringing the other back unless both
+///   go down close together.
+/// - `Leviathan`: a boss with a long armored body trailing behind it, hurt only in
+///   its head and the tip of its tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EnemyKind {
     Skitter,
@@ -107,6 +121,8 @@ pub enum EnemyKind {
     Reaper,
     Warden,
     Nemesis,
+    Twin,
+    Leviathan,
 }
 
 /// What keeps a boss from being hurt just so.
@@ -193,7 +209,7 @@ const SKITTER: EnemyStats = EnemyStats {
 };
 
 impl EnemyKind {
-    pub const ALL: [EnemyKind; 16] = [
+    pub const ALL: [EnemyKind; 18] = [
         EnemyKind::Skitter,
         EnemyKind::Spitter,
         EnemyKind::Burster,
@@ -210,6 +226,8 @@ impl EnemyKind {
         EnemyKind::Reaper,
         EnemyKind::Warden,
         EnemyKind::Nemesis,
+        EnemyKind::Twin,
+        EnemyKind::Leviathan,
     ];
 
     /// The balance table.
@@ -370,6 +388,28 @@ impl EnemyKind {
                 cost:          0,
                 color:         (255, 60, 90),
             },
+            EnemyKind::Twin => EnemyStats {
+                health:        700.0,
+                speed:         170.0,
+                size:          66.0,
+                contact:       18.0,
+                shot_damage:   11.0,
+                fire_interval: 1.0,
+                score:         900,
+                cost:          0,
+                color:         (80, 225, 205),
+            },
+            EnemyKind::Leviathan => EnemyStats {
+                health:        1700.0,
+                speed:         210.0,
+                size:          78.0,
+                contact:       24.0,
+                shot_damage:   12.0,
+                fire_interval: 1.4,
+                score:         1500,
+                cost:          0,
+                color:         (70, 140, 255),
+            },
         }
     }
 
@@ -385,15 +425,15 @@ impl EnemyKind {
     /// How many phases it fights in.
     pub fn phases(self) -> u32 {
         match self {
-            EnemyKind::Overlord | EnemyKind::Hive => 2,
+            EnemyKind::Overlord | EnemyKind::Hive | EnemyKind::Leviathan => 2,
             EnemyKind::Reaper | EnemyKind::Warden | EnemyKind::Nemesis => 3,
             _ => 1,
         }
     }
 
-    /// The boss that ends `wave`, if one does.
+    /// The boss that ends `wave`, if one does: those of the campaign in turn.
     fn boss_of(wave: u32) -> Option<EnemyKind> {
-        let bosses: &[EnemyKind] = &Self::ALL[EnemyKind::Overlord as usize..];
+        let bosses: &[EnemyKind] = &Self::ALL[EnemyKind::Overlord as usize..=EnemyKind::Nemesis as usize];
         (wave > 0 && wave.is_multiple_of(BOSS_EVERY)).then(|| bosses[(wave / BOSS_EVERY - 1) as usize % bosses.len()])
     }
 
@@ -494,6 +534,8 @@ impl Ailment {
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
+/// - `trail`: where the pieces of a leviathan's body are, from its neck to the
+///   tip of its tail.
 /// - `attacks`: the moves a boss takes turns making, one more for each phase, and
 ///   `cast` the one it is making; `mark` is where it aimed that.
 /// - `slayer`: which ship last hurt it, of those in [`World::players`](crate::world::World::players).
@@ -539,6 +581,7 @@ pub struct Enemy {
     pub slayer:            usize,
     pub dummy:             bool,
     pub attacks:           Vec<Attack>,
+    pub trail:             Vec<Vec2>,
     pub cast:              Option<Cast>,
     pub mark:              Vec2,
     attack_timer:          f32,
@@ -595,6 +638,13 @@ impl Enemy {
             volley: 0,
             summoned: false,
             attacks: Vec::new(),
+            trail: if kind == EnemyKind::Leviathan {
+                (1..=SEGMENTS)
+                    .map(|i: usize| pos + Vec2::Y * (SEGMENT_GAP * i as f32))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             cast: None,
             mark: pos,
             attack_timer: FIRST_ATTACK,
@@ -746,6 +796,18 @@ impl Enemy {
         (self.armored() && !self.faces_gap(from)) || (self.mirrored() && self.faces_mirror(from))
     }
 
+    /// Has each piece of a leviathan's body keep up with the one before it.
+    fn follow(&mut self) {
+        let mut ahead: Vec2 = self.pos;
+        for piece in &mut self.trail {
+            let gap: Vec2 = *piece - ahead;
+            if gap.length() > SEGMENT_GAP {
+                *piece = ahead + gap.normalise() * SEGMENT_GAP;
+            }
+            ahead = *piece;
+        }
+    }
+
     /// Whether it turns a mirror towards the ships.
     pub fn mirrored(&self) -> bool {
         self.guard == Some(Guard::Mirror)
@@ -808,6 +870,8 @@ impl Enemy {
             _ if self.armored() => Some("SHOOT THROUGH THE GAP"),
             Some(Guard::Mirror) => Some("HIT IT FROM THE SIDES"),
             Some(Guard::Phase) if self.phased() => Some("WAIT FOR IT TO COME BACK"),
+            _ if self.kind == EnemyKind::Twin => Some("DOWN BOTH TOGETHER"),
+            _ if self.kind == EnemyKind::Leviathan => Some("HIT ITS HEAD OR ITS TAIL"),
             _ => None,
         }
     }
@@ -902,6 +966,10 @@ impl Enemy {
             EnemyKind::Spitter if clear => self.orbit(toward, distance, 240.0),
             EnemyKind::Gazer if clear => self.orbit(toward, distance, 520.0),
             EnemyKind::Mender if clear => self.orbit(toward, distance, 420.0),
+            EnemyKind::Leviathan => {
+                let side: Vec2 = Vec2::new(-toward.y, toward.x);
+                (toward + side * (WEAVE * (self.calm_clock * WEAVE_RATE).sin())).normalise()
+            }
             kind if kind.is_boss() => self.orbit(toward, distance, 280.0),
             _ if clear || !flow.is_stale(self.pos) => toward,
             _ => flow.direction(self.pos),
@@ -925,6 +993,7 @@ impl Enemy {
         };
         self.crash(dt, arena, &stats, &mut intent);
         self.shift(arena, self.vel * dt);
+        self.follow();
 
         if self.mode == Mode::Roam {
             self.fire(dt, target, arena, &stats, &mut intent);
@@ -1193,6 +1262,8 @@ impl Enemy {
                 intent.shots.extend(Self::fan(7, aim, 0.14, 380.0));
             }
             EnemyKind::Nemesis => intent.shots.extend(Self::radial(20, aim, 220.0)),
+            EnemyKind::Twin => intent.shots.extend(Self::fan(3, aim, 0.18, 380.0)),
+            EnemyKind::Leviathan => intent.shots.extend(Self::radial(6, self.volley as f32 * 0.4, 260.0)),
             _ => {}
         }
     }
@@ -1610,7 +1681,7 @@ mod tests {
                 .filter(|fair: &bool| *fair)
                 .count()
         };
-        assert_eq!((count(true), count(false)), (22, 18));
+        assert_eq!((count(true), count(false)), (34, 28));
         assert!(!Guard::Mirror.suits(EnemyKind::Nemesis, true) && !Guard::Phase.suits(EnemyKind::Reaper, true));
         assert!(!Guard::Armor.suits(EnemyKind::Nemesis, true) && !Guard::Eggs.suits(EnemyKind::Nemesis, true));
         assert!(!Guard::Ram.suits(EnemyKind::Hive, false) && !Guard::Generators.suits(EnemyKind::Skitter, true));
@@ -1676,7 +1747,7 @@ mod tests {
         let mut rng: Rng = Rng::new(5);
         let mut kinds: Vec<EnemyKind> = vec![EnemyKind::Spore, EnemyKind::Pylon, EnemyKind::Egg];
         let mut events: Vec<WaveEvent> = Vec::new();
-        for wave in 1..=60 {
+        for wave in 1..=200 {
             let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut rng);
             events.push(event);
             kinds.extend(roster);

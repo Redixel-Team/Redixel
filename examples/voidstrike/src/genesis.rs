@@ -1166,6 +1166,8 @@ impl Plan {
             EnemyKind::Reaper => ((0.78, 0.8), 3, 1, Eyes::Pair, true),
             EnemyKind::Warden => ((0.82, 0.82), 4, 4, Eyes::Single, false),
             EnemyKind::Nemesis => ((0.74, 0.74), 3, 3, Eyes::Many, true),
+            EnemyKind::Twin => ((0.86, 0.78), 3, 2, Eyes::Pair, true),
+            EnemyKind::Leviathan => ((0.92, 0.86), 0, 1, Eyes::Pair, true),
         };
         Self {
             body,

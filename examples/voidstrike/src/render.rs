@@ -19,7 +19,7 @@ use crate::{
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
-    world::{Asteroid, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, World},
+    world::{Asteroid, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World},
 };
 
 /// The backdrop, from the farthest layer to the nearest, and how fast each
@@ -187,6 +187,43 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
     }
 }
 
+/// Draws a leviathan's body, from the tip of its tail up to its neck, the tail
+/// flashing as it is hit.
+fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
+    let last: usize = enemy.trail.len().saturating_sub(1);
+    for (k, piece) in enemy.trail.iter().enumerate().rev() {
+        let sprite: &Sprite = match k {
+            _ if k != last => &art.segment,
+            _ if enemy.flash > 0.0 => &art.tail_hit,
+            _ => &art.tail,
+        };
+        canvas.image(sprite, *piece, 1.0, Color::WHITE);
+    }
+}
+
+/// Draws twins bound to each other, and where one that went down is coming back.
+fn draw_twins(world: &World, canvas: &mut Canvas) {
+    let color: Color = opaque(EnemyKind::Twin.stats().color);
+    let twins: Vec<Vec2> = world
+        .enemies
+        .iter()
+        .filter(|e: &&Enemy| e.kind == EnemyKind::Twin)
+        .map(|e: &Enemy| e.pos)
+        .collect();
+    for pair in twins.windows(2) {
+        let pulse: f32 = 0.35 + 0.25 * (world.time * 6.0).sin();
+        canvas.line(pair[0], pair[1], 2.0 * PIXEL, color.with_alpha(pulse));
+    }
+    for revival in &world.revivals {
+        let left: f32 = (revival.timer / TWIN_REVIVAL).clamp(0.0, 1.0);
+        canvas.ring(revival.pos, 90.0, color.with_alpha(0.4));
+        canvas.ring(revival.pos, 90.0 * left, color.with_alpha(0.9));
+        if let Some(twin) = twins.first() {
+            canvas.line(*twin, revival.pos, PIXEL, color.with_alpha(0.25));
+        }
+    }
+}
+
 /// Draws the mirror a boss turns towards the ships, glinting.
 fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     const PANES: usize = 18;
@@ -245,6 +282,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
         draw_pull(canvas, boss, world.time);
     }
+    draw_twins(world, canvas);
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
         draw_armor(canvas, enemy, world.time);
@@ -699,6 +737,15 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         Color::rgb(0.6, 1.0, 0.4)
     } else {
         Color::WHITE
+    };
+    draw_body(canvas, art, enemy);
+    let fading: bool = enemy.flickering() && (world.time * 14.0).fract() < 0.5;
+    let tint: Color = if enemy.phased() {
+        tint.with_alpha(0.25 + 0.1 * (world.time * 3.0).sin())
+    } else if fading {
+        tint.with_alpha(0.55)
+    } else {
+        tint
     };
     canvas.image(sprite, enemy.pos + shiver, 1.0, tint);
 

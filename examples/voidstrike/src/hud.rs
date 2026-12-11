@@ -277,12 +277,12 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     let color: Rgb = if boss { RED } else { world.ship_color(me) };
     draw_plate(canvas, Vec2::new(MID - SIZE.x / 2.0, top), SIZE, opaque(color));
 
-    let title: String = if world.training {
-        "TRAINING".into()
-    } else {
-        format!("WAVE {}", world.wave)
+    let title: String = match () {
+        _ if world.training => "TRAINING".into(),
+        _ if world.rush => format!("BOSS {}", world.wave / BOSS_EVERY),
+        _ => format!("WAVE {}", world.wave),
     };
-    let total: String = if world.voyage.is_none() {
+    let total: String = if world.voyage.is_none() && !world.rush {
         format!("/{FINAL_WAVE}")
     } else {
         String::new()

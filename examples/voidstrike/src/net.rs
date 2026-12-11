@@ -68,9 +68,9 @@ pub enum ToCrew {
     Lobby(Vec<Berth>),
     /// The run starts, with this member in seat `seat`.
     Start {
-        seat:    usize,
-        ships:   Vec<Ship>,
-        endless: bool,
+        seat:  usize,
+        ships: Vec<Ship>,
+        mode:  crate::world::RunMode,
     },
     /// A wave starts.
     Wave(WaveState),

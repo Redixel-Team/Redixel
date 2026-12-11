@@ -3,7 +3,7 @@ use redixel::prelude::{Color, GameContext, Vec2};
 use crate::{
     art::Art,
     beyond, cards,
-    common::{PIXEL, Rgb, opaque},
+    common::{BOSS_EVERY, PIXEL, Rgb, opaque},
     enemy::EnemyKind,
     font::Style,
     game::{
@@ -200,8 +200,16 @@ fn draw_list_but(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize,
     }
 }
 
-pub const TITLE_ITEMS: [&str; 6] = ["START", "AETERNUM", "TRAINING", "MULTIPLAYER", "OPTIONS", "QUIT"];
-pub const TITLE_TOP: f32 = 342.0;
+pub const TITLE_ITEMS: [&str; 7] = [
+    "START",
+    "AETERNUM",
+    "BOSS RUSH",
+    "TRAINING",
+    "MULTIPLAYER",
+    "OPTIONS",
+    "QUIT",
+];
+pub const TITLE_TOP: f32 = 324.0;
 
 /// Draws the title screen, with `notice` under the name if something went wrong.
 pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (notice, time): (Option<&str>, f32)) {
@@ -228,7 +236,7 @@ pub fn draw_title(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, (
     .enumerate()
     {
         let color: Color = DIM.lerp(Color::WHITE, 0.3);
-        canvas.text_centered(hint, MID, 591.0 + line as f32 * 21.0, Style::Fine, color);
+        canvas.text_centered(hint, MID, 606.0 + line as f32 * 21.0, Style::Fine, color);
     }
 }
 
@@ -293,7 +301,7 @@ pub fn draw_lobby(
     let ship: String = format!("SHIP: {}", view.ship.name());
     let waiting: usize = berths.iter().filter(|b: &&Berth| !b.ready).count();
     let items: Vec<String> = if view.hosting {
-        let mode: &str = if view.endless { "AETERNUM" } else { "CAMPAIGN" };
+        let mode: &str = view.mode.name();
         let launch: String = match waiting {
             0 => "LAUNCH".into(),
             _ => format!("LAUNCH - {waiting} NOT READY"),
@@ -663,7 +671,12 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
         canvas.text_centered("THE GALAXY IS SAFE", MID, 282.0, Style::Fine, Color::WHITE);
     }
     canvas.text_centered(&format!("SCORE {}", world.score), MID, 315.0, Style::Medium, Color::WHITE);
-    let mut summary: String = format!("{} - WAVE {}", world.players[0].loadout.ship.name(), world.wave);
+    let reached: String = if world.rush {
+        format!("BOSS RUSH - {} BOSSES DOWN", (world.wave / BOSS_EVERY).saturating_sub(1))
+    } else {
+        format!("WAVE {}", world.wave)
+    };
+    let mut summary: String = format!("{} - {reached}", world.players[0].loadout.ship.name());
     if let Some(voyage) = &world.voyage {
         summary = format!("{summary} - {}", voyage.sector.title());
     }

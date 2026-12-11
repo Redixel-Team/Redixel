@@ -96,7 +96,7 @@ pub enum Action {
 /// - `Cards`: picking one leads to the upgrades.
 /// - `Multiplayer`: choosing between hosting a run and joining one.
 /// - `Join`: typing the `address` of a host.
-/// - `Lobby`: waiting for a crew, to fly the campaign or, if `endless`, AETERNUM.
+/// - `Lobby`: waiting for a crew, to fly the run of that `mode`.
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
@@ -109,8 +109,8 @@ enum Phase {
         address: String,
     },
     Lobby {
-        menu:    Menu,
-        endless: bool,
+        menu: Menu,
+        mode: crate::world::RunMode,
     },
     Hangar {
         menu: Menu,
@@ -160,12 +160,14 @@ enum Phase {
     },
 }
 
-/// What a run flown alone is: the campaign, AETERNUM beyond it, or practice.
+/// What a run flown alone is: the campaign, AETERNUM beyond it, a boss rush, or
+/// practice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
     Campaign,
     Aeternum,
     Training,
+    Rush,
 }
 
 impl Phase {
@@ -404,7 +406,7 @@ impl Voidstrike {
             Phase::Title(menu) => self.run_title(menu, ctx, dt, back),
             Phase::Multiplayer(menu) => self.run_multiplayer(menu, ctx, dt, back),
             Phase::Join { address } => self.run_join(address, ctx, back),
-            Phase::Lobby { menu, endless } => self.run_lobby((menu, endless), ctx, dt, back),
+            Phase::Lobby { menu, mode } => self.run_lobby((menu, mode), ctx, dt, back),
             Phase::Hangar { menu, run } => self.run_hangar((menu, run), ctx, dt, back),
             Phase::Overture { age } => self.run_overture(age, ctx, dt, back),
             Phase::Briefing { age } => self.run_briefing(age + dt, ctx, back),
@@ -458,9 +460,10 @@ impl Voidstrike {
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(0) => Phase::hangar(Run::Campaign),
             Some(1) => Phase::hangar(Run::Aeternum),
-            Some(2) => Phase::hangar(Run::Training),
-            Some(3) => Phase::Multiplayer(Menu::new(0.0)),
-            Some(4) => Phase::options(Phase::Title(menu)),
+            Some(2) => Phase::hangar(Run::Rush),
+            Some(3) => Phase::hangar(Run::Training),
+            Some(4) => Phase::Multiplayer(Menu::new(0.0)),
+            Some(5) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -969,10 +972,10 @@ impl Voidstrike {
             },
             Some(0) if won => self.reward(ctx),
             Some(0) if self.hosting() => self.reopen(ctx),
-            Some(0) => Phase::hangar(if self.world.voyage.is_some() {
-                Run::Aeternum
-            } else {
-                Run::Campaign
+            Some(0) => Phase::hangar(match () {
+                _ if self.world.rush => Run::Rush,
+                _ if self.world.voyage.is_some() => Run::Aeternum,
+                _ => Run::Campaign,
             }),
             Some(_) => self.leave_run(ctx),
             None if back => self.leave_run(ctx),
@@ -1014,6 +1017,10 @@ impl Voidstrike {
                 self.world = World::training(seed, ship);
                 Phase::Playing
             }
+            Run::Rush => {
+                self.world = World::rush(seed, &[ship]);
+                Phase::Playing
+            }
             Run::Campaign => {
                 self.world = World::new(seed, ship, 1);
                 Phase::Playing
@@ -1022,7 +1029,7 @@ impl Voidstrike {
     }
 
     fn next_wave(&mut self, ctx: &mut dyn GameContext<Action>) {
-        self.world.start_wave(self.world.wave + 1);
+        self.world.start_wave(self.world.next_wave());
         self.share_wave(ctx);
         if self.world.event == WaveEvent::Boss {
             self.sound(ctx, Sfx::Warning, 0.4);
@@ -1036,8 +1043,8 @@ impl Voidstrike {
             Phase::Title(menu) => menu::draw_title(canvas, art, bounds, menu, (self.notice, time)),
             Phase::Multiplayer(menu) => menu::draw_multiplayer(canvas, bounds, menu, time),
             Phase::Join { address } => menu::draw_join(canvas, bounds, address, time),
-            Phase::Lobby { menu, endless } => {
-                let view: online::LobbyView = self.lobby_view(*endless);
+            Phase::Lobby { menu, mode } => {
+                let view: online::LobbyView = self.lobby_view(*mode);
                 menu::draw_lobby(canvas, art, bounds, menu, (&view, &self.berths()), time);
                 if let Some(invite) = self.invite.as_ref().filter(|_: &&online::Invite| view.hosting) {
                     menu::draw_invite(canvas, invite);

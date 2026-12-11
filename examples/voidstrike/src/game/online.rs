@@ -16,7 +16,7 @@ use crate::{
     sector::Sector,
     ship::Ship,
     upgrade::{Loadout, LoadoutState},
-    world::{Player, PlayerInput, Stats, World},
+    world::{Player, PlayerInput, RunMode, Stats, World},
 };
 
 /// The keys of the address pad, in the order they are drawn: the last one
@@ -79,7 +79,7 @@ fn from_hex(text: &str) -> Option<[u8; 32]> {
 pub struct LobbyView {
     pub hosting: bool,
     pub address: Option<String>,
-    pub endless: bool,
+    pub mode:    RunMode,
     pub ship:    Ship,
     pub ready:   bool,
     pub joined:  bool,
@@ -180,8 +180,8 @@ impl Voidstrike {
                     .and_then(|h: [u8; 32]| Invite::new(&self.address, &h));
                 self.me = 0;
                 Phase::Lobby {
-                    menu:    Menu::new(MENU_LOCK),
-                    endless: false,
+                    menu: Menu::new(MENU_LOCK),
+                    mode: RunMode::Campaign,
                 }
             }
             Err(e) => {
@@ -289,8 +289,8 @@ impl Voidstrike {
                 self.address = address;
                 self.sound(ctx, Sfx::Select, 0.6);
                 Phase::Lobby {
-                    menu:    Menu::new(MENU_LOCK),
-                    endless: false,
+                    menu: Menu::new(MENU_LOCK),
+                    mode: RunMode::Campaign,
                 }
             }
             Err(e) => {
@@ -311,12 +311,12 @@ impl Voidstrike {
     }
 
     /// Who is aboard and what this player has picked, for the lobby to show.
-    pub(super) fn lobby_view(&self, endless: bool) -> LobbyView {
+    pub(super) fn lobby_view(&self, mode: RunMode) -> LobbyView {
         match &self.link {
             Some(Link::Host(host)) => LobbyView {
                 hosting: true,
                 address: Some(self.address.clone()).filter(|a: &String| !a.is_empty()),
-                endless,
+                mode,
                 ship: host.seats[0].ship,
                 ready: true,
                 joined: true,
@@ -324,7 +324,7 @@ impl Voidstrike {
             Some(Link::Guest(guest)) => LobbyView {
                 hosting: false,
                 address: Some(self.address.clone()),
-                endless,
+                mode,
                 ship: guest.ship,
                 ready: guest.ready,
                 joined: guest.joined,
@@ -332,7 +332,7 @@ impl Voidstrike {
             None => LobbyView {
                 hosting: false,
                 address: None,
-                endless,
+                mode,
                 ship: Ship::default(),
                 ready: false,
                 joined: false,
@@ -352,7 +352,7 @@ impl Voidstrike {
     /// Waits for the crew to come aboard and be ready, picking a ship meanwhile.
     pub(super) fn run_lobby(
         &mut self,
-        (mut menu, endless): (Menu, bool),
+        (mut menu, mode): (Menu, RunMode),
         ctx: &mut dyn GameContext<Action>,
         dt: f32,
         back: bool,
@@ -361,7 +361,7 @@ impl Voidstrike {
         let hosting: bool = self.hosting();
         let count: usize = if hosting { menu::HOST_ITEMS } else { menu::CREW_ITEMS };
         let pick: Option<Pick> = self.run_list(&mut menu, ctx, dt, count, menu::LOBBY_TOP);
-        let stay = |menu: Menu, endless: bool| -> Phase { Phase::Lobby { menu, endless } };
+        let stay = |menu: Menu, mode: RunMode| -> Phase { Phase::Lobby { menu, mode } };
 
         if let Some(guest) = self.guest_link()
             && guest.joined
@@ -375,7 +375,7 @@ impl Voidstrike {
             self.leave_link(ctx);
             return Phase::title();
         }
-        let Some(pick) = pick else { return stay(menu, endless) };
+        let Some(pick) = pick else { return stay(menu, mode) };
 
         let turn = |ship: Ship, step: i32| -> Ship {
             let index: i32 = Ship::ALL.iter().position(|s: &Ship| *s == ship).unwrap_or(0) as i32;
@@ -383,7 +383,7 @@ impl Voidstrike {
         };
         match (hosting, pick.item) {
             (_, 0) => {
-                let ship: Ship = turn(self.lobby_view(endless).ship, pick.step);
+                let ship: Ship = turn(self.lobby_view(mode).ship, pick.step);
                 match &mut self.link {
                     Some(Link::Host(host)) => {
                         host.seats[0].ship = ship;
@@ -395,17 +395,17 @@ impl Voidstrike {
                     }
                     None => {}
                 }
-                stay(menu, endless)
+                stay(menu, mode)
             }
-            (true, 1) => stay(menu, !endless),
+            (true, 1) => stay(menu, mode.next()),
             (true, 2) if pick.pressed => {
                 let all_ready: bool = self.berths().iter().all(|b: &crate::net::Berth| b.ready);
                 if all_ready {
                     self.sound(ctx, Sfx::Ready, 0.6);
-                    return self.launch(ctx, endless);
+                    return self.launch(ctx, mode);
                 }
                 self.sound(ctx, Sfx::Move, 0.6);
-                stay(menu, endless)
+                stay(menu, mode)
             }
             (false, 1) => {
                 let ready: bool = match self.guest_link() {
@@ -416,18 +416,18 @@ impl Voidstrike {
                     None => false,
                 };
                 self.ask(ctx, &ToHost::Ready(ready));
-                stay(menu, endless)
+                stay(menu, mode)
             }
             (_, _) if pick.pressed => {
                 self.leave_link(ctx);
                 Phase::title()
             }
-            _ => stay(menu, endless),
+            _ => stay(menu, mode),
         }
     }
 
     /// Starts the run for everyone aboard.
-    fn launch(&mut self, ctx: &mut dyn GameContext<Action>, endless: bool) -> Phase {
+    fn launch(&mut self, ctx: &mut dyn GameContext<Action>, mode: RunMode) -> Phase {
         let seed: u64 = ctx.elapsed_time().to_bits();
         let ships: Vec<Ship> = match self.host_link() {
             Some(host) => {
@@ -437,11 +437,7 @@ impl Voidstrike {
             }
             None => return Phase::title(),
         };
-        self.world = if endless {
-            World::beyond_crew(seed, &ships)
-        } else {
-            World::crew(seed, &ships, 1)
-        };
+        self.world = World::of(mode, seed, &ships);
         self.world.fx.record();
         self.me = 0;
         if let Some(Link::Host(host)) = &self.link {
@@ -449,14 +445,14 @@ impl Voidstrike {
                 let start: ToCrew = ToCrew::Start {
                     seat,
                     ships: ships.clone(),
-                    endless,
+                    mode,
                 };
                 host.send(ctx.network(), seat, &start);
             }
         }
         self.share_wave(ctx);
         self.share_loadouts(ctx);
-        if endless {
+        if mode == RunMode::Aeternum {
             Phase::Overture { age: 0.0 }
         } else {
             Phase::Playing
@@ -566,14 +562,10 @@ impl Voidstrike {
 
     fn take_in(&mut self, message: ToCrew, phase: Phase, ctx: &mut dyn GameContext<Action>) -> Phase {
         match message {
-            ToCrew::Start { seat, ships, endless } => {
+            ToCrew::Start { seat, ships, mode } => {
                 self.me = seat;
-                self.world = if endless {
-                    World::beyond_crew(0, &ships)
-                } else {
-                    World::crew(0, &ships, 1)
-                };
-                if endless {
+                self.world = World::of(mode, 0, &ships);
+                if mode == RunMode::Aeternum {
                     Phase::Overture { age: 0.0 }
                 } else {
                     Phase::Playing
@@ -670,8 +662,8 @@ impl Voidstrike {
                 age: 0.0,
             },
             Stage::Lobby => Phase::Lobby {
-                menu:    Menu::new(MENU_LOCK),
-                endless: false,
+                menu: Menu::new(MENU_LOCK),
+                mode: RunMode::Campaign,
             },
         }
     }
@@ -858,8 +850,8 @@ impl Voidstrike {
         }
         self.world = Self::demo();
         Phase::Lobby {
-            menu:    Menu::new(MENU_LOCK),
-            endless: false,
+            menu: Menu::new(MENU_LOCK),
+            mode: RunMode::Campaign,
         }
     }
 }

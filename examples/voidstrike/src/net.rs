@@ -183,6 +183,9 @@ pub struct Snapshot {
     pub mines:       Vec<Point>,
     pub ships:       Vec<ShipState>,
     pub enemies:     Vec<EnemyState>,
+    pub husks:       Vec<EnemyState>,
+    pub clouds:      Vec<(Point, f32, f32, u32)>,
+    pub zones:       Vec<Point>,
     pub bullets:     Vec<BulletState>,
     pub pickups:     Vec<PickupState>,
     pub portals:     Vec<(Point, f32, EnemyKind)>,
@@ -243,6 +246,7 @@ pub struct EnemyState {
     pub dizzy:      f32,
     pub turn:       f32,
     pub beam_rest:  f32,
+    pub cast:       Option<crate::boss::Cast>,
 }
 
 /// What there is to see of a bullet.
@@ -382,11 +386,14 @@ impl World {
                     absent:         p.absent,
                 })
                 .collect(),
-            enemies:     self
-                .enemies
+            enemies:     self.enemies.iter().map(enemy_state).collect(),
+            husks:       self.husks.iter().map(enemy_state).collect(),
+            clouds:      self
+                .clouds
                 .iter()
                 .map(|c: &crate::boss::Cloud| (point(c.pos), c.radius, c.life, c.anchor))
                 .collect(),
+            zones:       self.zones.iter().copied().map(point).collect(),
             bullets:     self
                 .bullets
                 .iter()
@@ -483,6 +490,22 @@ impl World {
         for state in &snapshot.enemies {
             let enemy: Enemy = restore(state, &mut old, wave, &mut self.rng);
             self.enemies.push(enemy);
+        }
+        self.clouds = snapshot
+            .clouds
+            .iter()
+            .map(|&(pos, radius, life, anchor): &(Point, f32, f32, u32)| crate::boss::Cloud {
+                pos: vec(pos),
+                radius,
+                life,
+                anchor,
+            })
+            .collect();
+        self.zones = snapshot.zones.iter().copied().map(vec).collect();
+        let mut old: Vec<Enemy> = std::mem::take(&mut self.husks);
+        for state in &snapshot.husks {
+            let husk: Enemy = restore(state, &mut old, wave, &mut self.rng);
+            self.husks.push(husk);
         }
 
         self.bullets = snapshot

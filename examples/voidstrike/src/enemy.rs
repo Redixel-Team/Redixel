@@ -4,6 +4,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     arena::{Arena, FlowField, Slide},
+    boss::{ATTACK_REST, Attack, Cast, FIRST_ATTACK},
     common::{
         ARENA_SIZE, BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE,
         PACE_GROWTH, PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
@@ -47,8 +48,16 @@ pub const MAX_EGGS: u32 = 4;
 
 /// How long a reaper rams for, how long it reels from hitting a rock, and how
 /// much of a hit it takes while flying and while reeling.
-const REAPER_RUSH: f32 = 1.0;
+const REAPER_RUSH: f32 = 0.6;
 const DIZZY_TIME: f32 = 3.0;
+/// How long a reaper winds up before ramming, before ramming again, and how fast
+/// it rams; how long it still turns towards its target once on its way; and how
+/// often it only pretends to, once it is at its fiercest.
+const REAPER_WINDUP: f32 = 0.45;
+const REAPER_AGAIN: f32 = 0.3;
+const REAPER_SPEED: f32 = 1050.0;
+const REAPER_TURN: f32 = 0.15;
+const REAPER_FEINT: f32 = 0.25;
 const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
 
 /// How far to each side the gap in a warden's armor opens, how fast it goes
@@ -391,6 +400,9 @@ pub enum Mode {
 /// What an enemy did this step beyond moving: the velocities of the bullets it
 /// fired, what it called in, whether it healed the others, how many eggs it
 /// laid, and whether it crashed or fired the player's own charged shot.
+/// `volleys` are shots fired from elsewhere than itself, where from and how fast,
+/// and `seekers` orbs let go that chase the ships. `begun` is a move it started
+/// warning of, and `struck` one that landed.
 #[derive(Default)]
 pub struct Intent {
     pub shots:   Vec<Vec2>,
@@ -399,6 +411,10 @@ pub struct Intent {
     pub eggs:    u32,
     pub crashed: bool,
     pub mimics:  bool,
+    pub volleys: Vec<(Vec2, Vec2)>,
+    pub seekers: Vec<Vec2>,
+    pub begun:   Option<Attack>,
+    pub struck:  Option<Attack>,
 }
 
 /// How much tougher, or stronger, than in the first wave enemies are in `wave`.
@@ -452,6 +468,8 @@ impl Ailment {
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
+/// - `attacks`: the moves a boss takes turns making, one more for each phase, and
+///   `cast` the one it is making; `mark` is where it aimed that.
 /// - `slayer`: which ship last hurt it, of those in [`World::players`](crate::world::World::players).
 /// - `dummy`: something to practise on, which stays put, does no harm, and
 ///   never runs out of health.
@@ -493,6 +511,13 @@ pub struct Enemy {
     volley:           u32,
     summoned:         bool,
     pub slayer:       usize,
+    pub dummy:        bool,
+    pub attacks:      Vec<Attack>,
+    pub cast:         Option<Cast>,
+    pub mark:         Vec2,
+    attack_timer:     f32,
+    pub(crate) casts: u32,
+    rushes:           u32,
 }
 
 impl Enemy {
@@ -542,6 +567,12 @@ impl Enemy {
             calm: 0.0,
             volley: 0,
             summoned: false,
+            attacks: Vec::new(),
+            cast: None,
+            mark: pos,
+            attack_timer: FIRST_ATTACK,
+            casts: 0,
+            rushes: 0,
         }
     }
 
@@ -613,6 +644,8 @@ impl Enemy {
             self.dizzy = 0.0;
             self.mode = Mode::Roam;
             self.beam_rest = SHIFT_TIME + BEAM_WARNING;
+            self.cast = None;
+            self.attack_timer = self.attack_timer.max(SHIFT_TIME + 1.5);
         }
         true
     }
@@ -665,7 +698,7 @@ impl Enemy {
     /// and how long it rests afterwards.
     fn special(&self) -> Option<(f32, f32, f32)> {
         match self.kind {
-            _ if self.guard == Some(Guard::Ram) => Some((600.0, 0.7, 2.6)),
+            _ if self.guard == Some(Guard::Ram) => Some((600.0, REAPER_WINDUP, 2.6)),
             EnemyKind::Nemesis if self.gauntlet() => Some((700.0, 0.6, 2.2)),
             EnemyKind::Gorer => Some((430.0, 0.6, 1.6)),
             EnemyKind::Gazer => Some((ENEMY_FIRE_RANGE, 1.1, 1.8)),
@@ -780,6 +813,24 @@ impl Enemy {
         if self.armored() {
             self.turn += self.strafe * ARMOR_SPIN * (0.75 + 0.25 * self.phase as f32) * dt;
         }
+        if self.step_cast(dt, target, &mut intent) {
+            let still: bool = self
+                .cast
+                .is_some_and(|c: Cast| matches!(c.attack, Attack::Cataclysm | Attack::Slam | Attack::Pull));
+            let drift: Vec2 = if still {
+                Vec2::ZERO
+            } else {
+                self.orbit(toward, distance, 280.0) * (stats.speed * 0.5)
+            };
+            self.vel = self.vel.lerp(drift, (dt * 8.0).min(1.0));
+            self.shift(arena, self.vel * dt);
+            let spinning: bool = self.cast.is_some_and(|c: Cast| c.attack == Attack::Spiral && c.active);
+            if !spinning {
+                self.fire(dt, target, arena, &stats, &mut intent);
+            }
+            self.summon(dt, &mut intent);
+            return intent;
+        }
         self.step_special(dt, toward, clear, distance, &mut intent);
 
         let heading: Vec2 = match self.kind {
@@ -792,6 +843,7 @@ impl Enemy {
         };
 
         self.vel = match self.mode {
+            Mode::Rush(_) if self.guard == Some(Guard::Ram) => self.aim * REAPER_SPEED,
             Mode::Rush(_) => self.aim * 820.0,
             Mode::Windup(_) => self.vel.lerp(Vec2::ZERO, (dt * 8.0).min(1.0)),
             Mode::Roam => {
@@ -868,8 +920,22 @@ impl Enemy {
             Mode::Windup(_) => {
                 let ram: bool = self.guard == Some(Guard::Ram);
                 self.special_timer = rest * if ram { self.haste() } else { 1.0 };
+                let feint: bool = ram && self.phase >= 3 && self.rushes == 0 && (self.volley % 4 == 3);
                 match self.kind {
-                    _ if ram => Mode::Rush(REAPER_RUSH),
+                    _ if feint => {
+                        self.volley += 1;
+                        self.special_timer = REAPER_FEINT * rest;
+                        Mode::Roam
+                    }
+                    _ if ram => {
+                        if self.rushes == 0 {
+                            self.rushes = self.phase.max(1);
+                            self.volley += 1;
+                        }
+                        self.rushes -= 1;
+                        self.aim = toward;
+                        Mode::Rush(REAPER_RUSH)
+                    }
                     EnemyKind::Gazer => {
                         intent.shots.push(self.aim * 1100.0);
                         Mode::Roam
@@ -881,7 +947,16 @@ impl Enemy {
                     _ => Mode::Rush(0.5),
                 }
             }
-            Mode::Rush(left) if left > dt => Mode::Rush(left - dt),
+            Mode::Rush(left) if left > dt => {
+                if self.guard == Some(Guard::Ram) && left > REAPER_RUSH - REAPER_TURN {
+                    self.aim = self.aim.lerp(toward, 0.12).normalise();
+                }
+                Mode::Rush(left - dt)
+            }
+            Mode::Rush(_) if self.rushes > 0 => {
+                self.aim = toward;
+                Mode::Windup(REAPER_AGAIN)
+            }
             Mode::Rush(_) => {
                 if self.kind.is_boss() {
                     intent.shots.extend(Self::radial(16, 0.0, 260.0));
@@ -889,6 +964,95 @@ impl Enemy {
                 Mode::Roam
             }
         };
+    }
+
+    /// Runs the moves a boss takes turns making, against a ship at `target`, and
+    /// says whether one is under way.
+    fn step_cast(&mut self, dt: f32, target: Vec2, intent: &mut Intent) -> bool {
+        if self.attacks.is_empty() || self.mode != Mode::Roam {
+            return false;
+        }
+        let Some(mut cast) = self.cast else {
+            self.attack_timer -= dt * self.pace;
+            if self.attack_timer > 0.0 {
+                return false;
+            }
+            let known: usize = (self.phase as usize).clamp(1, self.attacks.len());
+            let attack: Attack = self.attacks[self.casts as usize % known];
+            self.casts += 1;
+            self.cast = Some(Cast::new(attack));
+            self.mark = target;
+            intent.begun = Some(attack);
+            return true;
+        };
+
+        cast.left -= dt;
+        if cast.attack == Attack::Spiral && cast.active {
+            self.fire_timer -= dt;
+            if self.fire_timer <= 0.0 {
+                self.fire_timer = 0.08;
+                self.volley += 1;
+                let arms: u32 = 1 + self.phase.min(3);
+                intent
+                    .shots
+                    .extend(Self::radial(arms, self.volley as f32 * 0.33, 240.0));
+            }
+        }
+        if cast.left > 0.0 {
+            self.cast = Some(cast);
+            return true;
+        }
+
+        let (_, lasting): (f32, f32) = cast.attack.timing();
+        if !cast.active && lasting > 0.0 {
+            cast.active = true;
+            cast.left = lasting;
+            self.cast = Some(cast);
+            return true;
+        }
+        self.land(cast.attack, target, intent);
+        self.cast = None;
+        self.attack_timer = ATTACK_REST * self.haste();
+        true
+    }
+
+    /// Has the move `attack` land, the ships being about `target`.
+    fn land(&mut self, attack: Attack, target: Vec2, intent: &mut Intent) {
+        intent.struck = Some(attack);
+        let aim: Vec2 = (target - self.pos).normalise();
+        match attack {
+            Attack::Barrage => {
+                const SHOTS: i32 = 17;
+                const SPACING: f32 = 42.0;
+                let side: Vec2 = Vec2::new(-aim.y, aim.x);
+                let gap: i32 = 3 + (self.casts as i32 * 7) % (SHOTS - 6);
+                let middle: Vec2 = self.pos + aim * 60.0;
+                for i in (0..SHOTS).filter(|i: &i32| (i - gap).abs() > 1) {
+                    let pos: Vec2 = middle + side * ((i - SHOTS / 2) as f32 * SPACING);
+                    intent.volleys.push((pos, aim * 280.0));
+                }
+            }
+            Attack::Seekers => {
+                let heading: f32 = aim.y.atan2(aim.x);
+                for i in 0..4 {
+                    intent
+                        .seekers
+                        .push(from_angle(heading + (i as f32 - 1.5) * 0.6) * 170.0);
+                }
+            }
+            Attack::Slam => {
+                let margin: Vec2 = Vec2::splat(self.kind.stats().size / 2.0);
+                self.pos = self.mark.max(margin).min(ARENA_SIZE - margin);
+                intent.shots.extend(Self::radial(16, 0.0, 260.0));
+            }
+            Attack::Pull => intent.shots.extend(Self::radial(28, 0.0, 300.0)),
+            Attack::Miasma | Attack::Cataclysm | Attack::Spiral | Attack::Rifts => {}
+        }
+    }
+
+    /// What its move says to do about it, while it is coming.
+    pub fn warning(&self) -> Option<&'static str> {
+        self.cast.and_then(|cast: Cast| cast.attack.warning())
     }
 
     /// Steers to stay about `range` away while circling.
@@ -1179,6 +1343,43 @@ mod tests {
 
     fn boss(kind: EnemyKind) -> Enemy {
         Enemy::new(0, kind, Vec2::new(500.0, 500.0), 25, &mut Rng::new(1))
+    }
+
+    /// How many times in a row a reaper in `phase` rams, and how long the first
+    /// one lasts, in steps.
+    fn rams(phase: u32) -> (u32, u32) {
+        let arena: Arena = Arena::open();
+        let target: Vec2 = Vec2::new(900.0, 500.0);
+        let flow: FlowField = FlowField::new(&arena, target);
+        let mut reaper: Enemy = boss(EnemyKind::Reaper);
+        reaper.pos = Vec2::new(500.0, 500.0);
+        reaper.phase = phase;
+        reaper.special_timer = 0.0;
+        let (mut rams, mut first, mut rushing): (u32, u32, bool) = (0, 0, false);
+        for _ in 0..600 {
+            reaper.step(1.0 / 60.0, target, &arena, &flow);
+            let now: bool = matches!(reaper.mode, Mode::Rush(_));
+            if now && !rushing {
+                rams += 1;
+            }
+            if now && rams == 1 {
+                first += 1;
+            }
+            rushing = now;
+            if rams > 0 && reaper.rushes == 0 && reaper.mode == Mode::Roam {
+                break;
+            }
+        }
+        (rams, first)
+    }
+
+    #[test]
+    fn a_reaper_rams_quickly_and_more_times_in_a_row_as_it_grows_fiercer() {
+        for phase in 1..=2 {
+            let (rams, first): (u32, u32) = rams(phase);
+            assert_eq!(rams, phase, "phase {phase}");
+            assert!((first as f32) < 0.7 * 60.0, "{first} steps");
+        }
     }
 
     fn expose(enemy: &mut Enemy) -> Vec2 {

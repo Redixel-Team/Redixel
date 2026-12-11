@@ -182,6 +182,7 @@ impl Audio {
             Cue::Portal => (Sfx::Portal, 0.2),
             Cue::Pickup => (Sfx::Pickup, 0.6),
             Cue::Heal => (Sfx::Heal, 0.6),
+            Cue::Warning => (Sfx::Warning, 0.5),
         };
         self.play(ctx, effect, volume, 0.94 + 0.12 * variety);
     }

@@ -4,6 +4,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     arena::{Arena, CELL, FlowField, Shape, Slide, center},
+    boss::{self, Attack, CLOUD_HIT, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, ZONE_RADIUS},
     common::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
@@ -192,6 +193,7 @@ pub enum Cue {
     Portal,
     Pickup,
     Heal,
+    Warning,
 }
 
 /// - `base`: the ship's own weapon.
@@ -467,6 +469,10 @@ pub struct Hazard {
 ///
 /// `voyage` is set beyond known space, as may be `hole`, where a black hole is, and
 /// `guard`, another boss's way of guarding itself for the boss of the wave.
+/// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
+/// and the safe spots from a cataclysm. `husks` are bosses dealt their last
+/// blow, blowing up on their way out. A
+/// `training` run has no waves: whatever is fought there is called in.
 pub struct World {
     pub arena:              Arena,
     pub players:            Vec<Player>,
@@ -482,6 +488,9 @@ pub struct World {
     pub hole:               Option<Vec2>,
     pub guard:              Option<Guard>,
     pub voyage:             Option<Voyage>,
+    pub husks:              Vec<Enemy>,
+    pub clouds:             Vec<Cloud>,
+    pub zones:              Vec<Vec2>,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
     pub rng:                Rng,
@@ -556,6 +565,9 @@ impl World {
             hole: None,
             guard: None,
             voyage: None,
+            husks: Vec::new(),
+            clouds: Vec::new(),
+            zones: Vec::new(),
             fx: Effects::new(),
             cues: Vec::new(),
             rng: Rng::new(seed),
@@ -581,6 +593,89 @@ impl World {
             mine_timer: 0.0,
             storm_timer: 0.0,
             next_id: 0,
+        }
+    }
+
+    /// Sets up a place to practise in `ship`, beyond known space so that its rules
+    /// can be tried, with nothing to fight until it is called in.
+    pub fn training(seed: u64, ship: Ship) -> Self {
+        let mut world: Self = Self::blank(seed, &[ship]);
+        world.training = true;
+        world.voyage = Some(Voyage::new(Sector {
+            seed,
+            number: 1,
+            rules: Vec::new(),
+            mutation: None,
+            shape: Shape::Open,
+            prize: Tier::Void,
+        }));
+        world.start_wave(1);
+        world
+    }
+
+    /// Calls in an enemy of that `kind` a little ahead of the first ship, guarded
+    /// another way than its own if it is a boss and `guard` says so, and making no
+    /// other move than `attack` if there is one.
+    pub fn summon(&mut self, kind: EnemyKind, (guard, attack): (Option<Guard>, Option<Attack>)) {
+        self.guard = guard.filter(|g: &Guard| kind.guard() != Some(*g));
+        let player: &Player = &self.players[0];
+        let ahead: Vec2 = player.pos + from_angle(player.facing) * SUMMON_DISTANCE;
+        let edge: Vec2 = crate::common::ARENA_SIZE - Vec2::splat(CELL);
+        let pos: Vec2 = Vec2::new(ahead.x.clamp(CELL, edge.x), ahead.y.clamp(CELL, edge.y));
+        self.spawn(kind, pos);
+        self.guard = None;
+        if let Some(attack) = attack.filter(|_: &Attack| kind.is_boss())
+            && let Some(boss) = self.enemies.iter_mut().rev().find(|e: &&mut Enemy| e.kind == kind)
+        {
+            boss.attacks = vec![attack; kind.phases() as usize];
+        }
+    }
+
+    /// Puts something to practise on a little ahead of the first ship.
+    pub fn add_dummy(&mut self) {
+        self.summon(EnemyKind::Behemoth, (None, None));
+        if let Some(dummy) = self.enemies.last_mut() {
+            dummy.dummy = true;
+            dummy.max_health = DUMMY_HEALTH;
+            dummy.health = DUMMY_HEALTH;
+            dummy.elite = false;
+        }
+    }
+
+    /// Gets rid of every enemy and of everything that is out to hurt the ships.
+    pub fn clear_arena(&mut self) {
+        self.enemies.clear();
+        self.husks.clear();
+        self.portals.clear();
+        self.queue.clear();
+        self.hazards.clear();
+        self.asteroids.clear();
+        self.blasts.clear();
+        self.bullets.retain(|b: &Bullet| b.friendly);
+    }
+
+    /// Turns `rule` on or off in the sector being practised in, laying the map
+    /// out again for it.
+    pub fn toggle_rule(&mut self, rule: Rule) {
+        let Some(voyage) = &mut self.voyage else { return };
+        let rules: &mut Vec<Rule> = &mut voyage.sector.rules;
+        match rules.iter().position(|r: &Rule| *r == rule) {
+            Some(index) => {
+                rules.remove(index);
+            }
+            None => rules.push(rule),
+        }
+        self.start_wave(self.wave);
+    }
+
+    /// Has enemies mutated a certain way once more, or not at all once as far as
+    /// it goes.
+    pub fn cycle_mutation(&mut self, mutation: Mutation) {
+        let Some(voyage) = &mut self.voyage else { return };
+        if voyage.level(mutation) >= MUTATION_LIMIT {
+            voyage.mutations.retain(|m: &Mutation| *m != mutation);
+        } else {
+            voyage.mutations.push(mutation);
         }
     }
 
@@ -639,6 +734,9 @@ impl World {
         self.decoys.clear();
         self.blasts.clear();
         self.hazards.clear();
+        self.husks.clear();
+        self.clouds.clear();
+        self.zones.clear();
         self.mines.clear();
 
         let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
@@ -954,6 +1052,7 @@ impl World {
             self.flow = FlowField::toward(&self.arena, &ships);
         }
         self.step_enemies(dt, trail_due);
+        self.step_moves(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
         self.resolve_deaths();
@@ -1137,6 +1236,10 @@ impl World {
         enemy.sicken(1.0 + CREW_HEALTH * self.extra_ships());
         if kind.is_boss() && self.guard.is_some() {
             enemy.guard = self.guard;
+        }
+        if kind.is_boss() {
+            let rules: Vec<Rule> = self.rules().to_vec();
+            enemy.attacks = boss::draft(kind, enemy.guard, (self.wave, &rules), &mut self.rng);
         }
 
         let pylons: usize = if kind == EnemyKind::Nemesis {
@@ -1956,6 +2059,8 @@ impl World {
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
         let mut mimics: Vec<(Vec2, Vec2)> = Vec::new();
         let mut crashes: Vec<Vec2> = Vec::new();
+        let mut ailing: Vec<(usize, f32)> = Vec::new();
+        let mut moves: Vec<Move> = Vec::new();
         let mut shot: bool = false;
         let mut sniped: bool = false;
         self.count_wards();
@@ -1969,7 +2074,13 @@ impl World {
                 .map(|i: usize| ships[i].0)
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
-            let intent: Intent = enemy.step(dt, target, &self.arena, &self.flow);
+            let intent: Intent = if enemy.dummy {
+                enemy.vel = Vec2::ZERO;
+                enemy.health = enemy.max_health;
+                Intent::default()
+            } else {
+                enemy.step(dt, target, &self.arena, &self.flow)
+            };
             summons.extend(intent.summons);
             sniped |= enemy.kind == EnemyKind::Gazer && !intent.shots.is_empty();
             shot |= !intent.shots.is_empty();
@@ -1984,6 +2095,22 @@ impl World {
             }
             if intent.crashed {
                 crashes.push(enemy.pos);
+            }
+            for (pos, vel) in intent.volleys {
+                self.bullets.push(Bullet::hostile(pos, vel, stats.shot_damage));
+            }
+            for vel in intent.seekers {
+                self.bullets.push(Bullet {
+                    seeks: true,
+                    size: ENEMY_BULLET_SIZE * 1.8,
+                    life: 7.0,
+                    max_life: 7.0,
+                    tint: Some(SEEKER_COLOR),
+                    ..Bullet::hostile(enemy.pos, vel, stats.shot_damage * 1.5)
+                });
+            }
+            if intent.begun.is_some() || intent.struck.is_some() {
+                moves.push((enemy.id, enemy.pos, enemy.mark, intent.begun, intent.struck));
             }
             for vel in intent.shots {
                 self.bullets.push(Bullet {
@@ -2034,6 +2161,14 @@ impl World {
         }
         for (pos, aim) in mimics {
             self.mimic(pos, aim);
+        }
+        for (id, pos, mark, begun, struck) in moves {
+            if let Some(attack) = begun {
+                self.begin_move(mark, attack);
+            }
+            if let Some(attack) = struck {
+                self.land_move(id, pos, attack);
+            }
         }
         for pos in crashes {
             self.fx.add_shake(16.0);
@@ -3040,6 +3175,158 @@ pub mod tests {
         world.players[0].health = 0.0;
         world.players[1].health = 0.0;
         assert!(world.all_down());
+    }
+
+    #[test]
+    fn nothing_comes_to_a_training_ground_but_what_is_called_in() {
+        let mut world: World = World::training(4, Ship::Bulwark);
+        for _ in 0..600 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.enemies.is_empty() && world.portals.is_empty());
+        assert!(!world.wave_cleared());
+
+        world.summon(EnemyKind::Warden, (Some(Guard::Eggs), Some(Attack::Rifts)));
+        let warden: &Enemy = world
+            .enemies
+            .iter()
+            .find(|e: &&Enemy| e.kind.is_boss())
+            .expect("no warden");
+        assert_eq!((warden.kind, warden.guard), (EnemyKind::Warden, Some(Guard::Eggs)));
+        assert_eq!(warden.attacks, vec![Attack::Rifts; 3]);
+
+        world.clear_arena();
+        world.summon(EnemyKind::Skitter, (None, None));
+        assert_eq!(world.enemies.len(), 1);
+        assert_eq!(world.enemies[0].kind, EnemyKind::Skitter);
+    }
+
+    #[test]
+    fn a_dummy_stays_put_harms_nobody_and_never_dies() {
+        let mut world: World = World::training(4, Ship::Vanguard);
+        world.add_dummy();
+        let spot: Vec2 = world.enemies[0].pos;
+        world.players[0].pos = spot;
+        world.players[0].invulnerable = 0.0;
+        world.enemies[0].health = -5.0;
+        for _ in 0..120 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert_eq!(world.enemies.len(), 1);
+        assert_eq!(world.enemies[0].pos, spot);
+        assert_eq!(world.players[0].stats.taken, 0.0);
+        assert!(world.enemies[0].health > 0.0);
+    }
+
+    /// A training ground with a boss of that `kind` making `attack` only and not
+    /// guarding itself, the ship some way off.
+    fn facing(kind: EnemyKind, attack: Attack) -> World {
+        let mut world: World = World::training(4, Ship::Vanguard);
+        world.arena = Arena::open();
+        world.players[0].pos = center();
+        world.demo = false;
+        world.summon(kind, (None, Some(attack)));
+        let boss: usize = world
+            .enemies
+            .iter()
+            .position(|e: &Enemy| e.kind == kind)
+            .expect("no boss");
+        world.enemies.swap(0, boss);
+        world.enemies.truncate(1);
+        world.enemies[0].pos = center() + Vec2::X * 420.0;
+        world.enemies[0].guard = None;
+        world
+    }
+
+    #[test]
+    fn every_move_warns_lands_and_ends() {
+        for attack in Attack::ALL {
+            let mut world: World = facing(EnemyKind::Warden, attack);
+            let (mut warned, mut ended, mut most): (bool, bool, usize) = (false, false, 0);
+            for _ in 0..(12.0 / DT) as usize {
+                world.players[0].health = world.players[0].loadout.max_health();
+                world.step(DT, &PlayerInput::default());
+                let hostile: usize = world.bullets.iter().filter(|b: &&Bullet| !b.friendly).count();
+                most = most.max(hostile + world.hazards.len() + world.clouds.len() + world.zones.len());
+                match world.enemies[0].cast {
+                    Some(cast) if cast.attack == attack => warned = true,
+                    None if warned => ended = true,
+                    _ => {}
+                }
+                if ended {
+                    break;
+                }
+            }
+            assert!(warned && ended, "{attack:?} warned {warned} ended {ended}");
+            assert!(most > 0 || attack == Attack::Pull, "{attack:?} did nothing");
+        }
+    }
+
+    #[test]
+    fn smog_hurts_those_in_it_and_no_one_else() {
+        let mut world: World = crew_of_two();
+        world.players[0].invulnerable = 0.0;
+        world.players[1].invulnerable = 0.0;
+        world.clouds.push(Cloud {
+            pos:    world.players[0].pos,
+            radius: CLOUD_RADIUS,
+            life:   CLOUD_LIFE,
+            anchor: u32::MAX,
+        });
+        idle_crew(&mut world, 30);
+        assert!(world.players[0].stats.taken > 0.0);
+        assert_eq!(world.players[1].stats.taken, 0.0);
+    }
+
+    #[test]
+    fn a_pull_draws_ships_in_and_a_cataclysm_spares_the_safe() {
+        let mut world: World = facing(EnemyKind::Warden, Attack::Pull);
+        let start: f32 = (world.enemies[0].pos - world.players[0].pos).length();
+        let mut closest: f32 = start;
+        for _ in 0..(8.0 / DT) as usize {
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            closest = closest.min((world.enemies[0].pos - world.players[0].pos).length());
+        }
+        assert!(closest < start - 150.0, "{start} {closest}");
+
+        for safe in [true, false] {
+            let mut world: World = facing(EnemyKind::Warden, Attack::Cataclysm);
+            let mut taken: f32 = 0.0;
+            for _ in 0..(16.0 / DT) as usize {
+                if safe && let Some(zone) = world.zones.first() {
+                    world.players[0].pos = *zone;
+                }
+                world.players[0].invulnerable = 0.0;
+                world.players[0].health = world.players[0].loadout.max_health();
+                world.bullets.retain(|b: &Bullet| b.friendly);
+                world.enemies.truncate(1);
+                world.portals.clear();
+                let before: f32 = world.players[0].stats.taken;
+                world.step(DT, &PlayerInput::default());
+                if world.enemies[0].cast.is_none() && world.enemies[0].casts > 0 {
+                    taken = world.players[0].stats.taken - before;
+                    break;
+                }
+            }
+            assert_eq!(taken > 0.0, !safe, "safe {safe}: took {taken}");
+        }
+    }
+
+    #[test]
+    fn training_rules_and_mutations_come_and_go() {
+        let mut world: World = World::training(4, Ship::Vanguard);
+        world.toggle_rule(Rule::Storm);
+        assert!(world.ruled_by(Rule::Storm));
+        world.toggle_rule(Rule::Storm);
+        assert!(!world.ruled_by(Rule::Storm));
+
+        for level in 1..=MUTATION_LIMIT {
+            world.cycle_mutation(Mutation::Frenzy);
+            assert_eq!(world.mutated(Mutation::Frenzy), level as f32);
+        }
+        world.cycle_mutation(Mutation::Frenzy);
+        assert_eq!(world.mutated(Mutation::Frenzy), 0.0);
     }
 
     #[test]

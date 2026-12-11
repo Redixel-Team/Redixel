@@ -5,6 +5,7 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 use crate::{
     arena::{self, CELL},
     art::{Art, Place, Sprite},
+    boss::{Attack, Cast, Cloud, ZONE_RADIUS},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, PIXEL, PLAYER_SIZE,
         Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -82,6 +83,11 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     draw_rocks(world, canvas, place, view, visible);
     draw_beyond(canvas, world.players[me].pos, view, visible);
     draw_fence(world, canvas, place, me);
+    draw_cataclysm(world, canvas, view, visible);
+    for asteroid in &world.asteroids {
+        let near: f32 = 1.0 - (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
+        canvas.disc(asteroid.pos, 6.0 + 22.0 * near, Color::rgba(0.0, 0.0, 0.0, 0.15 + 0.3 * near));
+    }
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
     }
@@ -104,6 +110,12 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     for enemy in &world.enemies {
         draw_ailments(canvas, art, enemy);
+    }
+    for husk in &world.husks {
+        draw_enemy(world, canvas, art, husk);
+    }
+    for cloud in &world.clouds {
+        draw_cloud(canvas, cloud, world.time);
     }
     for pilot in (0..world.players.len()).filter(|&i: &usize| world.players[i].alive()) {
         for pos in world.drones(pilot) {
@@ -150,6 +162,61 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     world.fx.draw_popups(canvas);
 }
 
+/// Draws a cataclysm coming: the map going red but for the safe spots, the more
+/// the closer it is.
+fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: Vec2) {
+    let charge: Option<f32> = world
+        .enemies
+        .iter()
+        .filter_map(|e: &Enemy| e.cast)
+        .find(|c: &Cast| c.attack == Attack::Cataclysm)
+        .map(|c: Cast| c.charge());
+    let Some(charge) = charge else { return };
+
+    let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
+    let blink: f32 = 0.85 + 0.15 * (world.time * (6.0 + 10.0 * charge)).sin();
+    canvas.rect(
+        view.position - reach / 2.0,
+        reach,
+        Color::rgba(0.6, 0.05, 0.02, 0.35 * charge * blink),
+    );
+    for zone in &world.zones {
+        canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22));
+        canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
+        canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
+    }
+}
+
+/// Draws a boss's smog: puffs drifting around inside it, thinning out at the end.
+fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
+    const PUFFS: usize = 16;
+    let fade: f32 = (cloud.life / 0.8).min(1.0);
+    for i in 0..PUFFS {
+        let own: f32 = i as f32 * 0.618;
+        let angle: f32 = own * TAU + time * (0.3 + 0.2 * own.fract());
+        let away: f32 = cloud.radius * (0.2 + 0.7 * (own * 1.7).fract());
+        let size: f32 = cloud.radius * (0.25 + 0.15 * (own * 2.3).fract());
+        let pos: Vec2 = cloud.pos + from_angle(angle) * away;
+        canvas.disc(pos, size, Color::rgba(0.2, 0.38, 0.18, 0.24 * fade));
+    }
+    canvas.ring(cloud.pos, cloud.radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
+}
+
+/// Draws a boss drawing everything in: rings closing on it, slowly as it gives
+/// warning, fast as it pulls.
+fn draw_pull(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+    let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
+        return;
+    };
+    let color: Color = opaque(boss.kind.stats().color);
+    let speed: f32 = if cast.active { 2.5 } else { 0.8 };
+    for i in 0..4 {
+        let phase: f32 = (time * speed + i as f32 / 4.0).fract();
+        let radius: f32 = 120.0 + 700.0 * (1.0 - phase);
+        canvas.ring(boss.pos, radius, color.with_alpha(phase * if cast.active { 0.9 } else { 0.45 }));
+    }
+}
+
 /// Draws the lights under the ships: warnings, explosions and auras.
 fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     let ship: Ship = world.players[me].loadout.ship;
@@ -162,6 +229,9 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
     }
     draw_auras(world, canvas, art);
+    for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
+        draw_pull(canvas, boss, world.time);
+    }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
         draw_armor(canvas, enemy, world.time);
@@ -592,8 +662,9 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     let fuse_blink: bool = enemy
         .fuse
         .is_some_and(|fuse: f32| fuse < 1.5 && (fuse * 12.0).fract() < 0.5);
-    let shiver: Vec2 = match enemy.mode {
-        Mode::Windup(left) => Vec2::X * ((left * 60.0).sin() * PIXEL),
+    let warning: Option<f32> = enemy.cast.filter(|c: &Cast| !c.active).map(|c: Cast| c.left);
+    let shiver: Vec2 = match (enemy.mode, warning) {
+        (Mode::Windup(left), _) | (_, Some(left)) => Vec2::X * ((left * 60.0).sin() * PIXEL),
         _ => Vec2::ZERO,
     };
 

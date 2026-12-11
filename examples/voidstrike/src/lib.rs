@@ -2,6 +2,7 @@ pub mod arena;
 pub mod art;
 pub mod audio;
 pub mod beyond;
+pub mod boss;
 pub mod cards;
 pub mod combat;
 pub mod common;

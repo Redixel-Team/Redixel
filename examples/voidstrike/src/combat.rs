@@ -18,6 +18,9 @@ pub const MUZZLE: f32 = 27.0;
 /// How far a homing bullet looks for a target.
 const HOMING_RANGE: f32 = 420.0;
 
+/// How hard an enemy orb that chases the ships turns towards them.
+const SEEK_TURN: f32 = 1.6;
+
 /// How hard a pulse laser's bolts turn once they seek, and how often they bounce
 /// once they rebound.
 const TRACKER_TURN: f32 = 3.5;
@@ -583,6 +586,18 @@ impl World {
             }
             if bullet.friendly && bullet.homing > 0.0 {
                 Self::home_in(bullet, &self.enemies, dt);
+            }
+            if bullet.seeks {
+                let nearest: Option<Vec2> = homes.iter().flatten().copied().min_by(|a: &Vec2, b: &Vec2| {
+                    (*a - bullet.pos).length_sq().total_cmp(&(*b - bullet.pos).length_sq())
+                });
+                if let Some(ship) = nearest {
+                    let speed: f32 = bullet.vel.length();
+                    let turned: Vec2 = bullet
+                        .vel
+                        .lerp((ship - bullet.pos).normalise() * speed, (dt * SEEK_TURN).min(1.0));
+                    bullet.vel = turned.normalise() * speed;
+                }
             }
 
             let from: Vec2 = bullet.pos;

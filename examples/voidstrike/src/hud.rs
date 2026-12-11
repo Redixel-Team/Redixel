@@ -429,6 +429,15 @@ fn draw_boss(canvas: &mut Canvas, boss: &Enemy, bounds: Bounds, time: f32) {
     let name: String = boss.name();
     let left: f32 = MID - Style::Small.width(&name) / 2.0;
     headline::draw_shiny(canvas, &name, Vec2::new(left, pos.y - 39.0), Style::Small, own);
+    if let Some(warning) = boss.warning() {
+        let blink: f32 = 0.7 + 0.3 * (time * 10.0).sin();
+        let lift: f32 = if boss.hint().is_some() { 99.0 } else { 69.0 };
+        let size: Vec2 = Vec2::new(Style::Fine.width(warning) + 30.0, 24.0);
+        let corner: Vec2 = snapped(Vec2::new(MID - size.x / 2.0, pos.y - lift));
+        draw_plate(canvas, corner, size, opaque(RED));
+        let words: Color = opaque(RED).lerp(Color::WHITE, 0.4).with_alpha(blink);
+        canvas.text_centered(warning, MID, corner.y + 6.0, Style::Fine, words);
+    }
     if let Some(hint) = boss.hint() {
         let blink: f32 = 0.8 + 0.2 * (time * 6.0).sin();
         let size: Vec2 = Vec2::new(Style::Fine.width(hint) + 30.0, 24.0);

@@ -247,6 +247,7 @@ pub struct EnemyState {
     pub turn:       f32,
     pub beam_rest:  f32,
     pub cast:       Option<crate::boss::Cast>,
+    pub clock:      f32,
 }
 
 /// What there is to see of a bullet.
@@ -310,6 +311,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         turn:       e.turn,
         beam_rest:  e.beam_rest,
         cast:       e.cast,
+        clock:      e.calm_clock,
     }
 }
 
@@ -342,6 +344,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.turn = state.turn;
     enemy.beam_rest = state.beam_rest;
     enemy.cast = state.cast;
+    enemy.calm_clock = state.clock;
     enemy
 }
 

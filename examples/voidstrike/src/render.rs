@@ -10,7 +10,7 @@ use crate::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, PIXEL, PLAYER_SIZE,
         Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
-    enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, Mode},
+    enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
     hud::{BADGE_CORNER, GREEN, RED, draw_badge},
@@ -184,6 +184,19 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
         canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22));
         canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
         canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
+    }
+}
+
+/// Draws the mirror a boss turns towards the ships, glinting.
+fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+    const PANES: usize = 18;
+    let radius: f32 = boss.kind.stats().size * 0.85;
+    for i in 0..=PANES {
+        let off: f32 = MIRROR_SPAN * (2.0 * i as f32 / PANES as f32 - 1.0);
+        let dir: Vec2 = from_angle(boss.turn + off);
+        let glint: f32 = 0.5 + 0.5 * (time * 4.0 - i as f32 * 0.6).sin();
+        let pane: Color = Color::rgb(0.75, 0.9, 1.0).lerp(Color::WHITE, glint);
+        canvas.square(boss.pos + dir * radius, 4.0 * PIXEL, pane.with_alpha(0.85));
     }
 }
 
@@ -591,6 +604,9 @@ fn draw_wards(world: &World, canvas: &mut Canvas, boss: &Enemy) {
 fn draw_armor(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     const PLATES: usize = 56;
 
+    if boss.mirrored() {
+        draw_mirror(canvas, boss, time);
+    }
     if !boss.armored() {
         return;
     }

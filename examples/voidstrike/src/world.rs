@@ -2139,7 +2139,8 @@ impl World {
             if enemy.detonated() {
                 enemy.health = 0.0;
             }
-            for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| !enemy.dummy) {
+            let solid: bool = !enemy.dummy && !enemy.phased();
+            for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| solid) {
                 if exposed && squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE) {
                     contact[pilot] = contact[pilot].max(stats.contact);
                 }
@@ -3713,7 +3714,7 @@ pub mod tests {
                 mixed.push((kind, guard));
             }
         }
-        assert_eq!(mixed.len(), 14);
+        assert_eq!(mixed.len(), 22);
     }
 
     #[test]

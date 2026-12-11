@@ -60,6 +60,17 @@ const REAPER_TURN: f32 = 0.15;
 const REAPER_FEINT: f32 = 0.25;
 const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
 
+/// How far to each side of where it faces a mirror covers, in radians, and how
+/// fast it turns to face the ships.
+pub const MIRROR_SPAN: f32 = 1.2;
+const MIRROR_TURN: f32 = 1.4;
+
+/// How long a phasing boss stays in reach, flickers before fading, and stays out
+/// of reach, in seconds.
+const PHASE_SOLID: f32 = 4.0;
+pub const PHASE_FLICKER: f32 = 0.8;
+const PHASE_GONE: f32 = 2.0;
+
 /// How far to each side the gap in a warden's armor opens, how fast it goes
 /// around, both in radians, and how long until its beams come on.
 pub const ARMOR_GAP: f32 = 1.1;
@@ -104,24 +115,37 @@ pub enum EnemyKind {
 /// - `Eggs`: shielded by the eggs it lays, which heal it as they hatch.
 /// - `Ram`: barely hurt while it flies, until it rams a rock and reels.
 /// - `Armor`: wears armor with a single gap, and sweeps the map with beams.
+/// - `Mirror`: turns a mirror towards the ships that sends back whatever hits it.
+/// - `Phase`: fades out of reach now and then, flickering first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Guard {
     Generators,
     Eggs,
     Ram,
     Armor,
+    Mirror,
+    Phase,
 }
 
 impl Guard {
-    pub const ALL: [Guard; 4] = [Guard::Generators, Guard::Eggs, Guard::Ram, Guard::Armor];
+    pub const ALL: [Guard; 6] = [
+        Guard::Generators,
+        Guard::Eggs,
+        Guard::Ram,
+        Guard::Armor,
+        Guard::Mirror,
+        Guard::Phase,
+    ];
 
     /// Whether a boss of that `kind` can guard itself this way, other than its own,
-    /// and still be fair: ramming takes rocks, and the nemesis hits too hard to also
-    /// hide behind armor or eggs all fight long.
+    /// and still be fair: ramming takes rocks, the nemesis hits too hard to also
+    /// hide behind armor, eggs or a mirror all fight long, and a reaper's moment of
+    /// reeling is no time to fade away.
     pub fn suits(self, kind: EnemyKind, rocky: bool) -> bool {
         let unfair: bool = match self {
             Guard::Ram => !rocky,
-            Guard::Armor | Guard::Eggs => kind == EnemyKind::Nemesis,
+            Guard::Armor | Guard::Eggs | Guard::Mirror => kind == EnemyKind::Nemesis,
+            Guard::Phase => kind == EnemyKind::Reaper,
             Guard::Generators => false,
         };
         kind.is_boss() && Some(self) != kind.guard() && !unfair
@@ -134,6 +158,8 @@ impl Guard {
             Guard::Eggs => "BROODING",
             Guard::Ram => "RAMPAGING",
             Guard::Armor => "IRONCLAD",
+            Guard::Mirror => "MIRRORED",
+            Guard::Phase => "PHASING",
         }
     }
 }
@@ -475,49 +501,50 @@ impl Ailment {
 ///   never runs out of health.
 #[derive(Clone)]
 pub struct Enemy {
-    pub id:           u32,
-    pub kind:         EnemyKind,
-    pub pos:          Vec2,
-    pub vel:          Vec2,
-    pub health:       f32,
-    pub max_health:   f32,
-    pub flash:        f32,
-    pub burn:         f32,
-    pub chill:        f32,
-    pub stun:         f32,
-    pub venom:        f32,
-    pub venom_time:   f32,
-    pub fuse:         Option<f32>,
-    pub elite:        bool,
-    pub mode:         Mode,
-    pub aim:          Vec2,
-    pub phase:        u32,
-    pub shifting:     f32,
-    pub broke:        bool,
-    pub guard:        Option<Guard>,
-    pub wards:        u32,
-    pub dizzy:        f32,
-    pub turn:         f32,
-    pub beam_rest:    f32,
-    pub deflect_rest: f32,
-    pace:             f32,
-    strafe:           f32,
-    fire_timer:       f32,
-    special_timer:    f32,
-    summon_timer:     f32,
-    clutch_timer:     f32,
-    stun_rest:        f32,
-    calm:             f32,
-    volley:           u32,
-    summoned:         bool,
-    pub slayer:       usize,
-    pub dummy:        bool,
-    pub attacks:      Vec<Attack>,
-    pub cast:         Option<Cast>,
-    pub mark:         Vec2,
-    attack_timer:     f32,
-    pub(crate) casts: u32,
-    rushes:           u32,
+    pub id:                u32,
+    pub kind:              EnemyKind,
+    pub pos:               Vec2,
+    pub vel:               Vec2,
+    pub health:            f32,
+    pub max_health:        f32,
+    pub flash:             f32,
+    pub burn:              f32,
+    pub chill:             f32,
+    pub stun:              f32,
+    pub venom:             f32,
+    pub venom_time:        f32,
+    pub fuse:              Option<f32>,
+    pub elite:             bool,
+    pub mode:              Mode,
+    pub aim:               Vec2,
+    pub phase:             u32,
+    pub shifting:          f32,
+    pub broke:             bool,
+    pub guard:             Option<Guard>,
+    pub wards:             u32,
+    pub dizzy:             f32,
+    pub turn:              f32,
+    pub beam_rest:         f32,
+    pub deflect_rest:      f32,
+    pace:                  f32,
+    strafe:                f32,
+    fire_timer:            f32,
+    special_timer:         f32,
+    summon_timer:          f32,
+    clutch_timer:          f32,
+    stun_rest:             f32,
+    calm:                  f32,
+    volley:                u32,
+    summoned:              bool,
+    pub slayer:            usize,
+    pub dummy:             bool,
+    pub attacks:           Vec<Attack>,
+    pub cast:              Option<Cast>,
+    pub mark:              Vec2,
+    attack_timer:          f32,
+    pub(crate) calm_clock: f32,
+    pub(crate) casts:      u32,
+    rushes:                u32,
 }
 
 impl Enemy {
@@ -571,6 +598,7 @@ impl Enemy {
             cast: None,
             mark: pos,
             attack_timer: FIRST_ATTACK,
+            calm_clock: 0.0,
             casts: 0,
             rushes: 0,
         }
@@ -713,15 +741,45 @@ impl Enemy {
         gap.length_sq() < 1.0 || off.abs() < ARMOR_GAP
     }
 
-    /// Whether its armor stops whatever comes from `from`.
+    /// Whether its armor or its mirror stops whatever comes from `from`.
     pub fn deflects(&self, from: Vec2) -> bool {
-        self.armored() && !self.faces_gap(from)
+        (self.armored() && !self.faces_gap(from)) || (self.mirrored() && self.faces_mirror(from))
+    }
+
+    /// Whether it turns a mirror towards the ships.
+    pub fn mirrored(&self) -> bool {
+        self.guard == Some(Guard::Mirror)
+    }
+
+    /// Whether `from` faces its mirror.
+    fn faces_mirror(&self, from: Vec2) -> bool {
+        let gap: Vec2 = from - self.pos;
+        let off: f32 = (gap.y.atan2(gap.x) - self.turn + PI).rem_euclid(TAU) - PI;
+        off.abs() < MIRROR_SPAN
+    }
+
+    /// Where it is in fading in and out of reach, for a boss that does: how long
+    /// until it fades, flickering for the last of it, or else how long until it is
+    /// back. None for one that never fades.
+    fn phase_cycle(&self) -> Option<f32> {
+        (self.guard == Some(Guard::Phase)).then(|| self.calm_clock.rem_euclid(PHASE_SOLID + PHASE_GONE))
+    }
+
+    /// Whether it is out of reach, shots and all going through it.
+    pub fn phased(&self) -> bool {
+        self.phase_cycle().is_some_and(|t: f32| t >= PHASE_SOLID)
+    }
+
+    /// Whether it is about to fade out of reach.
+    pub fn flickering(&self) -> bool {
+        self.phase_cycle()
+            .is_some_and(|t: f32| (PHASE_SOLID - PHASE_FLICKER..PHASE_SOLID).contains(&t))
     }
 
     /// The share of the damage coming from `from` that gets through.
     fn exposure(&self, from: Vec2) -> f32 {
         match self.guard {
-            _ if self.shifting > 0.0 || self.deflects(from) => 0.0,
+            _ if self.shifting > 0.0 || self.deflects(from) || self.phased() => 0.0,
             _ if self.needs_pylons() && self.wards > 0 => 0.0,
             Some(Guard::Eggs) => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
             Some(Guard::Ram) if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
@@ -748,6 +806,8 @@ impl Enemy {
             Some(Guard::Ram) if self.dizzy > 0.0 => Some("NOW! HIT IT!"),
             Some(Guard::Ram) => Some("BAIT IT INTO A ROCK"),
             _ if self.armored() => Some("SHOOT THROUGH THE GAP"),
+            Some(Guard::Mirror) => Some("HIT IT FROM THE SIDES"),
+            Some(Guard::Phase) if self.phased() => Some("WAIT FOR IT TO COME BACK"),
             _ => None,
         }
     }
@@ -813,6 +873,11 @@ impl Enemy {
         if self.armored() {
             self.turn += self.strafe * ARMOR_SPIN * (0.75 + 0.25 * self.phase as f32) * dt;
         }
+        if self.mirrored() {
+            let off: f32 = (toward.y.atan2(toward.x) - self.turn + PI).rem_euclid(TAU) - PI;
+            self.turn += off.clamp(-MIRROR_TURN * dt, MIRROR_TURN * dt);
+        }
+        self.calm_clock += dt;
         if self.step_cast(dt, target, &mut intent) {
             let still: bool = self
                 .cast
@@ -1504,6 +1569,19 @@ mod tests {
                         assert_eq!(shot(&mut boss, gap), 10.0, "{both}");
                         assert_eq!(shot(&mut boss, plate), 0.0, "{both}");
                     }
+                    Guard::Mirror => {
+                        assert_eq!(shot(&mut boss, gap), 0.0, "{both}");
+                        assert!(boss.deflects(gap), "{both}");
+                        assert_eq!(shot(&mut boss, plate), 10.0, "{both}");
+                    }
+                    Guard::Phase => {
+                        assert_eq!(shot(&mut boss, gap), 10.0, "{both}");
+                        boss.calm_clock = PHASE_SOLID - PHASE_FLICKER * 0.5;
+                        assert!(boss.flickering() && !boss.phased(), "{both}");
+                        boss.calm_clock = PHASE_SOLID + PHASE_GONE * 0.5;
+                        assert!(boss.phased(), "{both}");
+                        assert_eq!(shot(&mut boss, gap), 0.0, "{both}");
+                    }
                 }
                 assert_eq!(boss.needs_pylons(), guard == Guard::Generators, "{both}");
                 assert_eq!(boss.armored(), guard == Guard::Armor, "{both}");
@@ -1532,7 +1610,8 @@ mod tests {
                 .filter(|fair: &bool| *fair)
                 .count()
         };
-        assert_eq!((count(true), count(false)), (14, 10));
+        assert_eq!((count(true), count(false)), (22, 18));
+        assert!(!Guard::Mirror.suits(EnemyKind::Nemesis, true) && !Guard::Phase.suits(EnemyKind::Reaper, true));
         assert!(!Guard::Armor.suits(EnemyKind::Nemesis, true) && !Guard::Eggs.suits(EnemyKind::Nemesis, true));
         assert!(!Guard::Ram.suits(EnemyKind::Hive, false) && !Guard::Generators.suits(EnemyKind::Skitter, true));
     }

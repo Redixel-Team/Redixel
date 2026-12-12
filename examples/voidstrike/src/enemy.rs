@@ -74,8 +74,19 @@ const QUARRY_SPEED: f32 = 1.25;
 
 /// How many pieces trail behind a leviathan's head, how far apart, and how big
 /// each is.
-const SEGMENTS: usize = 7;
-pub const SEGMENT_GAP: f32 = 48.0;
+const SEGMENTS: usize = 13;
+/// How far into a dive a leviathan stops following the ship it will come up
+/// under, as a share of it, and how fast its body pours down after it.
+const DIVE_LOCK: f32 = 0.65;
+const SINK_SPEED: f32 = 700.0;
+/// How far a coiling leviathan circles a ship at first and at last, and how fast
+/// it goes round, in radians a second.
+const COIL_REACH: (f32, f32) = (380.0, 120.0);
+const COIL_SPIN: f32 = 2.6;
+/// How far a leviathan's breath sweeps to each side, and how fast.
+const BREATH_SWEEP: f32 = 0.9;
+const BREATH_RATE: f32 = 1.6;
+pub const SEGMENT_GAP: f32 = 38.0;
 pub const SEGMENT_SIZE: f32 = 54.0;
 
 /// How far a leviathan weaves to each side of its way, and how fast.
@@ -412,9 +423,9 @@ impl EnemyKind {
                 color:         (80, 225, 205),
             },
             EnemyKind::Leviathan => EnemyStats {
-                health:        1700.0,
-                speed:         210.0,
-                size:          78.0,
+                health:        2600.0,
+                speed:         230.0,
+                size:          96.0,
                 contact:       24.0,
                 shot_damage:   12.0,
                 fire_interval: 1.4,
@@ -437,8 +448,8 @@ impl EnemyKind {
     /// How many phases it fights in.
     pub fn phases(self) -> u32 {
         match self {
-            EnemyKind::Overlord | EnemyKind::Hive | EnemyKind::Leviathan => 2,
-            EnemyKind::Reaper | EnemyKind::Warden | EnemyKind::Nemesis => 3,
+            EnemyKind::Overlord | EnemyKind::Hive => 2,
+            EnemyKind::Reaper | EnemyKind::Warden | EnemyKind::Nemesis | EnemyKind::Leviathan => 3,
             _ => 1,
         }
     }
@@ -605,6 +616,7 @@ pub struct Enemy {
     pub slayer:            usize,
     pub attacks:           Vec<Attack>,
     pub trail:             Vec<Vec2>,
+    pub burrow:            Vec2,
     pub quarry:            bool,
     pub illusion:          bool,
     pub barrier:           bool,
@@ -666,6 +678,7 @@ impl Enemy {
             quarry: false,
             illusion: false,
             barrier: false,
+            burrow: pos,
             trail: if kind == EnemyKind::Leviathan {
                 (1..=SEGMENTS)
                     .map(|i: usize| pos + Vec2::Y * (SEGMENT_GAP * i as f32))
@@ -860,14 +873,19 @@ impl Enemy {
         self.phase_cycle().is_some_and(|t: f32| t >= PHASE_SOLID)
     }
 
-    /// Whether it is up in the air, leaping, out of reach of shots and ships.
+    /// Whether it is out of reach of shots and ships: up in the air leaping, or
+    /// down in the void diving.
     pub fn airborne(&self) -> bool {
-        self.cast.is_some_and(|c: Cast| c.airborne())
+        self.cast.is_some_and(|c: Cast| c.airborne() || c.submerged())
     }
 
     /// Where the jets of plasma of a boss spinning them come out and point:
     /// one more for each phase, from two up, turning together.
     pub fn jets(&self) -> Vec<(Vec2, f32)> {
+        if let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Breath) {
+            let sweep: f32 = cast.facing + BREATH_SWEEP * (cast.elapsed() * BREATH_RATE).sin();
+            return vec![(self.pos + from_angle(sweep) * (self.kind.stats().size * 0.45), sweep)];
+        }
         let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
             return Vec::new();
         };
@@ -992,9 +1010,12 @@ impl Enemy {
         }
         self.calm_clock += dt;
         if self.step_cast(dt, target, &mut intent) {
-            let still: bool = self
-                .cast
-                .is_some_and(|c: Cast| matches!(c.attack, Attack::Cataclysm | Attack::Slam | Attack::Pull));
+            let still: bool = self.cast.is_some_and(|c: Cast| {
+                matches!(
+                    c.attack,
+                    Attack::Cataclysm | Attack::Slam | Attack::Pull | Attack::Dive | Attack::Coil
+                )
+            });
             let drift: Vec2 = if still {
                 Vec2::ZERO
             } else {
@@ -1002,8 +1023,13 @@ impl Enemy {
             };
             self.vel = self.vel.lerp(drift, (dt * 8.0).min(1.0));
             self.shift(arena, self.vel * dt);
+            if self.cast.is_some_and(|c: Cast| c.submerged()) {
+                self.sink(dt);
+            } else {
+                self.follow();
+            }
             let spinning: bool = self.cast.is_some_and(|c: Cast| c.attack == Attack::Spiral && c.active);
-            if !spinning {
+            if !spinning && !self.airborne() {
                 self.fire(dt, target, arena, &stats, &mut intent);
             }
             self.summon(dt, &mut intent);
@@ -1174,6 +1200,7 @@ impl Enemy {
         };
 
         cast.left -= dt;
+        self.step_serpent(&cast, target, dt);
         if cast.attack == Attack::Slam {
             if cast.charge() < crate::boss::SLAM_LOCK {
                 self.mark = target;
@@ -1200,6 +1227,34 @@ impl Enemy {
         self.cast = None;
         self.attack_timer = ATTACK_REST * self.haste();
         true
+    }
+
+    /// Runs a leviathan's own moves: diving where it is and coming up under the
+    /// ship it is after, and circling a ship closer and closer.
+    fn step_serpent(&mut self, cast: &Cast, target: Vec2, dt: f32) {
+        match cast.attack {
+            Attack::Dive if !cast.active => {
+                self.mark = target;
+                self.burrow = self.pos;
+            }
+            Attack::Dive if cast.progress() < DIVE_LOCK => self.mark = target,
+            Attack::Coil if !cast.active => self.mark = target,
+            Attack::Coil => {
+                let spin: f32 = cast.facing + PI + COIL_SPIN * cast.elapsed();
+                let reach: f32 = COIL_REACH.0 + (COIL_REACH.1 - COIL_REACH.0) * cast.progress();
+                let goal: Vec2 = self.mark + from_angle(spin) * reach;
+                self.pos += (goal - self.pos) * (dt * 6.0).min(1.0);
+            }
+            _ => {}
+        }
+    }
+
+    /// Has a leviathan's body pour into the hole it dove into.
+    fn sink(&mut self, dt: f32) {
+        for piece in &mut self.trail {
+            let gap: Vec2 = self.burrow - *piece;
+            *piece += gap.normalise() * (SINK_SPEED * dt).min(gap.length());
+        }
     }
 
     /// Has the move `attack` land, the ships being about `target`.
@@ -1250,7 +1305,13 @@ impl Enemy {
                     intent.pillars.push(middle + side * off);
                 }
             }
-            Attack::Miasma | Attack::Cataclysm | Attack::Spiral | Attack::Rifts => {}
+            Attack::Dive => {
+                let margin: Vec2 = Vec2::splat(self.kind.stats().size);
+                self.pos = self.mark.max(margin).min(ARENA_SIZE - margin);
+                self.trail.iter_mut().for_each(|piece: &mut Vec2| *piece = self.pos);
+                intent.shots.extend(Self::radial(14, 0.0, 280.0));
+            }
+            Attack::Miasma | Attack::Cataclysm | Attack::Spiral | Attack::Rifts | Attack::Breath | Attack::Coil => {}
         }
     }
 

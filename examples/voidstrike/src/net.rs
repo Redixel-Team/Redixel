@@ -260,6 +260,7 @@ pub struct EnemyState {
     pub mark:       Point,
     pub clock:      f32,
     pub trail:      Vec<Point>,
+    pub burrow:     Point,
     pub quarry:     bool,
 }
 
@@ -328,6 +329,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         mark:       point(e.mark),
         clock:      e.calm_clock,
         trail:      e.trail.iter().copied().map(point).collect(),
+        burrow:     point(e.burrow),
         quarry:     e.quarry,
     }
 }
@@ -361,6 +363,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.turn = state.turn;
     enemy.beam_rest = state.beam_rest;
     enemy.cast = state.cast;
+    enemy.burrow = vec(state.burrow);
     enemy.mark = vec(state.mark);
     enemy.calm_clock = state.clock;
     enemy.trail = state.trail.iter().copied().map(vec).collect();

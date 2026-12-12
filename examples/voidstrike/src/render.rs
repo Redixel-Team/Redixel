@@ -261,7 +261,10 @@ fn fissures(boss: Vec2, charge: f32) -> impl Iterator<Item = (Vec2, f32, usize)>
 /// out, spattering where it ends.
 fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
     const STRETCH: f32 = 52.0;
-    let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
+    let Some(cast) = boss
+        .cast
+        .filter(|c: &Cast| matches!(c.attack, Attack::Spiral | Attack::Breath))
+    else {
         return;
     };
     let hot: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.35);
@@ -367,17 +370,69 @@ fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     canvas.bar(corner, bar, left, color);
 }
 
-/// Draws a leviathan's body, from the tip of its tail up to its neck, the tail
-/// flashing as it is hit.
-fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
-    let last: usize = enemy.trail.len().saturating_sub(1);
+/// Draws a leviathan's body, from the sting of its tail up to its neck, each
+/// stretch thinner than the one before and lights pulsing down it in a wave. Its
+/// body is gone into the void where it dove, while it is down there.
+fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy, time: f32) {
+    let diving: bool = enemy.airborne();
+    let count: usize = enemy.trail.len();
     for (k, piece) in enemy.trail.iter().enumerate().rev() {
-        let sprite: &Sprite = match k {
-            _ if k != last => &art.segment,
-            _ if enemy.flash > 0.0 => &art.tail_hit,
-            _ => &art.tail,
-        };
+        if diving && (*piece - enemy.burrow).length() < 40.0 {
+            continue;
+        }
+        let ahead: Vec2 = if k == 0 { enemy.pos } else { enemy.trail[k - 1] };
+        let angle: f32 = (ahead - *piece).y.atan2((ahead - *piece).x);
+        let thinness: usize = if k + 1 == count { 3 } else { 3 * k / count.max(1) };
+        let sprite: &Sprite = art.serpent_body(thinness, angle);
         canvas.image(sprite, *piece, 1.0, Color::WHITE);
+        let pulse: f32 = 0.5 + 0.5 * (time * 5.0 - k as f32 * 0.7).sin();
+        canvas.blend(Blend::Additive);
+        draw_glow(canvas, art, *piece, 0.5, Color::rgba(0.45, 1.0, 0.95, 0.45 * pulse));
+        if enemy.flash > 0.0 && k + 1 == count {
+            canvas.image(sprite, *piece, 1.0, Color::WHITE);
+        }
+        canvas.blend(Blend::Alpha);
+    }
+}
+
+/// Draws a leviathan's head, turned the way it goes, its jaws gaping as it
+/// readies a move and roaring as it breathes; and while it dives, the hole it
+/// went down into closing and the one it will come up out of opening.
+fn draw_serpent(canvas: &mut Canvas, art: &Art, enemy: &Enemy, time: f32) {
+    let color: Color = opaque(enemy.kind.stats().color);
+    if let Some(cast) = enemy.cast.filter(|c: &Cast| c.attack == Attack::Dive) {
+        let (going, coming): (f32, f32) = if cast.active {
+            (1.0 - cast.progress() * 2.5, (cast.progress() - 0.4) / 0.6)
+        } else {
+            (cast.charge(), 0.0)
+        };
+        for (spot, open) in [(enemy.burrow, going), (enemy.mark, coming)] {
+            if open > 0.0 {
+                let open: f32 = open.min(1.0);
+                canvas.blend(Blend::Additive);
+                draw_glow(canvas, art, spot, 2.5 * open, color.with_alpha(0.5 * open));
+                canvas.blend(Blend::Alpha);
+                canvas.sized(art.portal(time * 1.5), spot, PORTAL_SIZE * 2.4 * open, color);
+            }
+        }
+        if cast.active {
+            return;
+        }
+    }
+    let neck: Vec2 = enemy.trail.first().copied().unwrap_or(enemy.pos - Vec2::Y);
+    let angle: f32 = (enemy.pos - neck).y.atan2((enemy.pos - neck).x);
+    let gaping: usize = match enemy.cast {
+        Some(cast) if cast.attack == Attack::Breath && cast.active => 2,
+        Some(_) => 1,
+        None if (time * 0.4 + enemy.id as f32 * 0.3).fract() < 0.08 => 1,
+        None => 0,
+    };
+    let head: &Sprite = art.serpent_head(gaping, angle);
+    canvas.image(head, enemy.pos, 1.0, Color::WHITE);
+    if enemy.flash > 0.0 {
+        canvas.blend(Blend::Additive);
+        canvas.image(head, enemy.pos, 1.0, Color::WHITE);
+        canvas.blend(Blend::Alpha);
     }
 }
 
@@ -1071,7 +1126,11 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     } else {
         Color::WHITE
     };
-    draw_body(canvas, art, enemy);
+    if enemy.kind == EnemyKind::Leviathan {
+        draw_body(canvas, art, enemy, world.time);
+        draw_serpent(canvas, art, enemy, world.time);
+        return;
+    }
     let fading: bool = enemy.flickering() && (world.time * 14.0).fract() < 0.5;
     let tint: Color = if enemy.phased() {
         tint.with_alpha(0.25 + 0.1 * (world.time * 3.0).sin())

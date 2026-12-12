@@ -698,6 +698,144 @@ const SEEKER: [[&[u8]; DIRECTIONS]; 2] = [
     ],
 ];
 
+/// The void serpent's head, its jaws shut, open and roaring, heading each of
+/// the ways a ship can.
+const SERPENT_HEAD: [[&[u8]; DIRECTIONS]; 3] = [
+    [
+        png!("serpent_head_0_00"),
+        png!("serpent_head_0_01"),
+        png!("serpent_head_0_02"),
+        png!("serpent_head_0_03"),
+        png!("serpent_head_0_04"),
+        png!("serpent_head_0_05"),
+        png!("serpent_head_0_06"),
+        png!("serpent_head_0_07"),
+        png!("serpent_head_0_08"),
+        png!("serpent_head_0_09"),
+        png!("serpent_head_0_10"),
+        png!("serpent_head_0_11"),
+        png!("serpent_head_0_12"),
+        png!("serpent_head_0_13"),
+        png!("serpent_head_0_14"),
+        png!("serpent_head_0_15"),
+    ],
+    [
+        png!("serpent_head_1_00"),
+        png!("serpent_head_1_01"),
+        png!("serpent_head_1_02"),
+        png!("serpent_head_1_03"),
+        png!("serpent_head_1_04"),
+        png!("serpent_head_1_05"),
+        png!("serpent_head_1_06"),
+        png!("serpent_head_1_07"),
+        png!("serpent_head_1_08"),
+        png!("serpent_head_1_09"),
+        png!("serpent_head_1_10"),
+        png!("serpent_head_1_11"),
+        png!("serpent_head_1_12"),
+        png!("serpent_head_1_13"),
+        png!("serpent_head_1_14"),
+        png!("serpent_head_1_15"),
+    ],
+    [
+        png!("serpent_head_2_00"),
+        png!("serpent_head_2_01"),
+        png!("serpent_head_2_02"),
+        png!("serpent_head_2_03"),
+        png!("serpent_head_2_04"),
+        png!("serpent_head_2_05"),
+        png!("serpent_head_2_06"),
+        png!("serpent_head_2_07"),
+        png!("serpent_head_2_08"),
+        png!("serpent_head_2_09"),
+        png!("serpent_head_2_10"),
+        png!("serpent_head_2_11"),
+        png!("serpent_head_2_12"),
+        png!("serpent_head_2_13"),
+        png!("serpent_head_2_14"),
+        png!("serpent_head_2_15"),
+    ],
+];
+
+/// A stretch of its body, from the thickest to the thinnest, heading each of the
+/// ways a ship can.
+const SERPENT_BODY: [[&[u8]; DIRECTIONS]; 3] = [
+    [
+        png!("serpent_body_0_00"),
+        png!("serpent_body_0_01"),
+        png!("serpent_body_0_02"),
+        png!("serpent_body_0_03"),
+        png!("serpent_body_0_04"),
+        png!("serpent_body_0_05"),
+        png!("serpent_body_0_06"),
+        png!("serpent_body_0_07"),
+        png!("serpent_body_0_08"),
+        png!("serpent_body_0_09"),
+        png!("serpent_body_0_10"),
+        png!("serpent_body_0_11"),
+        png!("serpent_body_0_12"),
+        png!("serpent_body_0_13"),
+        png!("serpent_body_0_14"),
+        png!("serpent_body_0_15"),
+    ],
+    [
+        png!("serpent_body_1_00"),
+        png!("serpent_body_1_01"),
+        png!("serpent_body_1_02"),
+        png!("serpent_body_1_03"),
+        png!("serpent_body_1_04"),
+        png!("serpent_body_1_05"),
+        png!("serpent_body_1_06"),
+        png!("serpent_body_1_07"),
+        png!("serpent_body_1_08"),
+        png!("serpent_body_1_09"),
+        png!("serpent_body_1_10"),
+        png!("serpent_body_1_11"),
+        png!("serpent_body_1_12"),
+        png!("serpent_body_1_13"),
+        png!("serpent_body_1_14"),
+        png!("serpent_body_1_15"),
+    ],
+    [
+        png!("serpent_body_2_00"),
+        png!("serpent_body_2_01"),
+        png!("serpent_body_2_02"),
+        png!("serpent_body_2_03"),
+        png!("serpent_body_2_04"),
+        png!("serpent_body_2_05"),
+        png!("serpent_body_2_06"),
+        png!("serpent_body_2_07"),
+        png!("serpent_body_2_08"),
+        png!("serpent_body_2_09"),
+        png!("serpent_body_2_10"),
+        png!("serpent_body_2_11"),
+        png!("serpent_body_2_12"),
+        png!("serpent_body_2_13"),
+        png!("serpent_body_2_14"),
+        png!("serpent_body_2_15"),
+    ],
+];
+
+/// The sting of its tail, heading each of the ways a ship can.
+const SERPENT_TAIL: [&[u8]; DIRECTIONS] = [
+    png!("serpent_tail_00"),
+    png!("serpent_tail_01"),
+    png!("serpent_tail_02"),
+    png!("serpent_tail_03"),
+    png!("serpent_tail_04"),
+    png!("serpent_tail_05"),
+    png!("serpent_tail_06"),
+    png!("serpent_tail_07"),
+    png!("serpent_tail_08"),
+    png!("serpent_tail_09"),
+    png!("serpent_tail_10"),
+    png!("serpent_tail_11"),
+    png!("serpent_tail_12"),
+    png!("serpent_tail_13"),
+    png!("serpent_tail_14"),
+    png!("serpent_tail_15"),
+];
+
 /// A glow, at each of its sizes.
 const GLOW: [&[u8]; 9] = [
     png!("glow_7"),
@@ -1037,9 +1175,6 @@ pub struct Art {
     pub stars_near: Sprite,
     pub glow:       Vec<Sprite>,
     pub drone:      Sprite,
-    pub segment:    Sprite,
-    pub tail:       Sprite,
-    pub tail_hit:   Sprite,
     pub debris:     Sprite,
     pub orb:        Vec<Sprite>,
     pub shield:     Sprite,
@@ -1071,6 +1206,7 @@ pub struct Art {
     rift:           Vec<Vec<Sprite>>,
     jet:            Vec<Vec<Sprite>>,
     seeker:         Vec<Vec<Sprite>>,
+    serpent:        Vec<Vec<Sprite>>,
     pub shadow:     Sprite,
     pub eye:        Sprite,
     anims:          Vec<Vec<Sprite>>,
@@ -1124,6 +1260,12 @@ impl Art {
             rift: RIFT.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
             jet: JET.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             seeker: SEEKER.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
+            serpent: SERPENT_HEAD
+                .into_iter()
+                .chain(SERPENT_BODY)
+                .chain([SERPENT_TAIL])
+                .map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into())
+                .collect(),
             shadow: one(png!("fx_shadow")),
             eye: one(png!("fx_eye")),
             places,
@@ -1132,9 +1274,6 @@ impl Art {
             stars_near: one(png!("stars_near")),
             glow: GLOW.map(&mut one).into(),
             drone: one(png!("drone")),
-            segment: one(png!("leviathan_segment")),
-            tail: one(png!("leviathan_tail")),
-            tail_hit: one(png!("leviathan_tail_hit")),
             debris: one(png!("debris")),
             orb: ORB.map(&mut one).into(),
             missile: MISSILE.map(&mut one).into(),
@@ -1211,6 +1350,18 @@ impl Art {
     /// A wraith heading along `angle`, as it looks `frame`.
     pub fn seeker(&self, frame: usize, angle: f32) -> &Sprite {
         &self.seeker[frame % self.seeker.len()][direction(angle)]
+    }
+
+    /// The void serpent's head heading along `angle`, its jaws `gaping` from
+    /// shut at 0 to roaring at 2.
+    pub fn serpent_head(&self, gaping: usize, angle: f32) -> &Sprite {
+        &self.serpent[gaping.min(2)][direction(angle)]
+    }
+
+    /// A stretch of the void serpent's body heading along `angle`, from the
+    /// thickest at 0 to the thinnest at 2, or the sting of its tail at 3.
+    pub fn serpent_body(&self, thinness: usize, angle: f32) -> &Sprite {
+        &self.serpent[3 + thinness.min(3)][direction(angle)]
     }
 
     /// A black hole, as it spins with `time`.

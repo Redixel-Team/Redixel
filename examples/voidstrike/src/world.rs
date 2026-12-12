@@ -105,6 +105,12 @@ const TWIN_RETURN: f32 = 0.5;
 
 /// Where a boss's slam lands, how wide, and how hard it hits a ship.
 const SLAM_RADIUS: f32 = 150.0;
+/// How wide and how hard a leviathan coming up out of the void hits, and the
+/// lash of its tail at the end of a coil.
+const SURFACE_BLAST: f32 = 180.0;
+const SURFACE_DAMAGE: f32 = 24.0;
+const LASH_BLAST: f32 = 220.0;
+const LASH_DAMAGE: f32 = 20.0;
 const SLAM_DAMAGE: f32 = 24.0;
 /// How many rifts a boss tears open in a chain towards a ship, at least how far
 /// apart, how far past the ship the chain runs, how far aside each strays, how
@@ -2928,6 +2934,42 @@ impl World {
                     weapon: None,
                 });
             }
+            Attack::Dive => {
+                self.blasts.push(Blast {
+                    pos,
+                    radius: SURFACE_BLAST,
+                    enemy_damage: 0.0,
+                    player_damage: SURFACE_DAMAGE,
+                    color: EnemyKind::Leviathan.stats().color,
+                    owner: None,
+                    burn: Burn::Dust,
+                    weapon: None,
+                });
+                self.fx
+                    .spawn_flip(Anim::Void, pos - Vec2::Y * 130.0, Vec2::ZERO, 2.0, (255, 255, 255));
+                self.fx.spawn_flip(Anim::Crack, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+                self.fx.add_shake(20.0);
+            }
+            Attack::Coil => {
+                let tail: Option<Vec2> = self
+                    .enemies
+                    .iter()
+                    .find(|e: &&Enemy| e.id == id)
+                    .and_then(|e: &Enemy| e.trail.last().copied());
+                if let Some(tail) = tail {
+                    self.blasts.push(Blast {
+                        pos:           tail,
+                        radius:        LASH_BLAST,
+                        enemy_damage:  0.0,
+                        player_damage: LASH_DAMAGE,
+                        color:         EnemyKind::Leviathan.stats().color,
+                        owner:         None,
+                        burn:          Burn::Dust,
+                        weapon:        None,
+                    });
+                    self.fx.add_shake(14.0);
+                }
+            }
             Attack::Slam => {
                 for pilot in 0..self.players.len() {
                     if (self.players[pilot].pos - pos).length() < SLAM_RADIUS {
@@ -3132,6 +3174,14 @@ impl World {
             self.husks[i].mode = Mode::Windup(left.max(0.0));
             if left > 0.0 && (before / AGONY_BEAT).floor() != (left / AGONY_BEAT).floor() {
                 let (pos, stats): (Vec2, EnemyStats) = (self.husks[i].pos, self.husks[i].kind.stats());
+                if let Some(piece) = self.husks[i].trail.pop() {
+                    self.blow_up(piece, Size::Large, Burn::Fire, stats.color);
+                    self.fx
+                        .spawn_flip(Anim::Void, piece - Vec2::Y * 90.0, Vec2::ZERO, 1.0, (255, 255, 255));
+                    self.fx.add_shake(6.0);
+                    self.cue(Cue::Explosion);
+                    continue;
+                }
                 let spot: Vec2 = pos + from_angle(self.rng.unit() * TAU) * (stats.size * 0.45 * self.rng.unit());
                 let size: Size = if self.rng.unit() < 0.25 {
                     Size::Large
@@ -4113,6 +4163,78 @@ pub mod tests {
         assert!(aloft, "never leapt");
         assert!((world.enemies[0].pos - ship).length() < SLAM_RADIUS, "landed far off");
         assert!(world.players[0].stats.taken > 0.0, "the landing hurt nobody");
+    }
+
+    #[test]
+    fn a_diving_leviathan_comes_up_under_the_ship_inside_the_map() {
+        let mut world: World = facing(EnemyKind::Leviathan, Attack::Dive);
+        let ship: Vec2 = world.players[0].pos;
+        let mut dove: bool = false;
+        for _ in 0..(12.0 / DT) as usize {
+            world.players[0].pos = ship;
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            dove |= world.enemies[0].airborne();
+            if dove && world.enemies[0].cast.is_none() {
+                break;
+            }
+        }
+        let head: Vec2 = world.enemies[0].pos;
+        assert!(dove, "never dove");
+        assert!(
+            (head - ship).length() < SURFACE_BLAST,
+            "came up at {head:?}, the ship at {ship:?}"
+        );
+        let edge: Vec2 = crate::common::ARENA_SIZE;
+        assert!((0.0..=edge.x).contains(&head.x) && (0.0..=edge.y).contains(&head.y));
+    }
+
+    #[test]
+    fn a_coiling_leviathan_always_leaves_a_way_out() {
+        let mut world: World = facing(EnemyKind::Leviathan, Attack::Coil);
+        let ship: Vec2 = world.players[0].pos;
+        let mut tightest: Option<f32> = None;
+        for _ in 0..(12.0 / DT) as usize {
+            world.players[0].pos = ship;
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            let leviathan: &Enemy = &world.enemies[0];
+            let Some(cast) = leviathan.cast.filter(|c: &Cast| c.active && c.attack == Attack::Coil) else {
+                continue;
+            };
+            let mut bearings: Vec<f32> = std::iter::once(leviathan.pos)
+                .chain(leviathan.trail.iter().copied())
+                .map(|p: Vec2| (p - leviathan.mark).y.atan2((p - leviathan.mark).x).rem_euclid(TAU))
+                .collect();
+            bearings.sort_by(f32::total_cmp);
+            let widest: f32 = bearings
+                .windows(2)
+                .map(|w: &[f32]| w[1] - w[0])
+                .fold(TAU - bearings[bearings.len() - 1] + bearings[0], f32::max);
+            if cast.progress() > 0.8 {
+                tightest = Some(tightest.map_or(widest, |t: f32| t.min(widest)));
+            }
+        }
+        let gap: f32 = tightest.expect("never coiled");
+        assert!(gap * 120.0 > PLAYER_SIZE * 2.0, "the coil closed to {gap} radians");
+    }
+
+    #[test]
+    fn a_leviathan_goes_up_a_piece_at_a_time_from_its_tail() {
+        let mut world: World = World::sandbox(4, Ship::Vanguard);
+        world.demo = true;
+        world.summon(EnemyKind::Leviathan, (None, None));
+        world.step(DT, &PlayerInput::default());
+        let pieces: usize = world.enemies[0].trail.len();
+        world.enemies[0].health = 0.0;
+        world.step(DT, &PlayerInput::default());
+        let mut shrank: bool = false;
+        while let Some(husk) = world.husks.first() {
+            shrank |= husk.trail.len() < pieces;
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(shrank, "its body never went up");
+        assert!(world.enemies.is_empty());
     }
 
     #[test]

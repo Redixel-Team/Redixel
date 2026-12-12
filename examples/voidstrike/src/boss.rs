@@ -28,6 +28,9 @@ use crate::{
 /// - `Minefield`: scatters mines around a ship.
 /// - `Clones`: calls up copies of itself that burst at a touch, to hide among.
 /// - `Walls`: raises pillars across the way to the ships, for a while.
+/// - `Dive`: a leviathan sinks into the void and comes up under a ship.
+/// - `Breath`: a leviathan breathes a jet of void that sweeps from side to side.
+/// - `Coil`: a leviathan circles a ship, closing in, and lashes its tail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Attack {
     Miasma,
@@ -41,6 +44,9 @@ pub enum Attack {
     Minefield,
     Clones,
     Walls,
+    Dive,
+    Breath,
+    Coil,
 }
 
 /// How long a boss rests between two moves, in seconds, and before its first.
@@ -69,7 +75,7 @@ const ZONE_LEEWAY: f32 = 0.6;
 const SLOWEST: f32 = 280.0;
 
 impl Attack {
-    pub const ALL: [Attack; 11] = [
+    pub const ALL: [Attack; 14] = [
         Attack::Miasma,
         Attack::Pull,
         Attack::Cataclysm,
@@ -81,6 +87,9 @@ impl Attack {
         Attack::Minefield,
         Attack::Clones,
         Attack::Walls,
+        Attack::Dive,
+        Attack::Breath,
+        Attack::Coil,
     ];
 
     pub fn name(self) -> &'static str {
@@ -96,6 +105,9 @@ impl Attack {
             Attack::Minefield => "MINEFIELD",
             Attack::Clones => "CLONES",
             Attack::Walls => "WALLS",
+            Attack::Dive => "DIVE",
+            Attack::Breath => "VOID BREATH",
+            Attack::Coil => "COIL",
         }
     }
 
@@ -113,6 +125,9 @@ impl Attack {
             Attack::Minefield => (0.8, 0.0),
             Attack::Clones => (1.0, 0.0),
             Attack::Walls => (0.9, 0.0),
+            Attack::Dive => (0.7, 2.4),
+            Attack::Breath => (0.8, 2.4),
+            Attack::Coil => (0.8, 3.0),
         }
     }
 
@@ -124,6 +139,8 @@ impl Attack {
             Attack::Cataclysm => Some("GET TO A SAFE SPOT!"),
             Attack::Slam => Some("MOVE!"),
             Attack::Clones => Some("FIND THE REAL ONE"),
+            Attack::Dive => Some("IT IS COMING UP UNDER YOU"),
+            Attack::Coil => Some("GET OUT OF THE COIL!"),
             _ => None,
         }
     }
@@ -137,6 +154,11 @@ impl Attack {
             (Attack::Pull, Some(Guard::Ram)) | (Attack::Clones, Some(Guard::Armor))
         );
         !unfair
+    }
+
+    /// Which boss alone makes it, for a move only one body can.
+    pub fn own(self) -> Option<EnemyKind> {
+        matches!(self, Attack::Dive | Attack::Breath | Attack::Coil).then_some(EnemyKind::Leviathan)
     }
 
     /// Whether it goes with `rule`: safe spots have to be seen to be reached.
@@ -196,6 +218,18 @@ impl Cast {
         self.attack == Attack::Slam && !self.active && self.charge() >= SLAM_CROUCH
     }
 
+    /// Whether the boss making it is down in the void, out of reach, diving.
+    pub fn submerged(&self) -> bool {
+        self.attack == Attack::Dive && self.active
+    }
+
+    /// How far through the move itself it is, from 0 to 1, once the warning is
+    /// over.
+    pub fn progress(&self) -> f32 {
+        let lasting: f32 = self.attack.timing().1;
+        if lasting > 0.0 { self.elapsed() / lasting } else { 0.0 }
+    }
+
     /// How high a leaping boss is: going up fast, hanging, then dropping like a
     /// stone.
     pub fn height(&self) -> f32 {
@@ -232,7 +266,7 @@ fn campaign(kind: EnemyKind) -> &'static [Attack] {
         EnemyKind::Warden => &[Attack::Spiral, Attack::Pull, Attack::Cataclysm],
         EnemyKind::Nemesis => &[Attack::Seekers, Attack::Slam, Attack::Cataclysm],
         EnemyKind::Twin => &[Attack::Barrage],
-        EnemyKind::Leviathan => &[Attack::Rifts, Attack::Seekers],
+        EnemyKind::Leviathan => &[Attack::Breath, Attack::Dive, Attack::Coil],
         _ => &[],
     }
 }
@@ -247,7 +281,8 @@ pub fn draft(kind: EnemyKind, guard: Option<Guard>, (wild, rules): (bool, &[Rule
     let mut chosen: Vec<Attack> = Vec::new();
     while chosen.len() < kind.phases() as usize {
         let fits = |a: &Attack| -> bool {
-            a.suits(guard)
+            a.own().is_none_or(|own: EnemyKind| own == kind)
+                && a.suits(guard)
                 && rules.iter().all(|r: &Rule| a.bears(*r))
                 && chosen.iter().all(|c: &Attack| a.mixes_with(*c))
         };

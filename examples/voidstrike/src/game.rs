@@ -9,10 +9,9 @@ use crate::{
     audio::{Audio, Sfx, Track},
     beyond,
     cards::{self, PICK_TIME, Table},
-    common::{BOSS_EVERY, Rgb, opaque},
+    common::{BOSS_EVERY, Rgb},
     deck::{Card, Tier},
     enemy::WaveEvent,
-    font::Style,
     hud::{self, Crosshair},
     link::Link,
     menu::{self, Menu, OptionsView, Pick, ui_cursor},
@@ -740,7 +739,10 @@ impl Voidstrike {
             self.world.take_relic(self.me, relic);
             self.ask_relic(ctx, relic);
             let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
-            self.world.fx.spawn_ring(pos, 160.0, color);
+            self.world
+                .fx
+                .spawn_flip(crate::effects::Anim::Nova, pos, Vec2::ZERO, 1.0, (255, 255, 255));
+            self.world.fx.spawn_wave(pos, 260.0, 0.6, color);
             self.sound(ctx, Sfx::Upgrade, 0.8);
             return Phase::between_waves();
         }
@@ -1020,7 +1022,9 @@ impl Voidstrike {
                 }
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
-            Phase::Relics { menu, relics, age } => menu::draw_relics(canvas, bounds, menu, relics, (*age, time)),
+            Phase::Relics { menu, relics, age } => {
+                menu::draw_relics(canvas, art, bounds, (menu, relics), (*age, time));
+            }
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
                 if let Some(voyage) = &world.voyage {
@@ -1055,12 +1059,7 @@ impl Voidstrike {
                     self.draw_phase(resume, canvas, art, frame);
                 }
                 menu::draw_paused(canvas, bounds, menu, world.voyage.as_ref(), time);
-                let relics: &[crate::relic::Relic] = &world.players[self.me].loadout.relics;
-                if !relics.is_empty() {
-                    let names: Vec<&str> = relics.iter().map(|r: &crate::relic::Relic| r.name()).collect();
-                    let line: String = format!("RELICS: {}", names.join(", "));
-                    canvas.text_centered(&line, hud::MID, 480.0, Style::Fine, opaque(hud::GOLD));
-                }
+                menu::draw_held_relics(canvas, art, &world.players[self.me].loadout.relics, time);
             }
             Phase::Options { menu, .. } => menu::draw_options(canvas, bounds, menu, &frame.options, time),
             Phase::Ended { menu, won, record, age } => {

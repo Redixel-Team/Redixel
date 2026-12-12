@@ -11,6 +11,7 @@ use crate::{
     game::Action,
     genesis::{Picture, Scene, Weather},
     quirk::Perk,
+    relic::Relic,
     sector::Rule,
     ship::Ship,
     upgrade::Upgrade,
@@ -836,6 +837,84 @@ const SERPENT_TAIL: [&[u8]; DIRECTIONS] = [
     png!("serpent_tail_15"),
 ];
 
+/// Each [`Relic`], glinting a frame at a time.
+const RELICS: [[&[u8]; 4]; Relic::ALL.len()] = [
+    [
+        png!("relic_comet_trail_0"),
+        png!("relic_comet_trail_1"),
+        png!("relic_comet_trail_2"),
+        png!("relic_comet_trail_3"),
+    ],
+    [
+        png!("relic_slipstream_0"),
+        png!("relic_slipstream_1"),
+        png!("relic_slipstream_2"),
+        png!("relic_slipstream_3"),
+    ],
+    [
+        png!("relic_bastion_0"),
+        png!("relic_bastion_1"),
+        png!("relic_bastion_2"),
+        png!("relic_bastion_3"),
+    ],
+    [
+        png!("relic_shockplate_0"),
+        png!("relic_shockplate_1"),
+        png!("relic_shockplate_2"),
+        png!("relic_shockplate_3"),
+    ],
+    [
+        png!("relic_rift_0"),
+        png!("relic_rift_1"),
+        png!("relic_rift_2"),
+        png!("relic_rift_3"),
+    ],
+    [
+        png!("relic_echo_0"),
+        png!("relic_echo_1"),
+        png!("relic_echo_2"),
+        png!("relic_echo_3"),
+    ],
+    [
+        png!("relic_graviton_0"),
+        png!("relic_graviton_1"),
+        png!("relic_graviton_2"),
+        png!("relic_graviton_3"),
+    ],
+    [
+        png!("relic_scrap_shield_0"),
+        png!("relic_scrap_shield_1"),
+        png!("relic_scrap_shield_2"),
+        png!("relic_scrap_shield_3"),
+    ],
+    [
+        png!("relic_bloodlust_0"),
+        png!("relic_bloodlust_1"),
+        png!("relic_bloodlust_2"),
+        png!("relic_bloodlust_3"),
+    ],
+    [
+        png!("relic_voltaic_0"),
+        png!("relic_voltaic_1"),
+        png!("relic_voltaic_2"),
+        png!("relic_voltaic_3"),
+    ],
+    [
+        png!("relic_tether_link_0"),
+        png!("relic_tether_link_1"),
+        png!("relic_tether_link_2"),
+        png!("relic_tether_link_3"),
+    ],
+];
+
+/// Scrap that orbits a shielded ship, tumbling.
+const SCRAP: [&[u8]; 4] = [
+    png!("fx_scrap_0"),
+    png!("fx_scrap_1"),
+    png!("fx_scrap_2"),
+    png!("fx_scrap_3"),
+];
+
 /// A glow, at each of its sizes.
 const GLOW: [&[u8]; 9] = [
     png!("glow_7"),
@@ -1207,6 +1286,10 @@ pub struct Art {
     jet:            Vec<Vec<Sprite>>,
     seeker:         Vec<Vec<Sprite>>,
     serpent:        Vec<Vec<Sprite>>,
+    relics:         Vec<Vec<Sprite>>,
+    scrap:          Vec<Sprite>,
+    pub pedestal:   Sprite,
+    pub shaft:      Sprite,
     pub shadow:     Sprite,
     pub eye:        Sprite,
     anims:          Vec<Vec<Sprite>>,
@@ -1266,6 +1349,10 @@ impl Art {
                 .chain([SERPENT_TAIL])
                 .map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into())
                 .collect(),
+            relics: RELICS.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
+            scrap: SCRAP.map(&mut one).into(),
+            pedestal: one(png!("relic_pedestal")),
+            shaft: one(png!("relic_shaft")),
             shadow: one(png!("fx_shadow")),
             eye: one(png!("fx_eye")),
             places,
@@ -1362,6 +1449,22 @@ impl Art {
     /// thickest at 0 to the thinnest at 2, or the sting of its tail at 3.
     pub fn serpent_body(&self, thinness: usize, angle: f32) -> &Sprite {
         &self.serpent[3 + thinness.min(3)][direction(angle)]
+    }
+
+    /// The icon of `relic`, glinting as `time` goes by if it `glints`.
+    pub fn relic(&self, relic: Relic, time: f32, glints: bool) -> &Sprite {
+        let frames: &[Sprite] = &self.relics[relic as usize];
+        let frame: usize = if glints {
+            (time * 7.0) as usize % frames.len()
+        } else {
+            0
+        };
+        &frames[frame]
+    }
+
+    /// A piece of scrap tumbling, as it looks at `time`.
+    pub fn scrap(&self, time: f32, seed: usize) -> &Sprite {
+        &self.scrap[((time * 10.0) as usize + seed) % self.scrap.len()]
     }
 
     /// A black hole, as it spins with `time`.

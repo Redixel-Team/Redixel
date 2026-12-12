@@ -1,9 +1,9 @@
-use redixel::prelude::{Color, GameContext, Vec2};
+use redixel::prelude::{Blend, Color, GameContext, Vec2};
 
 use crate::{
     art::Art,
     beyond, cards,
-    common::{PIXEL, Rgb, opaque},
+    common::{PIXEL, Rgb, VIEW_SIZE, opaque},
     enemy::EnemyKind,
     font::Style,
     game::{
@@ -608,34 +608,107 @@ pub fn relic_at(cursor: Vec2, count: usize) -> Option<usize> {
 
 /// Draws the relics a boss left to choose one of, each with what it does and
 /// which ship it is for.
-pub fn draw_relics(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, relics: &[Relic], (age, time): (f32, f32)) {
-    draw_overlay(canvas, bounds, MENU_SHADE);
+pub fn draw_relics(
+    canvas: &mut Canvas,
+    art: &Art,
+    bounds: Bounds,
+    (menu, relics): (&Menu, &[Relic]),
+    (age, time): (f32, f32),
+) {
+    draw_overlay(canvas, bounds, 0.9);
     Headline::new("A RELIC LEFT BEHIND", 108.0, Style::Large, GOLD).draw(canvas, age, time);
+    let shown: f32 = (age * 2.5).min(1.0);
     for (i, relic) in relics.iter().enumerate() {
         let corner: Vec2 = relic_corner(i, relics.len());
         let chosen: bool = menu.selected == i;
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
-        let edge: Color = if chosen {
+        let middle: f32 = corner.x + RELIC_SIZE.x / 2.0;
+        let stand: Vec2 = Vec2::new(middle, corner.y + 190.0);
+        let raised: f32 = if chosen { 22.0 } else { 0.0 };
+        let bob: f32 = (time * 2.0 + i as f32 * 1.7).sin() * 6.0;
+        let float: Vec2 = Vec2::new(middle, corner.y + 92.0 - raised + bob - (1.0 - shown) * 40.0);
+
+        canvas.blend(Blend::Additive);
+        let beam: Vec2 = Vec2::new(art.shaft.size.x * 1.6, stand.y - SHAFT_TOP);
+        let light: f32 = if chosen { 0.22 + 0.06 * (time * 3.0).sin() } else { 0.07 };
+        let shaft: Color = opaque(tint).lerp(Color::WHITE, 0.5).with_alpha(light * shown);
+        canvas.image_at(&art.shaft, Vec2::new(middle - beam.x / 2.0, SHAFT_TOP), beam, shaft);
+        let glow: f32 = if chosen { 1.0 } else { 0.4 };
+        canvas.image(
+            &art.glow[art.glow.len() - 1],
+            float,
+            1.2,
+            opaque(tint).with_alpha(0.35 * glow * shown),
+        );
+        if chosen {
+            for k in 0..10 {
+                let spin: f32 = time * 1.6 + k as f32 * std::f32::consts::TAU / 10.0;
+                let orbit: Vec2 = float + Vec2::new(spin.cos() * 70.0, spin.sin() * 22.0 + 8.0);
+                canvas.image(&art.glow[0], orbit, 0.5, opaque(tint).lerp(Color::WHITE, 0.4));
+            }
+            for k in 0..8 {
+                let rise: f32 = (time * 0.35 + k as f32 * 0.37).fract();
+                let mote: Vec2 = Vec2::new(middle + ((k as f32 * 2.3).sin() * 40.0), stand.y - rise * 170.0);
+                canvas.square(mote, PIXEL, Color::rgba(1.0, 0.95, 0.75, (1.0 - rise) * 0.8));
+            }
+        }
+        canvas.blend(Blend::Alpha);
+        canvas.image(&art.pedestal, stand, 1.0, Color::WHITE.with_alpha(shown));
+        let size: f32 = if chosen { 2.0 } else { 1.6 };
+        canvas.image(art.relic(*relic, time, chosen), float, size, Color::WHITE.with_alpha(shown));
+
+        let name: Color = if chosen {
             opaque(tint)
         } else {
-            opaque(tint).lerp(Color::BLACK, 0.6)
+            opaque(tint).lerp(Color::BLACK, 0.4)
         };
-        canvas.rect(corner, RELIC_SIZE, PANEL);
-        canvas.frame(corner, RELIC_SIZE, edge);
-        let middle: f32 = corner.x + RELIC_SIZE.x / 2.0;
-        let glow: f32 = if chosen { 0.8 + 0.2 * (time * 4.0).sin() } else { 0.45 };
-        canvas.disc(Vec2::new(middle, corner.y + 78.0), 33.0, opaque(tint).with_alpha(0.25 * glow));
-        canvas.disc(
-            Vec2::new(middle, corner.y + 78.0),
-            18.0,
-            opaque(tint).lerp(Color::WHITE, 0.4).with_alpha(glow),
-        );
-        canvas.text_centered(relic.name(), middle, corner.y + 135.0, Style::Medium, opaque(tint));
+        canvas.text_centered(relic.name(), middle, corner.y + 232.0, Style::Medium, name);
         let owner: &str = relic.ship().map_or("ANY SHIP", Ship::name);
-        canvas.text_centered(owner, middle, corner.y + 177.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
-        canvas.text_centered(relic.description(), middle, corner.y + 213.0, Style::Fine, Color::WHITE);
+        canvas.text_centered(owner, middle, corner.y + 268.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
+        let words: Color = if chosen {
+            Color::WHITE
+        } else {
+            DIM.lerp(Color::WHITE, 0.5)
+        };
+        canvas.text_centered(relic.description(), middle, corner.y + 290.0, Style::Fine, words);
     }
-    canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 531.0, Style::Fine, DIM);
+    canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 560.0, Style::Fine, DIM);
+}
+
+/// Where the shafts of light over the relics to choose from start, under the
+/// headline.
+const SHAFT_TOP: f32 = 150.0;
+
+/// Where the relics a ship holds are listed on the pause screen, down both sides
+/// of the menu: how far in from each side, from how far down, and how far apart.
+const HELD_SIDE: f32 = 50.0;
+const HELD_TOP: f32 = 290.0;
+const HELD_SPACING: f32 = 70.0;
+const HELD_WIDTH: f32 = 330.0;
+
+/// Draws the relics a ship holds, each with what it does, down both sides of the
+/// pause menu.
+pub fn draw_held_relics(canvas: &mut Canvas, art: &Art, relics: &[Relic], time: f32) {
+    for (i, relic) in relics.iter().enumerate() {
+        let left: f32 = if i % 2 == 0 {
+            HELD_SIDE
+        } else {
+            VIEW_SIZE.x - HELD_SIDE - HELD_WIDTH
+        };
+        let top: f32 = HELD_TOP + (i / 2) as f32 * HELD_SPACING;
+        let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
+        let icon: Vec2 = Vec2::new(left + 30.0, top + 26.0);
+        canvas.blend(Blend::Additive);
+        canvas.image(&art.glow[art.glow.len() - 1], icon, 0.5, opaque(tint).with_alpha(0.3));
+        canvas.blend(Blend::Alpha);
+        canvas.image(art.relic(*relic, time + i as f32 * 0.4, true), icon, 0.7, Color::WHITE);
+        canvas.text(relic.name(), Vec2::new(left + 66.0, top + 6.0), Style::Fine, opaque(tint));
+        let words: Vec<String> = Style::Fine.wrap(relic.description(), HELD_WIDTH - 70.0);
+        for (line, words) in words.iter().enumerate() {
+            let pos: Vec2 = Vec2::new(left + 66.0, top + 24.0 + line as f32 * 14.0);
+            canvas.text(words, pos, Style::Fine, DIM.lerp(Color::WHITE, 0.5));
+        }
+    }
 }
 
 /// What a run came to.
@@ -680,7 +753,6 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::VIEW_SIZE;
 
     #[test]
     fn every_item_and_ship_can_be_pointed_at() {

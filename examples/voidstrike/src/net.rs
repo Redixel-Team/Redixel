@@ -155,6 +155,7 @@ pub struct WaveState {
     pub voyage: Option<VoyageState>,
     pub arena:  u64,
     pub event:  crate::enemy::WaveEvent,
+    pub risky:  bool,
 }
 
 /// A [`Voyage`] as it crosses the network.
@@ -694,6 +695,7 @@ impl World {
             voyage: self.voyage.as_ref().map(VoyageState::from),
             arena:  self.arena_seed,
             event:  self.event,
+            risky:  self.risk_wave,
         }
     }
 
@@ -705,6 +707,7 @@ impl World {
         });
         self.wave = state.wave;
         self.event = state.event;
+        self.risk_wave = state.risky;
         self.arena_seed = state.arena;
         self.arena = World::lay_arena(self.voyage.as_ref(), &mut crate::common::Rng::new(state.arena));
         self.wave_time = 0.0;

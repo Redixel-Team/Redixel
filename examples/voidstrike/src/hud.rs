@@ -473,7 +473,7 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
         }
     } else if age < BANNER_TIME {
         let alpha: f32 = ((BANNER_TIME - age) * 2.0).min(1.0);
-        let boss: bool = world.event == WaveEvent::Boss;
+        let boss: bool = world.event == WaveEvent::Boss || world.risk_wave;
         let color: Rgb = if boss { RED } else { world.ship_color(me) };
         let sector: String = match &world.voyage {
             Some(voyage) => format!("{}, {}", voyage.sector.title(), genesis::name(voyage.sector.seed)),
@@ -497,9 +497,15 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
             .draw(canvas, age, world.time);
         headline::draw_rule(canvas, 267.0, color, alpha, (age - 0.25).max(0.0));
         let rules: Option<String> = (!world.rules().is_empty()).then(|| rule_names(world.rules()));
-        for (line, words) in rules.as_deref().into_iter().chain(world.event.name()).enumerate() {
+        let risk: Option<(&str, Rgb)> = world.risk_wave.then_some(("RISKY ROUTE: A BOSS JOINS IN", RED));
+        let lines = rules
+            .as_deref()
+            .into_iter()
+            .chain(world.event.name())
+            .map(|w: &str| (w, GOLD));
+        for (line, (words, tint)) in lines.chain(risk).enumerate() {
             let y: f32 = 282.0 + line as f32 * 30.0;
-            canvas.text_centered(words, MID, y, Style::Small, opaque(GOLD).with_alpha(alpha));
+            canvas.text_centered(words, MID, y, Style::Small, opaque(tint).with_alpha(alpha));
         }
     }
 }

@@ -996,11 +996,6 @@ impl World {
         }
         self.lay_rules();
         self.lay_event();
-        if self.risk_wave {
-            let pos: Vec2 = self.players[0].pos - Vec2::Y * 80.0;
-            self.fx
-                .spawn_popup(pos, "RISKY ROUTE: A BOSS JOINS IN".into(), (255, 90, 80));
-        }
     }
 
     /// Sets up what the wave's event needs: the bounty of a hunt, or the beacon of

@@ -170,10 +170,10 @@ const SUMMON_DISTANCE: f32 = 360.0;
 const AGONY: f32 = 3.0;
 const AGONY_BEAT: f32 = 0.11;
 
-/// How far the shockwave of a boss going up reaches, how many columns of fire
-/// shoot up around it, and the colors of the dust and smoke it leaves.
+/// How far the shockwave of a boss going up reaches, how many blasts go off
+/// around it, and the colors of the dust and smoke it leaves.
 const DEATH_WAVE: f32 = 900.0;
-const DEATH_COLUMNS: usize = 7;
+const DEATH_BLASTS: usize = 7;
 const DUST: Rgb = (170, 140, 110);
 const SMOKE: Rgb = (90, 84, 92);
 
@@ -3211,9 +3211,6 @@ impl World {
                     Size::Medium
                 };
                 self.blow_up(spot, size, Burn::Fire, stats.color);
-                if self.rng.unit() < 0.25 {
-                    self.fx.spawn_flip(Anim::Pillar, spot, Vec2::ZERO, 1.0, (255, 255, 255));
-                }
                 self.draw_in(pos, stats, 1.0 - left / AGONY);
                 self.fx.add_shake(5.0);
                 self.cue(Cue::Explosion);
@@ -3228,10 +3225,10 @@ impl World {
             self.blow_up(pos, Size::Large, Burn::Goo, stats.color);
             self.fx.spawn_wave(pos, DEATH_WAVE, 0.9, stats.color);
             self.fx.spawn_wave(pos, DEATH_WAVE * 0.6, 1.5, DUST);
-            for i in 0..DEATH_COLUMNS {
-                let dir: Vec2 = from_angle((i as f32 + self.rng.unit()) / DEATH_COLUMNS as f32 * TAU);
+            for i in 0..DEATH_BLASTS {
+                let dir: Vec2 = from_angle((i as f32 + self.rng.unit()) / DEATH_BLASTS as f32 * TAU);
                 let spot: Vec2 = pos + dir * stats.size * (0.3 + 0.5 * self.rng.unit());
-                self.fx.spawn_flip(Anim::Pillar, spot, Vec2::ZERO, 1.0, (255, 255, 255));
+                self.blow_up(spot, Size::Medium, Burn::Fire, stats.color);
                 self.fx.spawn_flip(Anim::Puff, spot, dir * 70.0, 2.0, SMOKE);
             }
             self.fx.spawn_burst(ParticleProps {

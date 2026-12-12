@@ -461,16 +461,6 @@ const PUFF: [&[u8]; 6] = [
     png!("fx_puff_5"),
 ];
 
-/// A column of fire bursting up and dying down.
-const PILLAR: [&[u8]; 6] = [
-    png!("fx_pillar_0"),
-    png!("fx_pillar_1"),
-    png!("fx_pillar_2"),
-    png!("fx_pillar_3"),
-    png!("fx_pillar_4"),
-    png!("fx_pillar_5"),
-];
-
 /// Cracks running out from where something hit the ground.
 const CRACK: [&[u8]; 6] = [
     png!("fx_crack_0"),
@@ -492,21 +482,13 @@ const VOID: [&[u8]; 6] = [
 ];
 
 /// What keeps moving while it lasts, a frame at a time: the mark a leaping boss
-/// locks onto, a tongue of fire, a safe dome, the end of a jet, a disk of matter
+/// locks onto, a safe dome, the end of a jet, a disk of matter
 /// whirling into a black hole, and a canister of poison tumbling.
 const RETICLE: [&[u8]; 4] = [
     png!("fx_reticle_0"),
     png!("fx_reticle_1"),
     png!("fx_reticle_2"),
     png!("fx_reticle_3"),
-];
-const FLAME: [&[u8]; 6] = [
-    png!("fx_flame_0"),
-    png!("fx_flame_1"),
-    png!("fx_flame_2"),
-    png!("fx_flame_3"),
-    png!("fx_flame_4"),
-    png!("fx_flame_5"),
 ];
 const DOME: [&[u8]; 4] = [
     png!("fx_dome_0"),
@@ -1144,7 +1126,6 @@ impl Sprite {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Loop {
     Reticle,
-    Flame,
     Dome,
     Splash,
     Accretion,
@@ -1326,7 +1307,6 @@ impl Art {
             anims: vec![
                 NOVA.map(&mut one).into(),
                 PUFF.map(&mut one).into(),
-                PILLAR.map(&mut one).into(),
                 STREAK.map(&mut one).into(),
                 CRACK.map(&mut one).into(),
                 VOID.map(&mut one).into(),
@@ -1334,7 +1314,6 @@ impl Art {
             ],
             loops: vec![
                 RETICLE.map(&mut one).into(),
-                FLAME.map(&mut one).into(),
                 DOME.map(&mut one).into(),
                 SPLASH.map(&mut one).into(),
                 ACCRETION.map(&mut one).into(),

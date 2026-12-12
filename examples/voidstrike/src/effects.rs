@@ -172,14 +172,13 @@ impl Size {
 }
 
 /// What there are pictures of, to be drawn a frame at a time: the heart of a
-/// huge blast, a billow of smoke, a column of fire, a streak of light, cracks
+/// huge blast, a billow of smoke, a streak of light, cracks
 /// running out where something hit the ground, a column of void energy, and the
 /// splash of a shot striking home.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Anim {
     Nova,
     Puff,
-    Pillar,
     Streak,
     Crack,
     Void,
@@ -192,7 +191,6 @@ impl Anim {
         match self {
             Anim::Nova => 0.75,
             Anim::Puff => 1.6,
-            Anim::Pillar => 0.9,
             Anim::Streak => 0.35,
             Anim::Crack => 0.8,
             Anim::Void => 0.7,

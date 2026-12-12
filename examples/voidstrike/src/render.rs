@@ -312,9 +312,9 @@ fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
     }
 }
 
-/// Draws the walls of fire a cataclysm sends out: tongues of fire all along
-/// their front, columns of fire bursting out of the cracks as it goes over
-/// them, and a shockwave just ahead.
+/// Draws the walls of fire a cataclysm sends out, seen from above: jets of fire
+/// streaming outwards all along their front, cooling behind it, the cracks it
+/// goes over bursting into flame, and a shockwave just ahead.
 fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
     const FLAME_STEP: f32 = 40.0;
     let seen = |pos: Vec2| -> bool {
@@ -322,22 +322,33 @@ fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, vi
         gap.x.abs() < visible.x / 2.0 + 120.0 && gap.y.abs() < visible.y / 2.0 + 160.0
     };
     for &(from, front) in &world.sweeps {
-        for (pos, _, _) in fissures(from, 1.0) {
-            let behind: f32 = (front - (pos - from).length()) / 500.0;
+        for (k, (pos, _, _)) in fissures(from, 1.0).enumerate() {
+            let behind: f32 = (front - (pos - from).length()) / 400.0;
             if (0.0..1.0).contains(&behind) && seen(pos) {
-                canvas.image(art.anim(Anim::Pillar, behind, 0.0), pos - Vec2::Y * 60.0, 2.0, Color::WHITE);
+                let burst: &Sprite = art.anim(Anim::Impact, behind, 0.0);
+                canvas.image(burst, pos, 3.0 - behind, heat(1.0 - behind).with_alpha(1.0 - behind));
+                canvas.image(
+                    art.fissure(false, k, 1.0),
+                    pos,
+                    1.0,
+                    heat(1.0 - behind).with_alpha(1.0 - behind),
+                );
             }
         }
         let flames: usize = ((TAU * front / FLAME_STEP) as usize).max(8);
         for i in 0..flames {
             let angle: f32 = i as f32 / flames as f32 * TAU;
-            for (row, (back, scale, alpha)) in [(70.0, 2.0, 0.55), (0.0, 2.0, 1.0)].into_iter().enumerate() {
+            let frame: usize = (world.time * 18.0) as usize + i * 3;
+            for (back, scale, hot) in [(110.0, 2.4, 0.25), (55.0, 2.0, 0.5), (0.0, 1.6, 0.95)] {
                 let pos: Vec2 = from + from_angle(angle) * (front - back);
-                if !seen(pos) {
-                    continue;
+                if seen(pos) {
+                    canvas.image(
+                        art.jet(frame + back as usize, angle),
+                        pos,
+                        scale,
+                        heat(hot).with_alpha(0.55 + 0.45 * hot),
+                    );
                 }
-                let sprite: &Sprite = art.looped(Loop::Flame, world.time, 14.0, i * 3 + row);
-                canvas.image(sprite, pos - Vec2::Y * 30.0, scale, Color::WHITE.with_alpha(alpha));
             }
             let ahead: Vec2 = from + from_angle(angle) * (front + 40.0);
             if seen(ahead) && i % 2 == 0 {
@@ -676,17 +687,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         draw_pull(canvas, art, boss, world.time);
     }
     draw_twins(world, canvas, art);
-    for (k, &(pos, life, _)) in world.embers.iter().enumerate() {
-        let left: f32 = (life / EMBER_LIFE).clamp(0.0, 1.0);
-        draw_glow(canvas, art, pos, 0.5 + 0.5 * left, Color::rgba(1.0, 0.45, 0.1, 0.35 * left));
-        let flame: &Sprite = art.looped(Loop::Flame, world.time, 14.0, k);
-        canvas.image(
-            flame,
-            pos - Vec2::Y * (20.0 * left),
-            1.0 + left,
-            Color::WHITE.with_alpha(left.sqrt()),
-        );
-    }
+    draw_embers(world, canvas, art);
     for (a, b) in world.tethers() {
         draw_tether(
             canvas,
@@ -701,6 +702,61 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         draw_armor(canvas, art, enemy, world.time);
     }
     canvas.blend(Blend::Alpha);
+}
+
+/// Draws the fire a boost or a combo leaves behind as seen from above: where it
+/// was left in a line, a ribbon of plasma lying along that line, white hot where
+/// it is fresh and cooling through orange to red as it thins out; and sparks
+/// flicking off it.
+fn draw_embers(world: &World, canvas: &mut Canvas, art: &Art) {
+    const LINKED: f32 = 90.0;
+    for (k, &(pos, life, owner)) in world.embers.iter().enumerate() {
+        let left: f32 = (life / EMBER_LIFE).clamp(0.0, 1.0);
+        let next: Option<Vec2> = world
+            .embers
+            .get(k + 1)
+            .filter(|&&(at, _, by): &&(Vec2, f32, usize)| by == owner && (at - pos).length() < LINKED)
+            .map(|&(at, _, _): &(Vec2, f32, usize)| at);
+        let tone: Color = heat(left);
+        if k % 3 == 0 {
+            draw_glow(canvas, art, pos, 0.4 + 0.6 * left, tone.with_alpha(0.3 * left));
+        }
+        let frame: usize = (world.time * 18.0) as usize + k;
+        match next {
+            Some(at) => {
+                let gap: Vec2 = at - pos;
+                let angle: f32 = gap.y.atan2(gap.x);
+                canvas.image(
+                    art.jet(frame, angle),
+                    pos.lerp(at, 0.5),
+                    0.6 + 0.9 * left,
+                    tone.with_alpha(0.45 * left.sqrt()),
+                );
+            }
+            None => canvas.image(art.anim(Anim::Impact, 1.0 - left, 0.0), pos, 1.0 + left, tone.with_alpha(left)),
+        }
+        let flick: f32 = (world.time * 3.0 + k as f32 * 0.37).fract();
+        if k % 4 == 0 && left > 0.3 {
+            let away: f32 = (k as f32 * 2.399).rem_euclid(TAU);
+            let spark: Vec2 = pos + from_angle(away) * (flick * 34.0);
+            canvas.image(
+                art.anim(Anim::Streak, 0.0, away),
+                spark,
+                1.0,
+                heat(left * 0.8).with_alpha(1.0 - flick),
+            );
+        }
+    }
+}
+
+/// The color of fire `hot` hot, from burnt out at 0 to white hot at 1, in steps.
+fn heat(hot: f32) -> Color {
+    match hot {
+        h if h > 0.8 => Color::rgb(1.0, 0.95, 0.8),
+        h if h > 0.55 => Color::rgb(1.0, 0.78, 0.3),
+        h if h > 0.3 => Color::rgb(1.0, 0.45, 0.12),
+        _ => Color::rgb(0.75, 0.16, 0.06),
+    }
 }
 
 /// Draws a tether between two allies: a beam of energy rolling along between
@@ -1080,21 +1136,21 @@ fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
             2.0 + 0.4 * beat + 0.6 * fury,
             color.with_alpha(0.16 + 0.12 * beat + 0.1 * fury),
         );
-        let tongues: usize = 6 + (fury * 8.0) as usize;
-        for i in 0..tongues {
+        let rays: usize = 8 + (fury * 10.0) as usize;
+        for i in 0..rays {
             let own: f32 = i as f32 * 0.618;
-            let rise: f32 = (world.time * (0.5 + 0.5 * fury) + own).fract();
-            let angle: f32 = own * TAU * 3.0 + world.time * 0.3;
-            let pos: Vec2 = enemy.pos + from_angle(angle) * (size * 0.55) - Vec2::Y * (rise * size * 0.9);
-            let flame: &Sprite = art.looped(Loop::Flame, world.time, 12.0, i);
-            let fade: f32 = (1.0 - rise) * rise * 4.0;
+            let out: f32 = (world.time * (0.6 + 0.6 * fury) + own).fract();
+            let angle: f32 = own * TAU * 3.0 + world.time * 0.25;
+            let pos: Vec2 = enemy.pos + from_angle(angle) * (size * (0.45 + 0.5 * out));
+            let fade: f32 = (1.0 - out) * out * 4.0;
+            let ray: &Sprite = art.jet((world.time * 14.0) as usize + i, angle);
             canvas.image(
-                flame,
+                ray,
                 pos,
-                1.0 + fury,
+                0.6 + 0.6 * fury,
                 color
-                    .lerp(Color::WHITE, 0.2)
-                    .with_alpha(0.35 * fade * (0.5 + 0.5 * fury)),
+                    .lerp(Color::WHITE, 0.3)
+                    .with_alpha(0.4 * fade * (0.5 + 0.5 * fury)),
             );
         }
     }

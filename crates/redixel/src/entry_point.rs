@@ -92,6 +92,15 @@ pub mod __private {
 ///   argv-dependent, such as choosing between hosting a server and joining one.
 /// - `log_tag:` — the Android logcat tag, defaulting to `"REDIXEL_ENGINE"`.
 ///
+/// # Fatal errors
+///
+/// Every entry logs an error that stops the engine, through the logger it
+/// installed. In a browser the page also hears of it: an error before the
+/// engine's loop is up rejects the module's initialisation, and any later one,
+/// such as no GPU adapter being found, dispatches a [`FATAL_EVENT`](redixel_runtime::FATAL_EVENT) on the window,
+/// its `detail` the message, so a page can tell a fatal error from any other
+/// line in the console.
+///
 /// # Generated items
 ///
 /// `desktop_main` (desktop), `ios_main` (iOS), `android_main` (Android),

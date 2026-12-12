@@ -1,12 +1,12 @@
 use std::f32::consts::TAU;
 
-use redixel::prelude::{Color, GameContext, TextureId, Vec2};
+use redixel::prelude::{Color, GameContext, TextureId, TextureRegion, Vec2};
 
 use crate::{
     common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
     deck::Tuning,
     enemy::{Ailment, EnemyKind},
-    font::Style,
+    font::{self, Style},
     game::Action,
     genesis::{Picture, Scene, Weather},
     quirk::Perk,
@@ -25,160 +25,39 @@ const DIRECTIONS: usize = 16;
 const SMALL_ROCKS: usize = 4;
 const LARGE_ROCKS: usize = 2;
 
+/// A picture of one of the [`SHEETS`], by its name there.
 macro_rules! png {
     ($name:literal) => {
-        include_bytes!(concat!("../assets/sprites/", $name, ".png"))
+        $name
     };
 }
 
-macro_rules! font {
+/// One of the [`SHEETS`]: its image and where each of its pictures lies.
+macro_rules! sheet {
     ($name:literal) => {
-        include_bytes!(concat!("../assets/font/", $name, ".png"))
+        (
+            include_bytes!(concat!("../assets/atlas/", $name, ".png")),
+            include_str!(concat!("../assets/atlas/", $name, ".txt")),
+        )
     };
 }
 
 /// Each letter of the larger face, a pixel for each of its dots.
-const LARGE_FONT: [(char, &[u8]); 48] = [
-    ('!', font!("large_21")),
-    ('%', font!("large_25")),
-    ('(', font!("large_28")),
-    (')', font!("large_29")),
-    ('+', font!("large_2b")),
-    (',', font!("large_2c")),
-    ('-', font!("large_2d")),
-    ('.', font!("large_2e")),
-    ('/', font!("large_2f")),
-    ('0', font!("large_30")),
-    ('1', font!("large_31")),
-    ('2', font!("large_32")),
-    ('3', font!("large_33")),
-    ('4', font!("large_34")),
-    ('5', font!("large_35")),
-    ('6', font!("large_36")),
-    ('7', font!("large_37")),
-    ('8', font!("large_38")),
-    ('9', font!("large_39")),
-    (':', font!("large_3a")),
-    ('<', font!("large_3c")),
-    ('>', font!("large_3e")),
-    ('A', font!("large_41")),
-    ('B', font!("large_42")),
-    ('C', font!("large_43")),
-    ('D', font!("large_44")),
-    ('E', font!("large_45")),
-    ('F', font!("large_46")),
-    ('G', font!("large_47")),
-    ('H', font!("large_48")),
-    ('I', font!("large_49")),
-    ('J', font!("large_4a")),
-    ('K', font!("large_4b")),
-    ('L', font!("large_4c")),
-    ('M', font!("large_4d")),
-    ('N', font!("large_4e")),
-    ('O', font!("large_4f")),
-    ('P', font!("large_50")),
-    ('Q', font!("large_51")),
-    ('R', font!("large_52")),
-    ('S', font!("large_53")),
-    ('T', font!("large_54")),
-    ('U', font!("large_55")),
-    ('V', font!("large_56")),
-    ('W', font!("large_57")),
-    ('X', font!("large_58")),
-    ('Y', font!("large_59")),
-    ('Z', font!("large_5a")),
+const LARGE_FONT: [char; 48] = [
+    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', 'A',
+    'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X',
+    'Y', 'Z',
 ];
 
 /// Each letter of the smaller face.
-const TINY_FONT: [(char, &[u8]); 48] = [
-    ('!', font!("tiny_21")),
-    ('%', font!("tiny_25")),
-    ('(', font!("tiny_28")),
-    (')', font!("tiny_29")),
-    ('+', font!("tiny_2b")),
-    (',', font!("tiny_2c")),
-    ('-', font!("tiny_2d")),
-    ('.', font!("tiny_2e")),
-    ('/', font!("tiny_2f")),
-    ('0', font!("tiny_30")),
-    ('1', font!("tiny_31")),
-    ('2', font!("tiny_32")),
-    ('3', font!("tiny_33")),
-    ('4', font!("tiny_34")),
-    ('5', font!("tiny_35")),
-    ('6', font!("tiny_36")),
-    ('7', font!("tiny_37")),
-    ('8', font!("tiny_38")),
-    ('9', font!("tiny_39")),
-    (':', font!("tiny_3a")),
-    ('<', font!("tiny_3c")),
-    ('>', font!("tiny_3e")),
-    ('A', font!("tiny_41")),
-    ('B', font!("tiny_42")),
-    ('C', font!("tiny_43")),
-    ('D', font!("tiny_44")),
-    ('E', font!("tiny_45")),
-    ('F', font!("tiny_46")),
-    ('G', font!("tiny_47")),
-    ('H', font!("tiny_48")),
-    ('I', font!("tiny_49")),
-    ('J', font!("tiny_4a")),
-    ('K', font!("tiny_4b")),
-    ('L', font!("tiny_4c")),
-    ('M', font!("tiny_4d")),
-    ('N', font!("tiny_4e")),
-    ('O', font!("tiny_4f")),
-    ('P', font!("tiny_50")),
-    ('Q', font!("tiny_51")),
-    ('R', font!("tiny_52")),
-    ('S', font!("tiny_53")),
-    ('T', font!("tiny_54")),
-    ('U', font!("tiny_55")),
-    ('V', font!("tiny_56")),
-    ('W', font!("tiny_57")),
-    ('X', font!("tiny_58")),
-    ('Y', font!("tiny_59")),
-    ('Z', font!("tiny_5a")),
-];
-
-/// Each row a letter of the larger face can have, but an empty one: lit as the
-/// bits of its place in the list, plus one, say.
-const FONT_ROWS: [&[u8]; 31] = [
-    font!("row_01"),
-    font!("row_02"),
-    font!("row_03"),
-    font!("row_04"),
-    font!("row_05"),
-    font!("row_06"),
-    font!("row_07"),
-    font!("row_08"),
-    font!("row_09"),
-    font!("row_10"),
-    font!("row_11"),
-    font!("row_12"),
-    font!("row_13"),
-    font!("row_14"),
-    font!("row_15"),
-    font!("row_16"),
-    font!("row_17"),
-    font!("row_18"),
-    font!("row_19"),
-    font!("row_20"),
-    font!("row_21"),
-    font!("row_22"),
-    font!("row_23"),
-    font!("row_24"),
-    font!("row_25"),
-    font!("row_26"),
-    font!("row_27"),
-    font!("row_28"),
-    font!("row_29"),
-    font!("row_30"),
-    font!("row_31"),
+const TINY_FONT: [char; 48] = [
+    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', 'A',
+    'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X',
+    'Y', 'Z',
 ];
 
 /// Each [`Ship`], turning clockwise from facing right.
-const SHIPS: [[&[u8]; DIRECTIONS]; Ship::ALL.len()] = [
+const SHIPS: [[&str; DIRECTIONS]; Ship::ALL.len()] = [
     [
         png!("vanguard_00"),
         png!("vanguard_01"),
@@ -236,7 +115,7 @@ const SHIPS: [[&[u8]; DIRECTIONS]; Ship::ALL.len()] = [
 ];
 
 /// Each [`EnemyKind`], as two frames of crawling and a white silhouette.
-const ENEMIES: [[&[u8]; 3]; EnemyKind::ALL.len()] = [
+const ENEMIES: [[&str; 3]; EnemyKind::ALL.len()] = [
     [png!("skitter_0"), png!("skitter_1"), png!("skitter_hit")],
     [png!("spitter_0"), png!("spitter_1"), png!("spitter_hit")],
     [png!("burster_0"), png!("burster_1"), png!("burster_hit")],
@@ -261,7 +140,7 @@ const ENEMIES: [[&[u8]; 3]; EnemyKind::ALL.len()] = [
 pub const ICON_PIXELS: usize = 9;
 
 /// An icon for each [`Upgrade`].
-const ICONS: [&[u8]; Upgrade::ALL.len()] = [
+const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_fuel_cell"),
     png!("icon_reactor"),
     png!("icon_nova"),
@@ -312,7 +191,7 @@ const ICONS: [&[u8]; Upgrade::ALL.len()] = [
 ];
 
 /// A portal, as it spins, at each of its sizes.
-const PORTAL: [[&[u8]; 3]; 8] = [
+const PORTAL: [[&str; 3]; 8] = [
     [png!("portal_small_0"), png!("portal_medium_0"), png!("portal_0")],
     [png!("portal_small_1"), png!("portal_medium_1"), png!("portal_1")],
     [png!("portal_small_2"), png!("portal_medium_2"), png!("portal_2")],
@@ -324,13 +203,13 @@ const PORTAL: [[&[u8]; 3]; 8] = [
 ];
 
 /// A black hole, spinning.
-const HOLE: [&[u8]; 4] = [png!("hole_0"), png!("hole_1"), png!("hole_2"), png!("hole_3")];
+const HOLE: [&str; 4] = [png!("hole_0"), png!("hole_1"), png!("hole_2"), png!("hole_3")];
 
 /// A mine, with its light off and on.
-const MINE: [&[u8]; 2] = [png!("mine_0"), png!("mine_1")];
+const MINE: [&str; 2] = [png!("mine_0"), png!("mine_1")];
 
 /// What stands for each [`Rule`].
-const RULES: [&[u8]; Rule::ALL.len()] = [
+const RULES: [&str; Rule::ALL.len()] = [
     png!("rule_ice"),
     png!("rule_storm"),
     png!("rule_mines"),
@@ -341,7 +220,7 @@ const RULES: [&[u8]; Rule::ALL.len()] = [
 
 /// The void serpent's head, its jaws shut, open and roaring, heading each of
 /// the ways a ship can.
-const SERPENT_HEAD: [[&[u8]; DIRECTIONS]; 3] = [
+const SERPENT_HEAD: [[&str; DIRECTIONS]; 3] = [
     [
         png!("serpent_head_0_00"),
         png!("serpent_head_0_01"),
@@ -400,7 +279,7 @@ const SERPENT_HEAD: [[&[u8]; DIRECTIONS]; 3] = [
 
 /// A stretch of its body, from the thickest to the thinnest, heading each of the
 /// ways a ship can.
-const SERPENT_BODY: [[&[u8]; DIRECTIONS]; 3] = [
+const SERPENT_BODY: [[&str; DIRECTIONS]; 3] = [
     [
         png!("serpent_body_0_00"),
         png!("serpent_body_0_01"),
@@ -458,7 +337,7 @@ const SERPENT_BODY: [[&[u8]; DIRECTIONS]; 3] = [
 ];
 
 /// The sting of its tail, heading each of the ways a ship can.
-const SERPENT_TAIL: [&[u8]; DIRECTIONS] = [
+const SERPENT_TAIL: [&str; DIRECTIONS] = [
     png!("serpent_tail_00"),
     png!("serpent_tail_01"),
     png!("serpent_tail_02"),
@@ -478,7 +357,7 @@ const SERPENT_TAIL: [&[u8]; DIRECTIONS] = [
 ];
 
 /// Each [`Relic`], glinting a frame at a time.
-const RELICS: [[&[u8]; 4]; Relic::ALL.len()] = [
+const RELICS: [[&str; 4]; Relic::ALL.len()] = [
     [
         png!("relic_comet_trail_0"),
         png!("relic_comet_trail_1"),
@@ -548,7 +427,7 @@ const RELICS: [[&[u8]; 4]; Relic::ALL.len()] = [
 ];
 
 /// A glow, at each of its sizes.
-const GLOW: [&[u8]; 9] = [
+const GLOW: [&str; 9] = [
     png!("glow_7"),
     png!("glow_11"),
     png!("glow_15"),
@@ -561,7 +440,7 @@ const GLOW: [&[u8]; 9] = [
 ];
 
 /// A ball of energy, at each of its sizes.
-const ORB: [&[u8]; 7] = [
+const ORB: [&str; 7] = [
     png!("orb_3"),
     png!("orb_5"),
     png!("orb_7"),
@@ -572,7 +451,7 @@ const ORB: [&[u8]; 7] = [
 ];
 
 /// An asteroid, tumbling.
-const ASTEROID: [&[u8]; 4] = [
+const ASTEROID: [&str; 4] = [
     png!("asteroid_0"),
     png!("asteroid_1"),
     png!("asteroid_2"),
@@ -580,7 +459,7 @@ const ASTEROID: [&[u8]; 4] = [
 ];
 
 /// A missile, turning clockwise from facing right.
-const MISSILE: [&[u8]; DIRECTIONS] = [
+const MISSILE: [&str; DIRECTIONS] = [
     png!("missile_00"),
     png!("missile_01"),
     png!("missile_02"),
@@ -600,7 +479,7 @@ const MISSILE: [&[u8]; DIRECTIONS] = [
 ];
 
 /// The pieces a missile splits into, and a scatter cannon's slug.
-const MINI_MISSILE: [&[u8]; DIRECTIONS] = [
+const MINI_MISSILE: [&str; DIRECTIONS] = [
     png!("mini_missile_00"),
     png!("mini_missile_01"),
     png!("mini_missile_02"),
@@ -618,7 +497,7 @@ const MINI_MISSILE: [&[u8]; DIRECTIONS] = [
     png!("mini_missile_14"),
     png!("mini_missile_15"),
 ];
-const SLUG: [&[u8]; DIRECTIONS] = [
+const SLUG: [&str; DIRECTIONS] = [
     png!("slug_00"),
     png!("slug_01"),
     png!("slug_02"),
@@ -638,7 +517,7 @@ const SLUG: [&[u8]; DIRECTIONS] = [
 ];
 
 /// Flames that freeze, going out.
-const CRYO: [[&[u8]; 3]; 4] = [
+const CRYO: [[&str; 3]; 4] = [
     [png!("cryo_0"), png!("cryo_medium_0"), png!("cryo_large_0")],
     [png!("cryo_1"), png!("cryo_medium_1"), png!("cryo_large_1")],
     [png!("cryo_2"), png!("cryo_medium_2"), png!("cryo_large_2")],
@@ -646,7 +525,7 @@ const CRYO: [[&[u8]; 3]; 4] = [
 ];
 
 /// A lick of fire, burning out, at each of its sizes.
-const FIRE: [[&[u8]; 3]; 4] = [
+const FIRE: [[&str; 3]; 4] = [
     [png!("fire_0"), png!("fire_medium_0"), png!("fire_large_0")],
     [png!("fire_1"), png!("fire_medium_1"), png!("fire_large_1")],
     [png!("fire_2"), png!("fire_medium_2"), png!("fire_large_2")],
@@ -654,7 +533,7 @@ const FIRE: [[&[u8]; 3]; 4] = [
 ];
 
 /// What stands for each [`Ailment`].
-const AILMENTS: [&[u8]; Ailment::ALL.len()] = [
+const AILMENTS: [&str; Ailment::ALL.len()] = [
     png!("ailment_burn"),
     png!("ailment_chill"),
     png!("ailment_stun"),
@@ -662,7 +541,7 @@ const AILMENTS: [&[u8]; Ailment::ALL.len()] = [
 ];
 
 /// What stands for each [`Perk`].
-const PERKS: [&[u8]; Perk::ALL.len()] = [
+const PERKS: [&str; Perk::ALL.len()] = [
     png!("perk_seeking"),
     png!("perk_ricochet"),
     png!("perk_piercing"),
@@ -674,10 +553,10 @@ const PERKS: [&[u8]; Perk::ALL.len()] = [
 ];
 
 /// What stands for each ship's own weapon.
-const OWN_WEAPONS: [&[u8]; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
+const OWN_WEAPONS: [&str; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
 
 /// The capsule each of [`WeaponType::PICKUPS`] comes in.
-const WEAPONS: [&[u8]; WeaponType::PICKUPS.len()] = [
+const WEAPONS: [&str; WeaponType::PICKUPS.len()] = [
     png!("pickup_scatter"),
     png!("pickup_flare"),
     png!("pickup_missiles"),
@@ -692,10 +571,10 @@ pub struct Theme {
     edge:     Color,
     loose:    bool,
     planet:   (f32, f32),
-    nebula:   &'static [u8],
-    scenery:  &'static [u8],
-    small:    [&'static [u8]; SMALL_ROCKS],
-    large:    [&'static [u8]; LARGE_ROCKS],
+    nebula:   &'static str,
+    scenery:  &'static str,
+    small:    [&'static str; SMALL_ROCKS],
+    large:    [&'static str; LARGE_ROCKS],
 }
 
 /// The sectors of the galaxy, in the order they are fought through.
@@ -757,18 +636,72 @@ pub fn theme_of(wave: u32) -> usize {
     (wave.saturating_sub(1) / BOSS_EVERY) as usize % THEMES.len()
 }
 
-/// A loaded image, and the size it is drawn at.
+/// Every picture the game is drawn with, each sheet an image and where each
+/// of its pictures lies in it, a line `name x y width height` for each. The
+/// letters of the font lie in a sheet of their own, as [`font::letter_cell`]
+/// says.
+const SHEETS: [(&[u8], &str); 20] = [
+    sheet!("ships"),
+    sheet!("enemies"),
+    sheet!("serpent"),
+    sheet!("hud"),
+    sheet!("relics"),
+    sheet!("effects"),
+    sheet!("sector_0"),
+    sheet!("sector_1"),
+    sheet!("sector_2"),
+    sheet!("sector_3"),
+    sheet!("sector_4"),
+    sheet!("nebula_0"),
+    sheet!("nebula_1"),
+    sheet!("nebula_2"),
+    sheet!("nebula_3"),
+    sheet!("nebula_4"),
+    sheet!("stars_far"),
+    sheet!("stars_near"),
+    sheet!("darkness"),
+    sheet!("debris"),
+];
+const FONT_SHEET: &[u8] = include_bytes!("../assets/atlas/font.png");
+
+/// Which of the [`SHEETS`] the picture `name` is in, and where in it.
+fn find(name: &str) -> (usize, TextureRegion) {
+    SHEETS
+        .iter()
+        .enumerate()
+        .find_map(|(sheet, (_, places)): (usize, &(&[u8], &str))| {
+            places.lines().find_map(|line: &str| {
+                let mut fields = line.split(' ');
+                (fields.next() == Some(name)).then(|| {
+                    let mut number = || -> u32 { fields.next().and_then(|f: &str| f.parse().ok()).unwrap_or(0) };
+                    (sheet, TextureRegion::new(number(), number(), number(), number()))
+                })
+            })
+        })
+        .unwrap_or_else(|| panic!("no picture called {name} in any sheet"))
+}
+
+/// A loaded image, the part of it to draw, and the size it is drawn at.
 pub struct Sprite {
     pub texture: TextureId,
+    pub region:  TextureRegion,
     pub size:    Vec2,
 }
 
 impl Sprite {
-    fn load(ctx: &mut dyn GameContext<Action>, png: &[u8]) -> Self {
+    /// The part `region` of `texture`, a pixel of it for each of the game's.
+    fn cut(texture: TextureId, region: TextureRegion) -> Self {
         Self {
-            texture: ctx.load_texture(png),
-            size:    png_size(png) * PIXEL,
+            texture,
+            region,
+            size: Vec2::new(region.width as f32, region.height as f32) * PIXEL,
         }
+    }
+
+    /// All of an image made up as the game goes.
+    fn load(ctx: &mut dyn GameContext<Action>, png: &[u8]) -> Self {
+        let size: Vec2 = png_size(png);
+        Self::cut(ctx.load_texture(png), TextureRegion::new(0, 0, size.x as u32, size.y as u32))
     }
 }
 
@@ -781,6 +714,27 @@ pub struct Font {
 }
 
 impl Font {
+    fn load(ctx: &mut dyn GameContext<Action>) -> Self {
+        let texture: TextureId = ctx.load_texture(FONT_SHEET);
+        let face = |style: Style, letters: &[char]| -> Vec<Option<Sprite>> {
+            (0..128_u8)
+                .map(|code: u8| {
+                    let c: char = char::from(code);
+                    letters
+                        .contains(&c)
+                        .then(|| Sprite::cut(texture, font::letter_cell(style, c)))
+                })
+                .collect()
+        };
+        Self {
+            large: face(Style::Small, &LARGE_FONT),
+            tiny:  face(Style::Tiny, &TINY_FONT),
+            rows:  (1..32)
+                .map(|bits: u8| Sprite::cut(texture, font::row_cell(bits)))
+                .collect(),
+        }
+    }
+
     /// The picture of `c` in the face of `style`, if it has one with any dots.
     pub fn letter(&self, style: Style, c: char) -> Option<&Sprite> {
         let face: &[Option<Sprite>] = if style == Style::Tiny { &self.tiny } else { &self.large };
@@ -794,19 +748,16 @@ impl Font {
     }
 }
 
-/// The pictures of a face's letters, by their codes.
-fn letters(files: &[(char, &[u8])], one: &mut impl FnMut(&[u8]) -> Sprite) -> Vec<Option<Sprite>> {
-    let mut face: Vec<Option<Sprite>> = (0..128).map(|_: usize| None).collect();
-    for &(c, png) in files {
-        face[c as usize] = Some(one(png));
-    }
-    face
-}
-
 /// The width and height a PNG's header gives.
 fn png_size(png: &[u8]) -> Vec2 {
     let field = |at: usize| -> f32 { u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as f32 };
     Vec2::new(field(16), field(20))
+}
+
+/// The width and height of the picture `name`, in its own pixels.
+fn picture_size(name: &str) -> Vec2 {
+    let (_, region): (usize, TextureRegion) = find(name);
+    Vec2::new(region.width as f32, region.height as f32)
 }
 
 /// Somewhere to fight, all loaded. `loose` is whether its rocks drift rather than
@@ -823,9 +774,8 @@ pub struct Place {
 
 impl Place {
     /// A sector of known space.
-    fn known(theme: &Theme, ctx: &mut dyn GameContext<Action>) -> Self {
+    fn known(theme: &Theme, mut one: impl FnMut(&str) -> Sprite) -> Self {
         let (x, y): (f32, f32) = theme.planet;
-        let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
         Self {
             edge:    theme.edge,
             loose:   theme.loose,
@@ -839,8 +789,8 @@ impl Place {
 
     /// Wherever `seed` leads to.
     fn beyond(seed: u64, ctx: &mut dyn GameContext<Action>) -> Self {
-        let sizes: [(usize, usize); EnemyKind::ALL.len()] = ENEMIES.map(|pngs: [&[u8]; 3]| {
-            let size: Vec2 = png_size(pngs[0]);
+        let sizes: [(usize, usize); EnemyKind::ALL.len()] = ENEMIES.map(|names: [&str; 3]| {
+            let size: Vec2 = picture_size(names[0]);
             (size.x as usize, size.y as usize)
         });
         let scene: Scene = Scene::new(seed, &sizes);
@@ -910,36 +860,42 @@ pub struct Art {
 
 impl Art {
     pub fn load(ctx: &mut dyn GameContext<Action>) -> Self {
-        let places: Vec<Place> = THEMES.iter().map(|theme: &Theme| Place::known(theme, ctx)).collect();
-        let mut one = |png: &[u8]| -> Sprite { Sprite::load(ctx, png) };
+        let sheets: Vec<TextureId> = SHEETS
+            .iter()
+            .map(|(png, _): &(&[u8], &str)| ctx.load_texture(png))
+            .collect();
+        let mut one = |name: &str| -> Sprite {
+            let (sheet, region): (usize, TextureRegion) = find(name);
+            Sprite::cut(sheets[sheet], region)
+        };
+        let places: Vec<Place> = THEMES
+            .iter()
+            .map(|theme: &Theme| Place::known(theme, &mut one))
+            .collect();
 
         Self {
-            ships: SHIPS.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
+            ships: SHIPS.map(|names: [&str; DIRECTIONS]| names.map(&mut one).into()).into(),
             mini_missile: MINI_MISSILE.map(&mut one).into(),
             slug: SLUG.map(&mut one).into(),
-            cryo: CRYO.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            cryo: CRYO.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             shield: one(png!("shield")),
             repair: one(png!("icon_repair")),
             ammo: one(png!("icon_ammo")),
-            enemies: ENEMIES.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            enemies: ENEMIES.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             icons: ICONS.map(&mut one).into(),
-            portal: PORTAL.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            portal: PORTAL.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             hole: HOLE.map(&mut one).into(),
             mine: MINE.map(&mut one).into(),
             rules: RULES.map(&mut one).into(),
             darkness: one(png!("darkness")),
-            font: Font {
-                large: letters(&LARGE_FONT, &mut one),
-                tiny:  letters(&TINY_FONT, &mut one),
-                rows:  FONT_ROWS.map(&mut one).into(),
-            },
+            font: Font::load(ctx),
             serpent: SERPENT_HEAD
                 .into_iter()
                 .chain(SERPENT_BODY)
                 .chain([SERPENT_TAIL])
-                .map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into())
+                .map(|names: [&str; DIRECTIONS]| names.map(&mut one).into())
                 .collect(),
-            relics: RELICS.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
+            relics: RELICS.map(|names: [&str; 4]| names.map(&mut one).into()).into(),
             pedestal: one(png!("relic_pedestal")),
             shaft: one(png!("relic_shaft")),
             places,
@@ -951,7 +907,7 @@ impl Art {
             debris: one(png!("debris")),
             orb: ORB.map(&mut one).into(),
             missile: MISSILE.map(&mut one).into(),
-            fire: FIRE.map(|pngs: [&[u8]; 3]| pngs.map(&mut one).into()).into(),
+            fire: FIRE.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             heal: one(png!("pickup_heal")),
             weapons: WEAPONS.map(&mut one).into(),
             own_weapons: OWN_WEAPONS.map(&mut one).into(),
@@ -1130,7 +1086,7 @@ mod tests {
     #[test]
     fn enemies_look_about_as_big_as_they_are() {
         for kind in EnemyKind::ALL {
-            let drawn: f32 = png_size(ENEMIES[kind as usize][0]).x * PIXEL;
+            let drawn: f32 = picture_size(ENEMIES[kind as usize][0]).x * PIXEL;
             assert!(
                 (drawn - kind.stats().size).abs() <= 3.0 * PIXEL,
                 "{kind:?} is drawn {drawn} wide"
@@ -1140,12 +1096,70 @@ mod tests {
 
     #[test]
     fn no_icon_is_too_big_for_its_place() {
-        for icon in ICONS
-            .into_iter()
-            .chain([png!("icon_repair") as &[u8], png!("icon_ammo")])
-        {
-            let size: Vec2 = png_size(icon);
+        for icon in ICONS.into_iter().chain([png!("icon_repair"), png!("icon_ammo")]) {
+            let size: Vec2 = picture_size(icon);
             assert!(size.x.max(size.y) <= ICON_PIXELS as f32, "{size:?}");
+        }
+    }
+
+    #[test]
+    fn every_picture_named_is_in_a_sheet_and_inside_it() {
+        let flat =
+            |rows: &[&[&'static str]]| -> Vec<&'static str> { rows.iter().flat_map(|r| r.iter().copied()).collect() };
+        let mut names: Vec<&str> = Vec::new();
+        names.extend(SHIPS.iter().flatten().copied().chain(ENEMIES.iter().flatten().copied()));
+        names.extend(
+            SERPENT_HEAD
+                .iter()
+                .chain(SERPENT_BODY.iter())
+                .flatten()
+                .copied()
+                .chain(SERPENT_TAIL),
+        );
+        names.extend(RELICS.iter().flatten().copied().chain(PORTAL.iter().flatten().copied()));
+        names.extend(CRYO.iter().chain(FIRE.iter()).flatten().copied());
+        names.extend(flat(&[
+            &ICONS,
+            &HOLE,
+            &MINE,
+            &RULES,
+            &GLOW,
+            &ORB,
+            &ASTEROID,
+            &MISSILE,
+            &MINI_MISSILE,
+            &SLUG,
+        ]));
+        names.extend(flat(&[&AILMENTS, &PERKS, &OWN_WEAPONS, &WEAPONS]));
+        for theme in &THEMES {
+            names.extend(
+                [theme.nebula, theme.scenery]
+                    .into_iter()
+                    .chain(theme.small)
+                    .chain(theme.large),
+            );
+        }
+        names.extend([
+            "shield",
+            "icon_repair",
+            "icon_ammo",
+            "darkness",
+            "relic_pedestal",
+            "relic_shaft",
+            "stars_far",
+            "stars_near",
+            "drone",
+            "debris",
+            "pickup_heal",
+        ]);
+        for name in names {
+            let (sheet, region): (usize, TextureRegion) = find(name);
+            let bounds: Vec2 = png_size(SHEETS[sheet].0);
+            assert!(region.width > 0 && region.height > 0, "{name}");
+            assert!(
+                (region.x + region.width) as f32 <= bounds.x && (region.y + region.height) as f32 <= bounds.y,
+                "{name} lies outside its sheet"
+            );
         }
     }
 

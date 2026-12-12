@@ -1,9 +1,36 @@
-use redixel::prelude::Vec2;
+use redixel::prelude::{TextureRegion, Vec2};
 
 use crate::{common::PIXEL, genesis::Picture};
 
 /// Rows in a letter of the larger face; the smaller one leaves the last blank.
 const ROWS: usize = 7;
+
+/// How the letters lie in the font's sheet: in rows of this many, by their
+/// codes from the space on, a pixel apart; the larger face, then the smaller,
+/// then the rows a letter of the larger face can have, by the bits lit in them.
+const SHEET_COLUMNS: u32 = 16;
+const TINY_TOP: u32 = 48;
+const ROWS_TOP: u32 = 84;
+
+/// Where the letter `c` of the face of `style` lies in the font's sheet.
+pub fn letter_cell(style: Style, c: char) -> TextureRegion {
+    let (columns, rows): (u32, u32) = (style.columns() as u32, style.rows() as u32);
+    let top: u32 = if style == Style::Tiny { TINY_TOP } else { 0 };
+    let index: u32 = (c as u32).saturating_sub(' ' as u32);
+    TextureRegion::new(
+        index % SHEET_COLUMNS * (columns + 1),
+        top + index / SHEET_COLUMNS * (rows + 1),
+        columns,
+        rows,
+    )
+}
+
+/// Where a row of a letter of the larger face, lit as `bits` say, lies in the
+/// font's sheet.
+pub fn row_cell(bits: u8) -> TextureRegion {
+    let index: u32 = u32::from(bits).saturating_sub(1);
+    TextureRegion::new(index % SHEET_COLUMNS * 6, ROWS_TOP + index / SHEET_COLUMNS * 2, 5, 1)
+}
 
 /// How text looks: which of the two faces, and how many game pixels each dot
 /// of it covers.
@@ -268,16 +295,36 @@ mod tests {
         }
     }
 
-    /// Where the picture of `c` in the face of `style` is kept.
-    fn letter_file(style: Style, c: char) -> String {
-        let face: &str = if style == Style::Tiny { "tiny" } else { "large" };
-        format!("{}/assets/font/{face}_{:02x}.png", env!("CARGO_MANIFEST_DIR"), c as u32)
+    /// Where the font's sheet is kept.
+    fn sheet_file() -> String {
+        format!("{}/assets/atlas/font.png", env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// Where the picture of a row of a letter of the larger face, lit as `bits`
-    /// says, is kept.
-    fn row_file(bits: u8) -> String {
-        format!("{}/assets/font/row_{bits:02}.png", env!("CARGO_MANIFEST_DIR"))
+    /// Every letter and every row, each where [`letter_cell`] and [`row_cell`]
+    /// say it lies.
+    fn sheet() -> Picture {
+        let (width, height): (usize, usize) = (96, 88);
+        let mut sheet: Picture = Picture {
+            width,
+            height,
+            pixels: vec![[0; 4]; width * height],
+        };
+        let mut paste = |picture: &Picture, cell: TextureRegion| {
+            assert_eq!((picture.width, picture.height), (cell.width as usize, cell.height as usize));
+            for y in 0..picture.height {
+                for x in 0..picture.width {
+                    let at: usize = (cell.y as usize + y) * width + cell.x as usize + x;
+                    sheet.pixels[at] = picture.pixels[y * picture.width + x];
+                }
+            }
+        };
+        for (style, c, picture) in letters() {
+            paste(&picture, letter_cell(style, c));
+        }
+        for bits in 1..32 {
+            paste(&row_picture(bits), row_cell(bits));
+        }
+        sheet
     }
 
     /// A row of `bits`, the leftmost dot in the highest of five.
@@ -304,27 +351,29 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes the font's files out anew from its bitmaps"]
-    fn write_the_font_files() {
-        for (style, c, picture) in letters() {
-            std::fs::write(letter_file(style, c), picture.png()).unwrap();
-        }
-        for bits in 1..32 {
-            std::fs::write(row_file(bits), row_picture(bits).png()).unwrap();
-        }
+    #[ignore = "writes the font's sheet out anew from its bitmaps"]
+    fn write_the_font_sheet() {
+        std::fs::write(sheet_file(), sheet().png()).unwrap();
     }
 
     #[test]
-    fn the_font_files_are_its_letters_dot_for_dot() {
-        for (style, c, picture) in letters() {
-            let file: Vec<u8> = std::fs::read(letter_file(style, c)).unwrap_or_default();
-            assert!(file == picture.png(), "{style:?} {c:?}");
-        }
-        for bits in 1..32 {
-            assert!(
-                std::fs::read(row_file(bits)).unwrap_or_default() == row_picture(bits).png(),
-                "{bits}"
-            );
+    fn the_font_sheet_is_its_letters_dot_for_dot() {
+        assert!(std::fs::read(sheet_file()).unwrap_or_default() == sheet().png());
+    }
+
+    #[test]
+    fn no_two_cells_of_the_font_sheet_overlap() {
+        let mut cells: Vec<TextureRegion> = letters()
+            .into_iter()
+            .map(|(style, c, _): (Style, char, Picture)| letter_cell(style, c))
+            .chain((1..32).map(row_cell))
+            .collect();
+        let overlap = |a: &TextureRegion, b: &TextureRegion| -> bool {
+            a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+        };
+        while let Some(cell) = cells.pop() {
+            assert!(cell.x + cell.width <= 96 && cell.y + cell.height <= 88, "{cell:?}");
+            assert!(cells.iter().all(|other: &TextureRegion| !overlap(&cell, other)), "{cell:?}");
         }
     }
 

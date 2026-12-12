@@ -303,7 +303,8 @@ impl<'a> Canvas<'a> {
 
     /// Draws a sprite stretched over a rectangle, from its top-left corner.
     pub fn image_at(&mut self, sprite: &Sprite, pos: Vec2, size: Vec2, tint: Color) {
-        self.ctx.draw_sprite_tinted(pos, size, sprite.texture, tint);
+        self.ctx
+            .draw_sprite_region(pos, size, sprite.texture, sprite.region, tint);
     }
 
     /// Draws a bar of which `fraction` is filled, from its top-left corner.
@@ -392,7 +393,8 @@ impl<'a> Canvas<'a> {
         let font: &Font = self.font;
         if let Some(letter) = font.letter(style, c) {
             let size: Vec2 = Vec2::new(style.columns() as f32, style.rows() as f32) * style.dot();
-            self.ctx.draw_sprite_tinted(corner, size, letter.texture, color);
+            self.ctx
+                .draw_sprite_region(corner, size, letter.texture, letter.region, color);
         }
     }
 
@@ -401,7 +403,8 @@ impl<'a> Canvas<'a> {
     pub fn letter_row(&mut self, bits: u8, corner: Vec2, size: Vec2, color: Color) {
         let font: &Font = self.font;
         if let Some(row) = font.row(bits) {
-            self.ctx.draw_sprite_tinted(corner, size, row.texture, color);
+            self.ctx
+                .draw_sprite_region(corner, size, row.texture, row.region, color);
         }
     }
 }

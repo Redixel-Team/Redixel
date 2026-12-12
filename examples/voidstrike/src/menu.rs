@@ -635,11 +635,7 @@ pub fn draw_relics(
         let glow: f32 = if chosen { 1.0 } else { 0.4 };
         canvas.sized(&art.glow, float, 170.0, opaque(tint).with_alpha(0.35 * glow * shown));
         if chosen {
-            for k in 0..10 {
-                let spin: f32 = time * 1.6 + k as f32 * std::f32::consts::TAU / 10.0;
-                let orbit: Vec2 = float + Vec2::new(spin.cos() * 70.0, spin.sin() * 22.0 + 8.0);
-                canvas.sized(&art.glow, orbit, 20.0, opaque(tint).lerp(Color::WHITE, 0.4));
-            }
+            draw_orbit(canvas, art, (float, tint), time, false);
             for k in 0..8 {
                 let rise: f32 = (time * 0.35 + k as f32 * 0.37).fract();
                 let mote: Vec2 = Vec2::new(middle + ((k as f32 * 2.3).sin() * 40.0), stand.y - rise * 170.0);
@@ -649,6 +645,11 @@ pub fn draw_relics(
         canvas.blend(Blend::Alpha);
         canvas.image(&art.pedestal, stand, 1.0, Color::WHITE.with_alpha(shown));
         canvas.image(art.relic(*relic, time, chosen), float, 2.0, Color::WHITE.with_alpha(shown));
+        if chosen {
+            canvas.blend(Blend::Additive);
+            draw_orbit(canvas, art, (float, tint), time, true);
+            canvas.blend(Blend::Alpha);
+        }
 
         let name: Color = if chosen {
             opaque(tint)
@@ -657,15 +658,28 @@ pub fn draw_relics(
         };
         canvas.text_centered(relic.name(), middle, corner.y + 232.0, Style::Medium, name);
         let owner: &str = relic.ship().map_or("ANY SHIP", Ship::name);
-        canvas.text_centered(owner, middle, corner.y + 268.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
+        canvas.text_centered(owner, middle, corner.y + 280.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
         let words: Color = if chosen {
             Color::WHITE
         } else {
             DIM.lerp(Color::WHITE, 0.5)
         };
-        canvas.text_centered(relic.description(), middle, corner.y + 290.0, Style::Fine, words);
+        canvas.text_centered(relic.description(), middle, corner.y + 304.0, Style::Fine, words);
     }
     canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 560.0, Style::Fine, DIM);
+}
+
+/// Draws the half of the sparks circling a chosen relic that is in `front` of
+/// it, or the half behind it.
+fn draw_orbit(canvas: &mut Canvas, art: &Art, (center, tint): (Vec2, Rgb), time: f32, front: bool) {
+    for k in 0..10 {
+        let spin: f32 = time * 1.6 + k as f32 * std::f32::consts::TAU / 10.0;
+        if (spin.sin() >= 0.0) != front {
+            continue;
+        }
+        let orbit: Vec2 = center + Vec2::new(spin.cos() * 70.0, spin.sin() * 22.0);
+        canvas.sized(&art.glow, orbit, 20.0, opaque(tint).lerp(Color::WHITE, 0.4));
+    }
 }
 
 /// Where the relics a ship holds are listed on the pause screen, down both sides

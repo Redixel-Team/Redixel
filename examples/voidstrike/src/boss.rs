@@ -54,6 +54,12 @@ pub const SLAM_LOCK: f32 = 0.66;
 pub const SLAM_FALL: f32 = 0.86;
 pub const LEAP_HEIGHT: f32 = 520.0;
 
+/// How far a boss's jets of plasma reach, how long they take to flare up and to
+/// gutter out, and how fast they turn, in radians a second.
+pub const JET_LENGTH: f32 = 470.0;
+const JET_FLARE: f32 = 0.25;
+pub const JET_SPIN: f32 = 0.95;
+
 /// How big a safe spot is, and how far into its charge a ship has to be able
 /// to reach one, as a share of the charge.
 pub const ZONE_RADIUS: f32 = 100.0;
@@ -98,7 +104,7 @@ impl Attack {
             Attack::Miasma => (1.0, 0.0),
             Attack::Pull => (1.0, 1.2),
             Attack::Cataclysm => (3.5, 0.0),
-            Attack::Spiral => (0.6, 3.0),
+            Attack::Spiral => (0.9, 3.0),
             Attack::Barrage => (0.8, 0.0),
             Attack::Seekers => (0.7, 0.0),
             Attack::Slam => (1.7, 0.0),
@@ -146,21 +152,42 @@ impl Attack {
 }
 
 /// A move a boss is making: what it is, how long is `left` of the stage it is in,
-/// and whether that is the warning or the move itself.
+/// whether that is the warning or the move itself, and which way the boss was
+/// `facing` as it began.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cast {
     pub attack: Attack,
     pub left:   f32,
     pub active: bool,
+    pub facing: f32,
 }
 
 impl Cast {
-    pub fn new(attack: Attack) -> Self {
+    pub fn new(attack: Attack, facing: f32) -> Self {
         Self {
             attack,
             left: attack.timing().0,
             active: false,
+            facing,
         }
+    }
+
+    /// How long the move itself has gone on, once the warning is over.
+    pub fn elapsed(&self) -> f32 {
+        if self.active {
+            self.attack.timing().1 - self.left
+        } else {
+            0.0
+        }
+    }
+
+    /// How far out of a boss its jets of plasma reach: none while it gives
+    /// warning, flaring up, then guttering out at the end.
+    pub fn jet_length(&self) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        JET_LENGTH * (self.elapsed() / JET_FLARE).min(1.0) * (self.left / JET_FLARE).min(1.0)
     }
 
     /// Whether the boss making it is up in the air, out of reach, leaping.

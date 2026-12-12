@@ -121,6 +121,10 @@ const PULL_BLAST: f32 = 170.0;
 const PULL_DAMAGE: f32 = 22.0;
 /// How hard a cataclysm hits a ship caught outside the safe spots.
 const CATACLYSM_DAMAGE: f32 = 55.0;
+/// How close to a jet of plasma a ship gets burnt, and how badly each time.
+const JET_WIDTH: f32 = 30.0;
+const JET_HIT: f32 = 9.0;
+
 /// How fast the wall of fire from a cataclysm sweeps out.
 pub const SWEEP_SPEED: f32 = 1800.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
@@ -2948,6 +2952,26 @@ impl World {
         }
 
         self.step_sweeps(dt);
+        let jets: Vec<(Vec2, Vec2)> = self
+            .enemies
+            .iter()
+            .flat_map(|e: &Enemy| {
+                let length: f32 = e.cast.map_or(0.0, |c: Cast| c.jet_length());
+                e.jets()
+                    .into_iter()
+                    .map(move |(from, angle): (Vec2, f32)| (from, from + from_angle(angle) * length))
+            })
+            .filter(|&(from, to): &(Vec2, Vec2)| from != to)
+            .collect();
+        for pilot in 0..self.players.len() {
+            let ship: Vec2 = self.players[pilot].pos;
+            if jets
+                .iter()
+                .any(|&(from, to): &(Vec2, Vec2)| distance_to_segment(ship, from, to) < JET_WIDTH)
+            {
+                self.hurt_player(pilot, JET_HIT);
+            }
+        }
         let gathering: Vec<(Vec2, EnemyStats, f32)> = self
             .enemies
             .iter()
@@ -3953,6 +3977,26 @@ pub mod tests {
                 None => assert!(sheltered, "the fire went by"),
             }
             assert!(world.sweeps.is_empty() || world.sweeps[0].1 > 600.0);
+        }
+    }
+
+    #[test]
+    fn a_jet_of_plasma_burns_what_is_along_it_and_nothing_beside_it() {
+        for (aside, burnt) in [(0.0, true), (std::f32::consts::FRAC_PI_2, false)] {
+            let mut world: World = facing(EnemyKind::Warden, Attack::Spiral);
+            world.summon(EnemyKind::Behemoth, (None, None));
+            world.enemies[1].pos = Vec2::splat(CELL);
+            let gap: Vec2 = world.players[0].pos - world.enemies[0].pos;
+            world.players[0].pos = world.enemies[0].pos + from_angle(gap.y.atan2(gap.x) + aside) * 300.0;
+            world.enemies[0].cast = Some(Cast {
+                attack: Attack::Spiral,
+                left:   2.0,
+                active: true,
+                facing: gap.y.atan2(gap.x) - crate::boss::JET_SPIN,
+            });
+            world.players[0].invulnerable = 0.0;
+            world.step(DT, &PlayerInput::default());
+            assert_eq!(world.players[0].stats.taken > 0.0, burnt, "aside {aside}");
         }
     }
 

@@ -174,6 +174,9 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_bullet(canvas, art, bullet, world.time);
     }
     draw_sweeps(world, canvas, art, view, visible);
+    for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
+        draw_jets(canvas, art, boss, world.time);
+    }
     draw_weather(canvas, place.weather, view, visible, world.time);
     if world.fx.glare() > 0.0 {
         let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
@@ -247,6 +250,54 @@ fn fissures(boss: Vec2, charge: f32) -> impl Iterator<Item = (Vec2, f32, usize)>
         let away: f32 = 90.0 + along.sqrt() * 1500.0;
         (opened > 0.0).then(|| (boss + from_angle(angle) * away, opened, i))
     })
+}
+
+/// Draws the jets of plasma a boss spins: its nozzles glowing hotter and the
+/// way each will go flickering while it gives warning, then each jet roaring
+/// out, spattering where it ends.
+fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
+    const STRETCH: f32 = 52.0;
+    let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
+        return;
+    };
+    let hot: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.35);
+    let length: f32 = cast.jet_length();
+    for (k, (nozzle, angle)) in boss.jets().into_iter().enumerate() {
+        let dir: Vec2 = from_angle(angle);
+        if !cast.active {
+            let charge: f32 = cast.charge();
+            draw_glow(canvas, art, nozzle, 0.4 + 0.8 * charge, hot.with_alpha(0.4 + 0.5 * charge));
+            let blink: f32 = 0.2 + 0.25 * (time * 18.0 + k as f32).sin().abs();
+            for step in 1..7 {
+                let pos: Vec2 = nozzle + dir * (step as f32 * 70.0 * charge.max(0.3));
+                canvas.image(art.anim(Anim::Streak, 0.0, angle), pos, 1.0, hot.with_alpha(blink));
+            }
+            continue;
+        }
+        draw_glow(canvas, art, nozzle, 1.6, hot.with_alpha(0.9));
+        let outer: Color = opaque(boss.kind.stats().color).with_alpha(0.5);
+        let stretches: usize = (length / STRETCH) as usize;
+        for step in 0..stretches {
+            let along: f32 = step as f32 / stretches.max(1) as f32;
+            let pos: Vec2 = nozzle + dir * (STRETCH * (step as f32 + 0.5));
+            let frame: usize = (time * 20.0) as usize + step * 3 + k;
+            canvas.image(art.jet(frame + 1, angle), pos, 1.6 + 1.4 * along, outer);
+            canvas.image(art.jet(frame, angle), pos, 1.0 + 0.6 * along, hot);
+        }
+        for spark in 0..10 {
+            let life: f32 = (time * 2.2 + spark as f32 * 0.37 + k as f32 * 0.19).fract();
+            let start: f32 = length * (spark as f32 * 0.618).fract();
+            let side: f32 = if spark % 2 == 0 { 1.0 } else { -1.0 };
+            let drift: Vec2 = (dir + Vec2::new(-dir.y, dir.x) * side * 0.8) * (life * 120.0);
+            let streak: f32 = (dir.y + side * dir.x * 0.8).atan2(dir.x - side * dir.y * 0.8);
+            let pos: Vec2 = nozzle + dir * start + drift;
+            canvas.image(art.anim(Anim::Streak, 0.0, streak), pos, 1.0, hot.with_alpha(1.0 - life));
+        }
+        if length > 0.0 {
+            let tip: Vec2 = nozzle + dir * length;
+            canvas.image(art.looped(Loop::Splash, time, 16.0, k), tip, 2.0, hot);
+        }
+    }
 }
 
 /// Draws the walls of fire a cataclysm sends out: tongues of fire all along

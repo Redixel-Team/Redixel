@@ -865,6 +865,22 @@ impl Enemy {
         self.cast.is_some_and(|c: Cast| c.airborne())
     }
 
+    /// Where the jets of plasma of a boss spinning them come out and point:
+    /// one more for each phase, from two up, turning together.
+    pub fn jets(&self) -> Vec<(Vec2, f32)> {
+        let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
+            return Vec::new();
+        };
+        let arms: u32 = 1 + self.phase.clamp(1, 3);
+        let spin: f32 = cast.facing + crate::boss::JET_SPIN * cast.elapsed();
+        (0..arms)
+            .map(|i: u32| {
+                let angle: f32 = spin + TAU * i as f32 / arms as f32;
+                (self.pos + from_angle(angle) * (self.kind.stats().size * 0.45), angle)
+            })
+            .collect()
+    }
+
     /// Whether it is about to fade out of reach.
     pub fn flickering(&self) -> bool {
         self.phase_cycle()
@@ -1150,7 +1166,8 @@ impl Enemy {
             let known: usize = (self.phase as usize).clamp(1, self.attacks.len());
             let attack: Attack = self.attacks[self.casts as usize % known];
             self.casts += 1;
-            self.cast = Some(Cast::new(attack));
+            let toward: Vec2 = target - self.pos;
+            self.cast = Some(Cast::new(attack, toward.y.atan2(toward.x)));
             self.mark = target;
             intent.begun = Some(attack);
             return true;
@@ -1165,17 +1182,6 @@ impl Enemy {
                 let margin: Vec2 = Vec2::splat(self.kind.stats().size / 2.0);
                 let toward: Vec2 = (self.mark - self.pos) * (dt * 5.0).min(1.0);
                 self.pos = (self.pos + toward).max(margin).min(ARENA_SIZE - margin);
-            }
-        }
-        if cast.attack == Attack::Spiral && cast.active {
-            self.fire_timer -= dt;
-            if self.fire_timer <= 0.0 {
-                self.fire_timer = 0.08;
-                self.volley += 1;
-                let arms: u32 = 1 + self.phase.min(3);
-                intent
-                    .shots
-                    .extend(Self::radial(arms, self.volley as f32 * 0.33, 240.0));
             }
         }
         if cast.left > 0.0 {

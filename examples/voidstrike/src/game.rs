@@ -155,12 +155,11 @@ enum Phase {
     },
 }
 
-/// What a run flown alone is: the campaign, AETERNUM beyond it, or a boss rush.
+/// What a run flown alone is: the campaign, or AETERNUM beyond it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
     Campaign,
     Aeternum,
-    Rush,
 }
 
 impl Phase {
@@ -450,9 +449,8 @@ impl Voidstrike {
         match pick.filter(|p: &Pick| p.pressed).map(|p: Pick| p.item) {
             Some(0) => Phase::hangar(Run::Campaign),
             Some(1) => Phase::hangar(Run::Aeternum),
-            Some(2) => Phase::hangar(Run::Rush),
-            Some(3) => Phase::Multiplayer(Menu::new(0.0)),
-            Some(4) => Phase::options(Phase::Title(menu)),
+            Some(2) => Phase::Multiplayer(Menu::new(0.0)),
+            Some(3) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -953,7 +951,6 @@ impl Voidstrike {
             Some(0) if won => self.reward(ctx),
             Some(0) if self.hosting() => self.reopen(ctx),
             Some(0) => Phase::hangar(match () {
-                _ if self.world.rush => Run::Rush,
                 _ if self.world.voyage.is_some() => Run::Aeternum,
                 _ => Run::Campaign,
             }),
@@ -993,10 +990,6 @@ impl Voidstrike {
                 self.world = World::beyond(seed, ship);
                 Phase::Overture { age: 0.0 }
             }
-            Run::Rush => {
-                self.world = World::rush(seed, &[ship]);
-                Phase::Playing
-            }
             Run::Campaign => {
                 self.world = World::new(seed, ship, 1);
                 Phase::Playing
@@ -1005,7 +998,7 @@ impl Voidstrike {
     }
 
     fn next_wave(&mut self, ctx: &mut dyn GameContext<Action>) {
-        self.world.start_wave(self.world.next_wave());
+        self.world.start_wave(self.world.wave + 1);
         self.share_wave(ctx);
         if self.world.event == WaveEvent::Boss {
             self.sound(ctx, Sfx::Warning, 0.4);

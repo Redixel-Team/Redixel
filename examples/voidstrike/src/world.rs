@@ -545,12 +545,11 @@ pub struct Hazard {
     pub bolt:   bool,
 }
 
-/// What a run flown together is: the campaign, AETERNUM, or a boss rush.
+/// What a run flown together is: the campaign, or AETERNUM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RunMode {
     Campaign,
     Aeternum,
-    Rush,
 }
 
 impl RunMode {
@@ -558,7 +557,6 @@ impl RunMode {
         match self {
             RunMode::Campaign => "CAMPAIGN",
             RunMode::Aeternum => "AETERNUM",
-            RunMode::Rush => "BOSS RUSH",
         }
     }
 
@@ -566,8 +564,7 @@ impl RunMode {
     pub fn next(self) -> Self {
         match self {
             RunMode::Campaign => RunMode::Aeternum,
-            RunMode::Aeternum => RunMode::Rush,
-            RunMode::Rush => RunMode::Campaign,
+            RunMode::Aeternum => RunMode::Campaign,
         }
     }
 }
@@ -619,7 +616,6 @@ pub struct World {
     pub time:               f32,
     pub wave_time:          f32,
     pub demo:               bool,
-    pub rush:               bool,
     pub(crate) flow:        FlowField,
     queue:                  Vec<EnemyKind>,
     pub(crate) combo:       u32,
@@ -656,26 +652,6 @@ impl World {
         match mode {
             RunMode::Campaign => Self::crew(seed, ships, 1),
             RunMode::Aeternum => Self::beyond_crew(seed, ships),
-            RunMode::Rush => Self::rush(seed, ships),
-        }
-    }
-
-    /// Sets up a boss rush: one boss after another, the campaign's first, then
-    /// the twins and the leviathan, then bosses made up as it goes, until every
-    /// ship is down.
-    pub fn rush(seed: u64, ships: &[Ship]) -> Self {
-        let mut world: Self = Self::blank(seed, ships);
-        world.rush = true;
-        world.start_wave(BOSS_EVERY);
-        world
-    }
-
-    /// The wave after this one: the next boss's, in a boss rush.
-    pub fn next_wave(&self) -> u32 {
-        if self.rush {
-            self.wave + BOSS_EVERY
-        } else {
-            self.wave + 1
         }
     }
 
@@ -733,7 +709,6 @@ impl World {
             time: 0.0,
             wave_time: 0.0,
             demo: false,
-            rush: false,
             flow,
             queue: Vec::new(),
             combo: 0,
@@ -835,7 +810,7 @@ impl World {
 
     /// Whether there is a way to choose, now that the boss of a sector is down.
     pub fn at_crossroads(&self) -> bool {
-        self.event == WaveEvent::Boss && self.crossing.is_none() && !self.rush
+        self.event == WaveEvent::Boss && self.crossing.is_none()
     }
 
     /// The ways on from there.
@@ -940,19 +915,6 @@ impl World {
         let common: Vec<EnemyKind> = roster.iter().copied().filter(|k: &EnemyKind| !k.is_boss()).collect();
         for _ in 0..if common.is_empty() { 0 } else { extra } {
             roster.push(common[self.rng.index(common.len())]);
-        }
-        if self.rush {
-            let late: Option<EnemyKind> = match wave / BOSS_EVERY {
-                6 => Some(EnemyKind::Twin),
-                7 => Some(EnemyKind::Leviathan),
-                _ => None,
-            };
-            if let Some(kind) = late
-                && let Some(boss) = roster.iter_mut().find(|k: &&mut EnemyKind| k.is_boss())
-            {
-                *boss = kind;
-                self.guard = None;
-            }
         }
         self.risk_wave = std::mem::take(&mut self.risky);
         if self.risk_wave {
@@ -1134,7 +1096,7 @@ impl World {
 
     /// Whether the wave just cleared is the one that wins the game.
     pub fn victorious(&self) -> bool {
-        self.voyage.is_none() && !self.rush && self.wave == FINAL_WAVE && self.wave_cleared()
+        self.voyage.is_none() && self.wave == FINAL_WAVE && self.wave_cleared()
     }
 
     /// Rewards the wave just cleared, bringing back every wreck first.
@@ -3451,50 +3413,6 @@ pub mod tests {
         assert!(!known.at_crossroads());
         known.start_wave(6);
         assert!(known.crossing.is_none());
-    }
-
-    #[test]
-    fn a_boss_rush_brings_one_boss_after_another_without_end() {
-        let mut world: World = World::rush(5, &[Ship::Vanguard]);
-        let mut bosses: Vec<EnemyKind> = Vec::new();
-        for _ in 0..9 {
-            let boss: EnemyKind = world
-                .queue
-                .iter()
-                .copied()
-                .find(|k: &EnemyKind| k.is_boss())
-                .expect("no boss");
-            bosses.push(boss);
-            assert_eq!(world.event, WaveEvent::Boss);
-            assert!(!world.at_crossroads());
-            let next: u32 = world.next_wave();
-            assert_eq!(next, world.wave + BOSS_EVERY);
-            world.start_wave(next);
-        }
-        assert_eq!(
-            bosses[..7],
-            [
-                EnemyKind::Overlord,
-                EnemyKind::Hive,
-                EnemyKind::Reaper,
-                EnemyKind::Warden,
-                EnemyKind::Nemesis,
-                EnemyKind::Twin,
-                EnemyKind::Leviathan,
-            ]
-        );
-        assert!(world.guard.is_some(), "a made-up boss guards itself another way");
-
-        let mut world: World = World::rush(5, &[Ship::Vanguard]);
-        world.demo = true;
-        world.start_wave(FINAL_WAVE);
-        world.queue.clear();
-        world.portals.clear();
-        world.enemies.clear();
-        for _ in 0..240 {
-            world.step(DT, &PlayerInput::default());
-        }
-        assert!(world.wave_cleared() && !world.victorious());
     }
 
     #[test]

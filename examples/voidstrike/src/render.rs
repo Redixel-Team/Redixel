@@ -5,7 +5,7 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 use crate::{
     arena::{self, CELL},
     art::{Art, Loop, Place, Sprite},
-    boss::{Attack, CLOUD_LIFE, Cast, Cloud, LEAP_HEIGHT, SHELL_ARC, SLAM_CROUCH, SLAM_LOCK, Shell},
+    boss::{Attack, CLOUD_LIFE, Cast, Cloud, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -91,9 +91,8 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     draw_cataclysm(world, canvas, art, view, visible);
     for asteroid in &world.asteroids {
         let near: f32 = 1.0 - (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
-        let shadow: Vec2 = Vec2::new(30.0, 15.0) + Vec2::new(90.0, 45.0) * near;
         let tint: Color = Color::rgba(1.0, 1.0, 1.0, 0.3 + 0.6 * near);
-        canvas.image_at(&art.shadow, snapped(asteroid.pos - shadow / 2.0), shadow, tint);
+        canvas.sized(&art.shadow, asteroid.pos, 30.0 + 90.0 * near, tint);
     }
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -366,13 +365,8 @@ fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
     let pulse: f32 = 0.5 + 0.5 * (time * 3.0).sin();
     canvas.blend(Blend::Additive);
-    let beam: Vec2 = Vec2::new(art.shaft.size.x * 1.2, 420.0);
-    canvas.image_at(
-        &art.shaft,
-        beacon.pos - Vec2::new(beam.x / 2.0, beam.y),
-        beam,
-        CORE.with_alpha(0.35 + 0.15 * pulse),
-    );
+    let beam: Vec2 = beacon.pos - Vec2::Y * (art.shaft.size.y / 2.0);
+    canvas.image(&art.shaft, beam, 1.0, CORE.with_alpha(0.35 + 0.15 * pulse));
     draw_glow(canvas, art, beacon.pos, 1.6 + 0.3 * pulse, CORE.with_alpha(0.4));
     let shield: f32 = BEACON_SIZE * 2.4 / art.looped(Loop::Dome, 0.0, 1.0, 0).size.x;
     canvas.image(
@@ -384,12 +378,8 @@ fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     canvas.blend(Blend::Alpha);
     canvas.image(&art.pedestal, beacon.pos + Vec2::Y * (BEACON_SIZE * 0.35), 1.0, Color::WHITE);
     canvas.blend(Blend::Additive);
-    canvas.image(
-        art.anim(Anim::Nova, 0.0, 0.0),
-        beacon.pos,
-        0.35 + 0.08 * pulse,
-        CORE.lerp(Color::WHITE, 0.5),
-    );
+    let core: &Sprite = art.looped(Loop::Splash, time, 8.0, 0);
+    canvas.image(core, beacon.pos, 2.0, CORE.lerp(Color::WHITE, 0.3 + 0.3 * pulse));
     canvas.blend(Blend::Alpha);
     let bar: Vec2 = Vec2::new(BEACON_SIZE * 1.4, 2.0 * PIXEL);
     let corner: Vec2 = snapped(beacon.pos - Vec2::new(bar.x / 2.0, BEACON_SIZE * 0.9));
@@ -508,23 +498,12 @@ fn draw_leap(canvas: &mut Canvas, art: &Art, enemy: &Enemy, (sprite, tint): (&Sp
     let size: f32 = enemy.kind.stats().size;
     let up: f32 = cast.height() / LEAP_HEIGHT;
     let ground: Vec2 = enemy.pos + Vec2::Y * (size * 0.3);
-    let shadow: Vec2 = Vec2::new(size * 1.2, size * 0.55) * (1.0 - 0.45 * up);
-    canvas.image_at(
-        &art.shadow,
-        snapped(ground - shadow / 2.0),
-        shadow,
-        Color::rgba(1.0, 1.0, 1.0, 0.8 - 0.4 * up),
-    );
-
-    let squat: f32 = if cast.airborne() {
-        0.0
-    } else {
-        (cast.charge() / SLAM_CROUCH).min(1.0)
-    };
-    let grown: Vec2 = sprite.size * (1.0 + 0.9 * up);
-    let drawn: Vec2 = Vec2::new(grown.x * (1.0 + 0.2 * squat), grown.y * (1.0 - 0.25 * squat));
-    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height());
-    canvas.image_at(sprite, snapped(feet - Vec2::new(drawn.x / 2.0, drawn.y)), drawn, tint);
+    let shadow: Color = Color::rgba(1.0, 1.0, 1.0, 0.8 - 0.4 * up);
+    canvas.sized(&art.shadow, ground, size * 1.2 * (1.0 - 0.45 * up), shadow);
+    let crouch: f32 = if cast.airborne() { 0.0 } else { PIXEL * 2.0 };
+    let grown: f32 = if up > 0.35 { 2.0 } else { 1.0 };
+    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height() + crouch);
+    canvas.image(sprite, feet - Vec2::Y * (sprite.size.y * grown / 2.0), grown, tint);
 }
 
 /// Draws twins bound to each other, and where one that went down is coming back.
@@ -622,13 +601,7 @@ fn draw_shell(canvas: &mut Canvas, art: &Art, shell: &Shell, time: f32) {
     let height: f32 = 4.0 * SHELL_ARC * along * (1.0 - along);
     let mark: Color = Color::rgba(0.55, 0.9, 0.3, 0.4 + 0.5 * along);
     canvas.image(art.looped(Loop::Reticle, time, 6.0, 0), shell.to, 1.5, mark);
-    let shadow: Vec2 = Vec2::new(36.0, 18.0) * (0.6 + 0.6 * along);
-    canvas.image_at(
-        &art.shadow,
-        snapped(ground - shadow / 2.0),
-        shadow,
-        Color::rgba(1.0, 1.0, 1.0, 0.7),
-    );
+    canvas.sized(&art.shadow, ground, 36.0 * (0.6 + 0.6 * along), Color::rgba(1.0, 1.0, 1.0, 0.7));
     let spin: usize = (time * 14.0) as usize + (shell.to.x as usize % 4);
     canvas.image(
         art.looped(Loop::Canister, spin as f32, 1.0, 0),
@@ -769,7 +742,7 @@ fn draw_tether(canvas: &mut Canvas, art: &Art, (from, to): (Vec2, Vec2), color: 
     for step in 0..stretches {
         let pos: Vec2 = from + gap * ((step as f32 + 0.5) / stretches as f32);
         let frame: usize = (time * 16.0) as usize + step;
-        canvas.image(art.jet(frame, angle), pos, 1.2, color.with_alpha(0.55));
+        canvas.image(art.jet(frame, angle), pos, 2.0, color.with_alpha(0.4));
         canvas.image(art.jet(frame + 2, angle), pos, 0.6, Color::WHITE.with_alpha(0.8));
     }
     for (end, k) in [(from, 0), (to, 1)] {
@@ -1520,16 +1493,8 @@ fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
         );
     }
     draw_glow(canvas, art, nose, 0.3 + charge * 0.5 + beat * 0.2, color.with_alpha(0.7));
-    let star: f32 = 0.15 + 0.3 * charge + 0.08 * beat;
-    canvas.image(
-        art.anim(Anim::Nova, 0.0, 0.0),
-        nose,
-        star,
-        Color::WHITE.with_alpha(0.6 + 0.4 * charge),
-    );
-    if full {
-        canvas.image(art.looped(Loop::Splash, time, 18.0, pilot), nose, 1.5, hot);
-    }
+    let star: &Sprite = art.looped(Loop::Splash, time, 6.0 + 18.0 * charge, pilot);
+    canvas.image(star, nose, if full { 2.0 } else { 1.0 }, hot.with_alpha(0.5 + 0.5 * charge));
 }
 
 /// Draws the flash of a shot just fired.
@@ -1591,15 +1556,7 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     match bullet.weapon {
         _ if bullet.well => {
             draw_glow(canvas, art, bullet.pos, 2.0, color.with_alpha(0.3));
-            canvas.image(
-                art.looped(Loop::Accretion, time, 16.0, 0),
-                bullet.pos,
-                0.7,
-                Color::WHITE.with_alpha(0.9),
-            );
-            canvas.blend(Blend::Alpha);
-            canvas.image(art.hole(time), bullet.pos, 0.45, Color::WHITE);
-            canvas.blend(Blend::Additive);
+            canvas.sized(art.portal(time * 2.0), bullet.pos, PORTAL_SIZE, color);
         }
         WeaponType::Flare if bullet.charged => draw_fireball(canvas, art, bullet, time),
         WeaponType::Flare => {

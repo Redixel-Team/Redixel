@@ -387,13 +387,9 @@ impl World {
         let growth: f32 = if charge >= 1.0 { CHARGE_FULL_BONUS } else { charge };
         let weapon: WeaponType = self.players[pilot].weapon();
         let nose: Vec2 = self.muzzle(pilot);
-        self.fx.spawn_flip(
-            crate::effects::Anim::Nova,
-            nose,
-            Vec2::ZERO,
-            0.35 + 0.35 * charge,
-            (255, 255, 255),
-        );
+        let flash: f32 = if charge >= 1.0 { 3.0 } else { 2.0 };
+        self.fx
+            .spawn_flip(crate::effects::Anim::Impact, nose, Vec2::ZERO, flash, weapon.color());
         self.fx.spawn_wave(nose, 60.0 + 120.0 * charge, 0.3, weapon.color());
         let multiplier: f32 = (self.weapon_multiplier(pilot, weapon) + self.players[pilot].loadout.charged_bonus())
             * self.players[pilot].share(Flaw::Power);

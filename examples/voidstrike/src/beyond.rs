@@ -201,7 +201,9 @@ pub fn draw_routes(
             .collect();
         for (k, ship) in voters.into_iter().enumerate() {
             let spot: Vec2 = corner(way) + Vec2::new(30.0 + k as f32 * 39.0, -21.0);
-            canvas.image(art.ship(ship, -std::f32::consts::FRAC_PI_2), spot, VOTE_SCALE, Color::WHITE);
+            let sprite: &crate::art::Sprite = art.ship(ship, -std::f32::consts::FRAC_PI_2);
+            let size: Vec2 = sprite.size * VOTE_SCALE;
+            canvas.image_at(sprite, crate::view::snapped(spot - size / 2.0), size, Color::WHITE);
         }
     }
     if waiting {

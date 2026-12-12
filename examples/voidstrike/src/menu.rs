@@ -629,22 +629,16 @@ pub fn draw_relics(
         let float: Vec2 = Vec2::new(middle, corner.y + 92.0 - raised + bob - (1.0 - shown) * 40.0);
 
         canvas.blend(Blend::Additive);
-        let beam: Vec2 = Vec2::new(art.shaft.size.x * 1.6, stand.y - SHAFT_TOP);
         let light: f32 = if chosen { 0.22 + 0.06 * (time * 3.0).sin() } else { 0.07 };
         let shaft: Color = opaque(tint).lerp(Color::WHITE, 0.5).with_alpha(light * shown);
-        canvas.image_at(&art.shaft, Vec2::new(middle - beam.x / 2.0, SHAFT_TOP), beam, shaft);
+        canvas.image(&art.shaft, stand - Vec2::Y * (art.shaft.size.y / 2.0), 1.0, shaft);
         let glow: f32 = if chosen { 1.0 } else { 0.4 };
-        canvas.image(
-            &art.glow[art.glow.len() - 1],
-            float,
-            1.2,
-            opaque(tint).with_alpha(0.35 * glow * shown),
-        );
+        canvas.sized(&art.glow, float, 170.0, opaque(tint).with_alpha(0.35 * glow * shown));
         if chosen {
             for k in 0..10 {
                 let spin: f32 = time * 1.6 + k as f32 * std::f32::consts::TAU / 10.0;
                 let orbit: Vec2 = float + Vec2::new(spin.cos() * 70.0, spin.sin() * 22.0 + 8.0);
-                canvas.image(&art.glow[0], orbit, 0.5, opaque(tint).lerp(Color::WHITE, 0.4));
+                canvas.sized(&art.glow, orbit, 20.0, opaque(tint).lerp(Color::WHITE, 0.4));
             }
             for k in 0..8 {
                 let rise: f32 = (time * 0.35 + k as f32 * 0.37).fract();
@@ -654,8 +648,7 @@ pub fn draw_relics(
         }
         canvas.blend(Blend::Alpha);
         canvas.image(&art.pedestal, stand, 1.0, Color::WHITE.with_alpha(shown));
-        let size: f32 = if chosen { 2.0 } else { 1.6 };
-        canvas.image(art.relic(*relic, time, chosen), float, size, Color::WHITE.with_alpha(shown));
+        canvas.image(art.relic(*relic, time, chosen), float, 2.0, Color::WHITE.with_alpha(shown));
 
         let name: Color = if chosen {
             opaque(tint)
@@ -675,15 +668,11 @@ pub fn draw_relics(
     canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 560.0, Style::Fine, DIM);
 }
 
-/// Where the shafts of light over the relics to choose from start, under the
-/// headline.
-const SHAFT_TOP: f32 = 150.0;
-
 /// Where the relics a ship holds are listed on the pause screen, down both sides
 /// of the menu: how far in from each side, from how far down, and how far apart.
 const HELD_SIDE: f32 = 50.0;
 const HELD_TOP: f32 = 290.0;
-const HELD_SPACING: f32 = 70.0;
+const HELD_SPACING: f32 = 80.0;
 const HELD_WIDTH: f32 = 330.0;
 
 /// Draws the relics a ship holds, each with what it does, down both sides of the
@@ -697,15 +686,15 @@ pub fn draw_held_relics(canvas: &mut Canvas, art: &Art, relics: &[Relic], time: 
         };
         let top: f32 = HELD_TOP + (i / 2) as f32 * HELD_SPACING;
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
-        let icon: Vec2 = Vec2::new(left + 30.0, top + 26.0);
+        let icon: Vec2 = Vec2::new(left + 36.0, top + 30.0);
         canvas.blend(Blend::Additive);
-        canvas.image(&art.glow[art.glow.len() - 1], icon, 0.5, opaque(tint).with_alpha(0.3));
+        canvas.sized(&art.glow, icon, 80.0, opaque(tint).with_alpha(0.3));
         canvas.blend(Blend::Alpha);
-        canvas.image(art.relic(*relic, time + i as f32 * 0.4, true), icon, 0.7, Color::WHITE);
-        canvas.text(relic.name(), Vec2::new(left + 66.0, top + 6.0), Style::Fine, opaque(tint));
-        let words: Vec<String> = Style::Fine.wrap(relic.description(), HELD_WIDTH - 70.0);
+        canvas.image(art.relic(*relic, time + i as f32 * 0.4, true), icon, 1.0, Color::WHITE);
+        canvas.text(relic.name(), Vec2::new(left + 84.0, top + 8.0), Style::Fine, opaque(tint));
+        let words: Vec<String> = Style::Fine.wrap(relic.description(), HELD_WIDTH - 88.0);
         for (line, words) in words.iter().enumerate() {
-            let pos: Vec2 = Vec2::new(left + 66.0, top + 24.0 + line as f32 * 14.0);
+            let pos: Vec2 = Vec2::new(left + 84.0, top + 26.0 + line as f32 * 14.0);
             canvas.text(words, pos, Style::Fine, DIM.lerp(Color::WHITE, 0.5));
         }
     }

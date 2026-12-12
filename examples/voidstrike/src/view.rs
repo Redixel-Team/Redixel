@@ -273,9 +273,10 @@ impl<'a> Canvas<'a> {
         self.rect(snapped(center - Vec2::splat(size / 2.0)), Vec2::splat(size), color);
     }
 
-    /// Draws a sprite around its center, `scale` times its size.
+    /// Draws a sprite around its center, `scale` times its size to the nearest
+    /// whole number and at least once, so that its pixels cover whole ones.
     pub fn image(&mut self, sprite: &Sprite, center: Vec2, scale: f32, tint: Color) {
-        let size: Vec2 = sprite.size * scale;
+        let size: Vec2 = sprite.size * scale.round().max(1.0);
         self.image_at(sprite, snapped(center - size / 2.0), size, tint);
     }
 

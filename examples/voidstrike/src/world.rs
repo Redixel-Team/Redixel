@@ -63,7 +63,11 @@ const CLONE_LIFE: f32 = 9.0;
 const CLONE_SPREAD: f32 = 220.0;
 
 /// How long fire left by a boost burns, how far it reaches, and how hard.
-const EMBER_LIFE: f32 = 1.4;
+pub const EMBER_LIFE: f32 = 1.4;
+/// How far apart the void bursts along a phantom's rift are, and the color a
+/// bulwark's shockplate jolts with.
+const TEAR_STEP: f32 = 90.0;
+const SHOCK_COLOR: Rgb = (150, 200, 255);
 const EMBER_REACH: f32 = 46.0;
 const EMBER_DAMAGE: f32 = 70.0;
 /// How far around a boosting ship enemy shots are wiped out by a slipstream.
@@ -2046,8 +2050,9 @@ impl World {
                 })
                 .collect();
             for bullet in wiped {
+                let seed: f32 = self.rng.unit() * 100.0;
                 self.fx
-                    .spawn_spark(bullet.pos, bullet.vel * -0.3, self.ship_color(pilot), 0.3, 5.0);
+                    .spawn_spray(bullet.pos, -bullet.vel.normalise(), self.ship_color(pilot), seed);
             }
         }
     }
@@ -2343,6 +2348,7 @@ impl World {
         let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
         let mut rammed: f32 = 0.0;
         let shocks: bool = self.players[pilot].loadout.holds(Relic::Shockplate);
+        let mut jolted: Vec<Vec2> = Vec::new();
         let cover: f32 = if self.players[pilot].loadout.holds(Relic::Bastion) {
             GUARD_RADIUS * BASTION_REACH
         } else {
@@ -2355,8 +2361,9 @@ impl World {
                 if enemy.hurt(damage, pos) {
                     enemy.flash = 0.05;
                     enemy.slayer = pilot;
-                    if shocks {
+                    if shocks && enemy.stun <= 0.0 {
                         enemy.freeze();
+                        jolted.push(enemy.pos);
                     }
                     rammed += before - enemy.health.max(0.0);
                 }
@@ -2366,6 +2373,10 @@ impl World {
             }
         }
         self.credit(pilot, None, rammed);
+        for spot in jolted {
+            self.fx.spawn_beam(pos, spot, SHOCK_COLOR);
+            self.fx.spawn_wave(spot, 110.0, 0.3, SHOCK_COLOR);
+        }
 
         let reflects: bool = self.players[pilot].loadout.has(Upgrade::Mirror);
         let color: Rgb = self.ship_color(pilot);
@@ -2490,6 +2501,12 @@ impl World {
         }
         self.credit(pilot, None, dealt);
         self.fx.spawn_beam(from, to, self.ship_color(pilot));
+        let tears: usize = ((to - from).length() / TEAR_STEP) as usize;
+        for k in 1..tears {
+            let spot: Vec2 = from.lerp(to, k as f32 / tears as f32);
+            self.fx
+                .spawn_flip(Anim::Void, spot - Vec2::Y * 60.0, Vec2::ZERO, 1.0, (255, 255, 255));
+        }
     }
 
     fn step_decoys(&mut self, dt: f32) {

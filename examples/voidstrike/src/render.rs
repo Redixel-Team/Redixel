@@ -22,8 +22,8 @@ use crate::{
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
     world::{
-        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Hazard, Pickup, Player, REVIVE_RADIUS, Strike,
-        TWIN_REVIVAL, World,
+        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, EMBER_LIFE, HOLE_CORE, Hazard, Pickup, Player, REVIVE_RADIUS,
+        Strike, TWIN_REVIVAL, World,
     },
 };
 
@@ -631,23 +631,63 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         draw_pull(canvas, art, boss, world.time);
     }
     draw_twins(world, canvas);
-    for &(pos, life, _) in &world.embers {
-        let left: f32 = life / 1.4;
-        let flicker: f32 = 0.8 + 0.2 * (world.time * 30.0 + pos.x).sin();
-        canvas.disc(pos, 26.0 * left + 6.0, Color::rgba(1.0, 0.45, 0.1, 0.45 * left * flicker));
-        canvas.disc(pos, 12.0 * left + 3.0, Color::rgba(1.0, 0.85, 0.4, 0.6 * left));
+    for (k, &(pos, life, _)) in world.embers.iter().enumerate() {
+        let left: f32 = (life / EMBER_LIFE).clamp(0.0, 1.0);
+        draw_glow(canvas, art, pos, 0.5 + 0.5 * left, Color::rgba(1.0, 0.45, 0.1, 0.35 * left));
+        let flame: &Sprite = art.looped(Loop::Flame, world.time, 14.0, k);
+        canvas.image(
+            flame,
+            pos - Vec2::Y * (20.0 * left),
+            1.0 + left,
+            Color::WHITE.with_alpha(left.sqrt()),
+        );
     }
     for (a, b) in world.tethers() {
-        let (from, to): (Vec2, Vec2) = (world.players[a].pos, world.players[b].pos);
-        let pulse: f32 = 0.55 + 0.35 * (world.time * 9.0).sin();
-        canvas.line(from, to, 2.0 * PIXEL, opaque(world.ship_color(a)).with_alpha(pulse));
-        canvas.line(from, to, PIXEL, Color::WHITE.with_alpha(pulse));
+        draw_tether(
+            canvas,
+            art,
+            (world.players[a].pos, world.players[b].pos),
+            opaque(world.ship_color(a)),
+            world.time,
+        );
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
         draw_armor(canvas, enemy, world.time);
     }
     canvas.blend(Blend::Alpha);
+}
+
+/// Draws a tether between two allies: a beam of energy rolling along between
+/// them, a glow where it leaves each of them, and sparks flying off it.
+fn draw_tether(canvas: &mut Canvas, art: &Art, (from, to): (Vec2, Vec2), color: Color, time: f32) {
+    const STRETCH: f32 = 50.0;
+    let gap: Vec2 = to - from;
+    let angle: f32 = gap.y.atan2(gap.x);
+    let stretches: usize = (gap.length() / STRETCH).ceil() as usize;
+    for step in 0..stretches {
+        let pos: Vec2 = from + gap * ((step as f32 + 0.5) / stretches as f32);
+        let frame: usize = (time * 16.0) as usize + step;
+        canvas.image(art.jet(frame, angle), pos, 1.2, color.with_alpha(0.55));
+        canvas.image(art.jet(frame + 2, angle), pos, 0.6, Color::WHITE.with_alpha(0.8));
+    }
+    for (end, k) in [(from, 0), (to, 1)] {
+        draw_glow(canvas, art, end, 0.8, color.with_alpha(0.6));
+        canvas.image(art.looped(Loop::Splash, time, 14.0, k), end, 1.0, color.lerp(Color::WHITE, 0.4));
+    }
+    for spark in 0..6 {
+        let life: f32 = (time * 2.5 + spark as f32 * 0.41).fract();
+        let side: f32 = if spark % 2 == 0 { 1.0 } else { -1.0 };
+        let normal: Vec2 = Vec2::new(-gap.y, gap.x).normalise() * side;
+        let pos: Vec2 = from + gap * (spark as f32 * 0.618).fract() + normal * (life * 40.0);
+        let heading: f32 = normal.y.atan2(normal.x);
+        canvas.image(
+            art.anim(Anim::Streak, 0.0, heading),
+            pos,
+            1.0,
+            Color::WHITE.with_alpha(1.0 - life),
+        );
+    }
 }
 
 /// Draws a black hole, and what it draws in from all around.
@@ -1166,6 +1206,52 @@ fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     }
 }
 
+/// How many pieces of scrap orbit a shielded ship, and how far out.
+const SCRAP_PIECES: usize = 5;
+const SCRAP_ORBIT: f32 = 44.0;
+
+/// Draws what a ship's relics make of it as it flies: a comet's head while a
+/// vanguard boosts trailing fire, red ghosts while kills drive it on, and a ghost
+/// of itself while it can warp again for free.
+fn draw_boons(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
+    let player: &Player = &world.players[pilot];
+    let (ship, color): (Ship, Color) = (player.loadout.ship, opaque(world.ship_color(pilot)));
+    let dir: Vec2 = from_angle(player.facing);
+    canvas.blend(Blend::Additive);
+    if player.boosting && player.loadout.holds(Relic::CometTrail) {
+        let flicker: f32 = 0.85 + 0.15 * (world.time * 30.0).sin();
+        draw_glow(canvas, art, player.pos, 1.4, Color::rgba(0.7, 0.85, 1.0, 0.6 * flicker));
+        for k in 1..7 {
+            let pos: Vec2 = player.pos - dir * (k as f32 * 16.0);
+            let fire: Color = Color::rgb(1.0, 0.85, 0.5).lerp(Color::rgb(1.0, 0.35, 0.1), k as f32 / 7.0);
+            canvas.image(
+                art.anim(Anim::Streak, 0.0, player.facing),
+                pos,
+                1.0,
+                fire.with_alpha(1.0 - k as f32 / 8.0),
+            );
+        }
+    }
+    if player.rush > 0.0 {
+        let blood: Color = Color::rgb(1.0, 0.2, 0.25);
+        draw_glow(canvas, art, player.pos, 1.0, blood.with_alpha(0.4));
+        for k in 1..4 {
+            let pos: Vec2 = player.pos - player.vel * (0.035 * k as f32);
+            canvas.image(art.ship(ship, player.facing), pos, 1.0, blood.with_alpha(0.45 / k as f32));
+        }
+    }
+    if player.echo > 0.0 {
+        let pulse: f32 = 0.5 + 0.5 * (world.time * 12.0).sin();
+        canvas.image(
+            art.ship(ship, player.facing),
+            player.pos - dir * 14.0,
+            1.0,
+            color.with_alpha(0.25 + 0.3 * pulse),
+        );
+    }
+    canvas.blend(Blend::Alpha);
+}
+
 fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     let player: &Player = &world.players[pilot];
     if player.absent {
@@ -1188,12 +1274,21 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
         let pulse: f32 = 0.75 + 0.2 * (world.time * 18.0).sin();
         canvas.image(&art.shield, player.pos, 1.0, color.with_alpha(pulse));
         if player.loadout.holds(Relic::Bastion) {
-            canvas.ring(player.pos, GUARD_RADIUS * BASTION_REACH, color.with_alpha(0.6 * pulse));
+            let wide: f32 = GUARD_RADIUS * BASTION_REACH * 2.0 / art.looped(Loop::Dome, 0.0, 1.0, 0).size.x;
+            canvas.blend(Blend::Additive);
+            let dome: &Sprite = art.looped(Loop::Dome, world.time, 6.0, pilot);
+            canvas.image(dome, player.pos, wide, color.lerp(Color::WHITE, 0.2).with_alpha(0.5 * pulse));
+            canvas.blend(Blend::Alpha);
         }
     }
     if player.aegis {
-        canvas.ring(player.pos, 39.0, color.with_alpha(0.7));
+        for k in 0..SCRAP_PIECES {
+            let spin: f32 = world.time * 2.4 + k as f32 * TAU / SCRAP_PIECES as f32;
+            let orbit: Vec2 = player.pos + from_angle(spin) * SCRAP_ORBIT;
+            canvas.image(art.scrap(world.time, k), orbit, 1.0, Color::WHITE);
+        }
     }
+    draw_boons(world, canvas, art, pilot);
     if player.energy < 1.0 {
         let pos: Vec2 = snapped(player.pos + Vec2::new(-PLAYER_SIZE, PLAYER_SIZE + 12.0));
         canvas.bar(pos, Vec2::new(2.0 * PLAYER_SIZE, PIXEL), player.energy, color);
@@ -1309,7 +1404,15 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     match bullet.weapon {
         _ if bullet.well => {
             draw_glow(canvas, art, bullet.pos, 2.0, color.with_alpha(0.3));
-            canvas.sized(art.portal(time * 2.0), bullet.pos, PORTAL_SIZE, color);
+            canvas.image(
+                art.looped(Loop::Accretion, time, 16.0, 0),
+                bullet.pos,
+                0.7,
+                Color::WHITE.with_alpha(0.9),
+            );
+            canvas.blend(Blend::Alpha);
+            canvas.image(art.hole(time), bullet.pos, 0.45, Color::WHITE);
+            canvas.blend(Blend::Additive);
         }
         WeaponType::Flare if bullet.charged => draw_fireball(canvas, art, bullet, time),
         WeaponType::Flare => {

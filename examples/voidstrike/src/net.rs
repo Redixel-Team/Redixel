@@ -294,7 +294,7 @@ pub struct HazardState {
     pub timer:  f32,
     pub lead:   f32,
     pub radius: f32,
-    pub bolt:   bool,
+    pub strike: crate::world::Strike,
 }
 
 /// What there is to see of an enemy.
@@ -476,7 +476,7 @@ impl World {
                     timer:  h.timer,
                     lead:   h.lead,
                     radius: h.radius,
-                    bolt:   h.bolt,
+                    strike: h.strike,
                 })
                 .collect(),
             decoys:      self.decoys.iter().map(|d: &Decoy| (point(d.pos), d.facing)).collect(),
@@ -617,7 +617,7 @@ impl World {
                 lead:   h.lead,
                 radius: h.radius,
                 damage: (0.0, 0.0),
-                bolt:   h.bolt,
+                strike: h.strike,
             })
             .collect();
         self.decoys = snapshot

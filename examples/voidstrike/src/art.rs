@@ -558,6 +558,28 @@ const FISSURE: [[&[u8]; 4]; 3] = [
     ],
 ];
 
+/// The same, torn open by a boss, void light pouring out.
+const RIFT: [[&[u8]; 4]; 3] = [
+    [
+        png!("fx_rift_0_0"),
+        png!("fx_rift_0_1"),
+        png!("fx_rift_0_2"),
+        png!("fx_rift_0_3"),
+    ],
+    [
+        png!("fx_rift_1_0"),
+        png!("fx_rift_1_1"),
+        png!("fx_rift_1_2"),
+        png!("fx_rift_1_3"),
+    ],
+    [
+        png!("fx_rift_2_0"),
+        png!("fx_rift_2_1"),
+        png!("fx_rift_2_2"),
+        png!("fx_rift_2_3"),
+    ],
+];
+
 /// A stretch of a plasma jet, a frame at a time, heading each of the ways a ship
 /// can.
 const JET: [[&[u8]; DIRECTIONS]; 4] = [
@@ -1046,6 +1068,7 @@ pub struct Art {
     crest:          Vec<Vec<Sprite>>,
     loops:          Vec<Vec<Sprite>>,
     fissure:        Vec<Vec<Sprite>>,
+    rift:           Vec<Vec<Sprite>>,
     jet:            Vec<Vec<Sprite>>,
     seeker:         Vec<Vec<Sprite>>,
     pub shadow:     Sprite,
@@ -1098,6 +1121,7 @@ impl Art {
                 CANISTER.map(&mut one).into(),
             ],
             fissure: FISSURE.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
+            rift: RIFT.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
             jet: JET.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             seeker: SEEKER.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             shadow: one(png!("fx_shadow")),
@@ -1171,9 +1195,11 @@ impl Art {
         &frames[((time.max(0.0) * fps) as usize + seed) % frames.len()]
     }
 
-    /// The `variant` of a crack in the ground, `open` of the way open, from 0 to 1.
-    pub fn fissure(&self, variant: usize, open: f32) -> &Sprite {
-        let frames: &[Sprite] = &self.fissure[variant % self.fissure.len()];
+    /// The `variant` of a crack in the ground, `open` of the way open, from 0 to 1:
+    /// glowing with fire, or with void light if `void`.
+    pub fn fissure(&self, void: bool, variant: usize, open: f32) -> &Sprite {
+        let shapes: &[Vec<Sprite>] = if void { &self.rift } else { &self.fissure };
+        let frames: &[Sprite] = &shapes[variant % shapes.len()];
         &frames[(open.clamp(0.0, 0.99) * frames.len() as f32) as usize]
     }
 

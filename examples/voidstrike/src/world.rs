@@ -106,13 +106,17 @@ const TWIN_RETURN: f32 = 0.5;
 /// Where a boss's slam lands, how wide, and how hard it hits a ship.
 const SLAM_RADIUS: f32 = 150.0;
 const SLAM_DAMAGE: f32 = 24.0;
-/// How many spots erupt around a ship in a boss's rifts, how far apart, how wide,
-/// how hard each hits, and how long after the one before.
-const RIFTS: usize = 5;
-const RIFT_SPREAD: f32 = 170.0;
+/// How many rifts a boss tears open in a chain towards a ship, at least how far
+/// apart, how far past the ship the chain runs, how far aside each strays, how
+/// wide each is, how hard it hits, and how long after the one before.
+const RIFTS: usize = 6;
+const RIFT_STEP: f32 = 130.0;
+const RIFT_PAST: f32 = 220.0;
+const RIFT_SWAY: f32 = 45.0;
 const RIFT_RADIUS: f32 = 95.0;
 const RIFT_DAMAGE: f32 = 18.0;
-const RIFT_STAGGER: f32 = 0.15;
+const RIFT_STAGGER: f32 = 0.16;
+const RIFT_COLOR: Rgb = (170, 90, 255);
 /// How far a boss's pull reaches, how fast it drags ships in, and how wide and
 /// how hard the blow after it is.
 const PULL_REACH: f32 = 900.0;
@@ -547,15 +551,24 @@ pub struct Blast {
     pub weapon:        Option<WeaponType>,
 }
 
-/// Somewhere about to be hit: by lightning if `bolt`, or else by what is left of an
-/// enemy. `lead` is how long the warning lasts in all.
+/// Somewhere about to be hit, by the `strike` it is. `lead` is how long the
+/// warning lasts in all.
 pub struct Hazard {
     pub pos:    Vec2,
     pub timer:  f32,
     pub lead:   f32,
     pub radius: f32,
     pub damage: (f32, f32),
-    pub bolt:   bool,
+    pub strike: Strike,
+}
+
+/// What is about to hit somewhere: lightning, what is left of an enemy going
+/// up, or a rift a boss tore open erupting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Strike {
+    Bolt,
+    Exhaust,
+    Rift,
 }
 
 /// What a run flown together is: the campaign, or AETERNUM.
@@ -1776,7 +1789,7 @@ impl World {
                 lead: STORM_WARNING,
                 radius: STORM_RADIUS,
                 damage: (STORM_DAMAGE.0, STORM_DAMAGE.1 * toughness(self.wave)),
-                bolt: true,
+                strike: Strike::Bolt,
             });
         }
     }
@@ -1788,12 +1801,26 @@ impl World {
 
         let due: Vec<Hazard> = self.hazards.extract_if(.., |h: &mut Hazard| h.timer <= 0.0).collect();
         for hazard in due {
-            let color: Rgb = if hazard.bolt { BOLT_COLOR } else { EXHAUST_COLOR };
-            if hazard.bolt {
-                for lean in [-60.0, 45.0] {
-                    self.fx
-                        .spawn_beam(hazard.pos + Vec2::new(lean, -760.0), hazard.pos, color);
+            let (color, burn): (Rgb, Burn) = match hazard.strike {
+                Strike::Bolt => (BOLT_COLOR, Burn::Fire),
+                Strike::Exhaust => (EXHAUST_COLOR, Burn::Fire),
+                Strike::Rift => (RIFT_COLOR, Burn::Dust),
+            };
+            match hazard.strike {
+                Strike::Bolt => {
+                    for lean in [-60.0, 45.0] {
+                        self.fx
+                            .spawn_beam(hazard.pos + Vec2::new(lean, -760.0), hazard.pos, color);
+                    }
                 }
+                Strike::Rift => {
+                    let big: f32 = hazard.radius / RIFT_RADIUS;
+                    let column: Vec2 = hazard.pos - Vec2::Y * (130.0 * big);
+                    self.fx
+                        .spawn_flip(Anim::Void, column, Vec2::ZERO, 2.0 * big, (255, 255, 255));
+                    self.fx.add_shake(6.0 * big);
+                }
+                Strike::Exhaust => {}
             }
             self.blasts.push(Blast {
                 pos: hazard.pos,
@@ -1802,7 +1829,7 @@ impl World {
                 player_damage: hazard.damage.0,
                 color,
                 owner: None,
-                burn: Burn::Fire,
+                burn,
                 weapon: None,
             });
         }
@@ -2660,7 +2687,7 @@ impl World {
         }
         for (id, pos, mark, begun, struck) in moves {
             if let Some(attack) = begun {
-                self.begin_move(mark, attack);
+                self.begin_move((pos, mark), attack);
             }
             if let Some(attack) = struck {
                 self.land_move(id, pos, attack);
@@ -2800,7 +2827,7 @@ impl World {
 
     /// Lays out what a boss's move `attack`, aimed at `mark`, warns of: the safe
     /// spots from a cataclysm, where a slam lands, or where rifts erupt.
-    fn begin_move(&mut self, mark: Vec2, attack: Attack) {
+    fn begin_move(&mut self, (from, mark): (Vec2, Vec2), attack: Attack) {
         let (lead, _): (f32, f32) = attack.timing();
         match attack {
             Attack::Cataclysm => {
@@ -2809,21 +2836,22 @@ impl World {
                 self.cue(Cue::Warning);
             }
             Attack::Rifts => {
-                let turn: f32 = self.rng.unit() * TAU;
+                let gap: Vec2 = mark - from;
+                let dir: Vec2 = gap.normalise();
+                let side: Vec2 = Vec2::new(-dir.y, dir.x);
+                let step: f32 = ((gap.length() + RIFT_PAST) / RIFTS as f32).max(RIFT_STEP);
                 for i in 0..RIFTS {
-                    let around: Vec2 = if i == 0 {
-                        Vec2::ZERO
-                    } else {
-                        from_angle(turn + TAU * i as f32 / (RIFTS - 1) as f32) * RIFT_SPREAD
-                    };
+                    let last: bool = i + 1 == RIFTS;
+                    let sway: f32 = (self.rng.unit() - 0.5) * 2.0 * RIFT_SWAY;
                     let timer: f32 = lead + RIFT_STAGGER * i as f32;
+                    let grow: f32 = if last { 1.6 } else { 1.0 };
                     self.hazards.push(Hazard {
-                        pos: mark + around,
+                        pos: from + dir * (step * (i + 1) as f32) + side * sway,
                         timer,
                         lead: timer,
-                        radius: RIFT_RADIUS,
-                        damage: (RIFT_DAMAGE, 0.0),
-                        bolt: false,
+                        radius: RIFT_RADIUS * grow,
+                        damage: (RIFT_DAMAGE * grow, 0.0),
+                        strike: Strike::Rift,
                     });
                 }
             }
@@ -3222,7 +3250,7 @@ impl World {
                 lead:   VOLATILE_FUSE,
                 radius: VOLATILE_RADIUS,
                 damage: (VOLATILE_DAMAGE * volatile, 0.0),
-                bolt:   false,
+                strike: Strike::Exhaust,
             });
         }
 
@@ -3641,7 +3669,12 @@ pub mod tests {
         while world.hazards.is_empty() {
             world.step(DT, &PlayerInput::default());
         }
-        assert!(world.hazards.iter().all(|h: &Hazard| h.bolt && h.timer > 0.9));
+        assert!(
+            world
+                .hazards
+                .iter()
+                .all(|h: &Hazard| h.strike == Strike::Bolt && h.timer > 0.9)
+        );
         for hazard in &mut world.hazards {
             hazard.pos = world.players[0].pos;
         }

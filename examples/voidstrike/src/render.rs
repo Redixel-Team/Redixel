@@ -22,7 +22,8 @@ use crate::{
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
     world::{
-        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, TWIN_REVIVAL, World,
+        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Hazard, Pickup, Player, REVIVE_RADIUS, Strike,
+        TWIN_REVIVAL, World,
     },
 };
 
@@ -207,7 +208,7 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         canvas.blend(Blend::Additive);
         for (pos, opened, variant) in fissures(boss, charge) {
             let glow: Color = Color::WHITE.with_alpha(0.55 + 0.45 * blink);
-            canvas.image(art.fissure(variant, opened), pos, 1.0, glow);
+            canvas.image(art.fissure(false, variant, opened), pos, 1.0, glow);
         }
         canvas.blend(Blend::Alpha);
     }
@@ -375,6 +376,30 @@ fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         };
         canvas.image(sprite, *piece, 1.0, Color::WHITE);
     }
+}
+
+/// Draws a rift tearing open: the ground cracking wider and void light pouring
+/// out of it, pulsing faster the closer it is to erupting.
+fn draw_rift(canvas: &mut Canvas, art: &Art, hazard: &Hazard, (index, time): (usize, f32)) {
+    const VOID_LIGHT: Color = Color::rgb(0.67, 0.35, 1.0);
+    let open: f32 = 1.0 - (hazard.timer / hazard.lead).clamp(0.0, 1.0);
+    let pulse: f32 = 0.5 + 0.5 * (time * (6.0 + 20.0 * open)).sin();
+    let big: f32 = hazard.radius / 95.0;
+    canvas.blend(Blend::Additive);
+    draw_glow(
+        canvas,
+        art,
+        hazard.pos,
+        big * (0.8 + 1.2 * open),
+        VOID_LIGHT.with_alpha(0.25 + 0.45 * open * pulse),
+    );
+    canvas.image(
+        art.fissure(true, index, open),
+        hazard.pos,
+        2.0 * big,
+        Color::WHITE.with_alpha(0.6 + 0.4 * pulse),
+    );
+    canvas.blend(Blend::Alpha);
 }
 
 /// Draws a boss leaping: squashed down as it crouches, then high up, bigger the
@@ -734,9 +759,13 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
         draw_asteroid_trail(canvas, art, asteroid, world.time);
     }
 
-    for hazard in &world.hazards {
+    for (i, hazard) in world.hazards.iter().enumerate() {
         let left: f32 = (hazard.timer / hazard.lead).clamp(0.0, 1.0);
-        let color: Color = if hazard.bolt {
+        if hazard.strike == Strike::Rift {
+            draw_rift(canvas, art, hazard, (i, world.time));
+            continue;
+        }
+        let color: Color = if hazard.strike == Strike::Bolt {
             Color::rgb(0.5, 0.7, 1.0)
         } else {
             Color::rgb(1.0, 0.45, 0.12)

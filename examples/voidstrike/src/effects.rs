@@ -133,6 +133,8 @@ const FLASH_LIFE: f32 = 0.06;
 /// front an echo behind it keeps up with.
 const CREST_STEP: f32 = 54.0;
 const ECHO: f32 = 0.93;
+/// How see-through smoke drawn from pictures is.
+const SMOKE_ALPHA: f32 = 0.6;
 
 /// The most of each kind of effect there can be at once, the oldest giving way:
 /// enough for a screen full of explosions, few enough for a phone to keep up.
@@ -178,13 +180,16 @@ impl Size {
 }
 
 /// What there are pictures of, to be drawn a frame at a time: the heart of a
-/// huge blast, a billow of smoke, a column of fire, and a streak of light.
+/// huge blast, a billow of smoke, a column of fire, a streak of light, cracks
+/// running out where something hit the ground, and a column of void energy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Anim {
     Nova,
     Puff,
     Pillar,
     Streak,
+    Crack,
+    Void,
 }
 
 impl Anim {
@@ -195,6 +200,8 @@ impl Anim {
             Anim::Puff => 1.6,
             Anim::Pillar => 0.9,
             Anim::Streak => 0.35,
+            Anim::Crack => 0.8,
+            Anim::Void => 0.7,
         }
     }
 
@@ -870,7 +877,8 @@ impl Effects {
 /// of its life.
 fn draw_flip(canvas: &mut Canvas, art: &Art, flip: &Flip) {
     let spent: f32 = 1.0 - flip.life / flip.max_life;
-    let fade: f32 = (flip.life / flip.max_life * 4.0).min(1.0);
+    let solid: f32 = if flip.glows { 1.0 } else { SMOKE_ALPHA };
+    let fade: f32 = (flip.life / flip.max_life * 4.0).min(1.0) * solid;
     let sprite: &Sprite = art.anim(flip.anim, spent, flip.angle);
     canvas.image(sprite, flip.pos, flip.scale, flip.tint.with_alpha(flip.tint.a * fade));
 }

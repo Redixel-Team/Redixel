@@ -144,6 +144,7 @@ impl Game for Pong {
     type Action = Action;
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        ctx.set_keep_screen_on(true);
         ctx.input_mut().bind(Action::P1Up, KeyCode::KeyW.into());
         ctx.input_mut().bind(Action::P1Up, KeyCode::ArrowUp.into());
         ctx.input_mut().bind(Action::P1Down, KeyCode::KeyS.into());

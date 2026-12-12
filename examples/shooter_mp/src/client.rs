@@ -747,6 +747,7 @@ impl Game for Client {
     type Action = Action;
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Action>) {
+        ctx.set_keep_screen_on(true);
         ctx.input_mut().bind(Action::Up, KeyCode::KeyW.into());
         ctx.input_mut().bind(Action::Down, KeyCode::KeyS.into());
         ctx.input_mut().bind(Action::Left, KeyCode::KeyA.into());

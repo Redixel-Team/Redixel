@@ -133,7 +133,7 @@ const PULL_DAMAGE: f32 = 22.0;
 const CATACLYSM_DAMAGE: f32 = 55.0;
 /// How close to a jet of plasma a ship gets burnt, and how badly each time.
 const JET_WIDTH: f32 = 30.0;
-const JET_HIT: f32 = 9.0;
+const JET_HIT: f32 = 6.0;
 
 /// How fast the wall of fire from a cataclysm sweeps out.
 pub const SWEEP_SPEED: f32 = 1800.0;

@@ -163,6 +163,16 @@ pub trait GameContext<A: InputAction> {
     /// the GPU cannot hold, from the next frame on.
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>);
 
+    /// Keeps the screen from dimming and locking while the game is open in the
+    /// foreground, for as long as `on` is set: a phone or tablet left untouched
+    /// otherwise darkens and suspends the game, and a browser tab left alone
+    /// does the same. Off by default; once turned off, the device dims the
+    /// screen as usual again. Does nothing on desktop.
+    ///
+    /// It does not keep a game running in the background: going there is still
+    /// up to the player.
+    fn set_keep_screen_on(&mut self, on: bool);
+
     /// Width of the rendering surface in pixels.
     fn surface_width(&self) -> u32;
 

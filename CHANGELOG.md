@@ -36,11 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `NetworkManager::certificate_hash`: the hash of a server's self-signed certificate, for a game hosting from its menus to hand to players joining from a browser.
 - **Platform:** `launch_parameter`, what a game was launched with: `?name=value` in the URL of its page in a browser, `--name=value` on the command line elsewhere, so that a link can carry the server to join.
 - **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
+- **Core:** `GameContext::set_keep_screen_on`: keeps the screen from dimming and locking while the game is open, until turned off again. Off by default. It sets `KEEP_SCREEN_ON` on Android, turns off the idle timer on iOS and holds a screen wake lock in the browser, asked for again when the tab becomes visible; it does nothing on desktop. `ScreenAwake` in `redixel-platform` does the work.
 - **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom` and `set_network` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network` and `set_keep_screen_on` as required methods. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.

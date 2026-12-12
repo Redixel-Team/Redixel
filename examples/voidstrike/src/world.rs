@@ -35,6 +35,7 @@ const HEAL_COLOR: Rgb = (110, 255, 140);
 const EXHAUST_COLOR: Rgb = (255, 150, 60);
 const VENOM_COLOR: Rgb = (150, 255, 90);
 const BOLT_COLOR: Rgb = (190, 220, 255);
+const BOUNTY_COLOR: Rgb = (255, 210, 80);
 
 /// What the player's own charged shot does to it, turned against it.
 const MIMIC_DAMAGE: f32 = 18.0;
@@ -2690,6 +2691,10 @@ impl World {
             if trail_due && eaten > 0.0 {
                 let drift: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
                 self.fx.spawn_spark(enemy.pos, drift, VENOM_COLOR, 0.4, 6.0);
+            }
+            if trail_due && enemy.quarry && enemy.vel.length() > 40.0 {
+                let drift: Vec2 = -enemy.vel * 0.15 + from_angle(self.time * 7.0 + enemy.id as f32) * 30.0;
+                self.fx.spawn_spark(enemy.pos, drift, BOUNTY_COLOR, 0.45, 4.0);
             }
             if trail_due && (enemy.burn > 0.0 || matches!(enemy.mode, Mode::Rush(_))) {
                 let drift: Vec2 = Vec2::new(self.rng.signed() * 40.0, -60.0);

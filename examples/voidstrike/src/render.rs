@@ -122,11 +122,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_ailments(canvas, art, enemy);
     }
     for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
-        let spin: f32 = world.time * 2.0;
-        for i in 0..8 {
-            let dir: Vec2 = from_angle(spin + TAU * i as f32 / 8.0);
-            canvas.square(quarry.pos + dir * (quarry.kind.stats().size * 0.9), 2.0 * PIXEL, opaque(GOLD));
-        }
+        draw_bounty(canvas, art, quarry, world.time);
     }
     for husk in &world.husks {
         draw_enemy(world, canvas, art, husk);
@@ -1223,6 +1219,20 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
 }
 
 /// Draws a glow, `scale` times as big as usual.
+/// Draws the mark of the quarry of a hunt, so that it reads as a prize: a gold
+/// diamond bobbing over its head, outlined dark and catching the light, over a
+/// golden glow that swells and fades.
+fn draw_bounty(canvas: &mut Canvas, art: &Art, quarry: &Enemy, time: f32) {
+    let gold: Color = opaque(GOLD);
+    canvas.blend(Blend::Additive);
+    draw_glow(canvas, art, quarry.pos, 1.1, gold.with_alpha(0.2 + 0.1 * (time * 4.0).sin()));
+    canvas.blend(Blend::Alpha);
+    let top: Vec2 = quarry.pos - Vec2::Y * (quarry.kind.stats().size * 0.75 + 6.0 * PIXEL + PIXEL * (time * 3.0).sin());
+    canvas.diamond(top, 4.0 * PIXEL, Color::rgb(0.16, 0.1, 0.02));
+    canvas.diamond(top, 3.0 * PIXEL, gold);
+    canvas.square(top - Vec2::new(PIXEL, PIXEL), PIXEL, gold.lerp(Color::WHITE, 0.7));
+}
+
 fn draw_glow(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color) {
     canvas.sized(&art.glow, pos, GLOW_SIZE * scale, color);
 }

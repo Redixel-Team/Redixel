@@ -328,6 +328,13 @@ impl<'a> Canvas<'a> {
         self.shape(&corners, color);
     }
 
+    /// Draws a diamond standing on a corner, `radius` from its center to each,
+    /// in whole pixels.
+    pub fn diamond(&mut self, center: Vec2, radius: f32, color: Color) {
+        let corners: [Vec2; 4] = std::array::from_fn(|i: usize| center + from_angle(TAU * i as f32 / 4.0) * radius);
+        self.shape(&corners, color);
+    }
+
     /// Draws a filled circle, in whole pixels.
     pub fn disc(&mut self, center: Vec2, radius: f32, color: Color) {
         let corners: [Vec2; 24] = std::array::from_fn(|i: usize| center + from_angle(TAU * i as f32 / 24.0) * radius);

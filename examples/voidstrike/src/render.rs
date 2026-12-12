@@ -1014,16 +1014,47 @@ fn draw_asteroid_trail(canvas: &mut Canvas, art: &Art, asteroid: &Asteroid, time
 /// Draws the glow around elites and bosses.
 fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.elite || e.kind.is_boss()) {
-        let pulse: f32 = 0.22 + 0.08 * (world.time * 5.0 + enemy.id as f32).sin();
-        let scale: f32 = if enemy.kind.is_boss() { 2.0 } else { 1.0 };
+        let color: Color = opaque(enemy.kind.stats().color);
+        let beat: f32 = heartbeat(world.time * if enemy.kind.is_boss() { 1.1 } else { 1.6 } + enemy.id as f32 * 0.37);
+        if !enemy.kind.is_boss() {
+            draw_glow(canvas, art, enemy.pos, 1.0 + 0.15 * beat, color.with_alpha(0.18 + 0.14 * beat));
+            continue;
+        }
+        let fury: f32 = (enemy.phase.max(1) as f32 / enemy.kind.phases().max(1) as f32).min(1.0);
+        let size: f32 = enemy.kind.stats().size;
         draw_glow(
             canvas,
             art,
             enemy.pos,
-            scale,
-            opaque(enemy.kind.stats().color).with_alpha(pulse),
+            2.0 + 0.4 * beat + 0.6 * fury,
+            color.with_alpha(0.16 + 0.12 * beat + 0.1 * fury),
         );
+        let tongues: usize = 6 + (fury * 8.0) as usize;
+        for i in 0..tongues {
+            let own: f32 = i as f32 * 0.618;
+            let rise: f32 = (world.time * (0.5 + 0.5 * fury) + own).fract();
+            let angle: f32 = own * TAU * 3.0 + world.time * 0.3;
+            let pos: Vec2 = enemy.pos + from_angle(angle) * (size * 0.55) - Vec2::Y * (rise * size * 0.9);
+            let flame: &Sprite = art.looped(Loop::Flame, world.time, 12.0, i);
+            let fade: f32 = (1.0 - rise) * rise * 4.0;
+            canvas.image(
+                flame,
+                pos,
+                1.0 + fury,
+                color
+                    .lerp(Color::WHITE, 0.2)
+                    .with_alpha(0.35 * fade * (0.5 + 0.5 * fury)),
+            );
+        }
     }
+}
+
+/// A heartbeat: two quick pulses and a rest, once for each whole of `time`, from
+/// 0 to 1.
+fn heartbeat(time: f32) -> f32 {
+    let t: f32 = time.fract();
+    let pulse = |at: f32| -> f32 { (1.0 - ((t - at) / 0.08).powi(2)).max(0.0) };
+    pulse(0.1).max(pulse(0.3) * 0.7)
 }
 
 /// Draws what ties a boss to the pylons or eggs that protect it, and the bubble
@@ -1316,42 +1347,69 @@ fn draw_wreck(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
 /// Draws the glow of a charged shot in store: steady while it builds up,
 /// pulsing with sparks around it once full.
 fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
+    const INFLOW: usize = 24;
+    const RING: usize = 8;
     let player: &Player = &world.players[pilot];
     if player.charge <= 0.0 || !world.players[pilot].alive() {
         return;
     }
-
+    let charge: f32 = player.charge.min(1.0);
     let full: bool = player.charge >= 1.0;
-    let pulse: f32 = if full {
-        0.5 + 0.5 * (world.time * 9.0).sin()
-    } else {
-        0.0
-    };
     let color: Color = opaque(player.weapon().color());
-    let nose: Vec2 = world.muzzle(pilot);
+    let hot: Color = color.lerp(Color::WHITE, 0.4);
+    let time: f32 = world.time;
+    let shake: Vec2 = if full {
+        Vec2::new((time * 71.0).sin(), (time * 83.0).cos()) * (1.5 * PIXEL)
+    } else {
+        Vec2::ZERO
+    };
+    let nose: Vec2 = world.muzzle(pilot) + shake;
+    let beat: f32 = if full { 0.5 + 0.5 * (time * 14.0).sin() } else { 0.0 };
 
-    let halo: f32 = 0.08 + 0.1 * player.charge + 0.14 * pulse;
     draw_glow(
         canvas,
         art,
         player.pos,
-        0.6 + player.charge * 0.6 + pulse * 0.2,
-        color.with_alpha(halo),
+        0.6 + charge * 0.8 + beat * 0.3,
+        color.with_alpha(0.08 + 0.16 * charge + 0.12 * beat),
     );
-    draw_glow(
-        canvas,
-        art,
+    let drawn: usize = 6 + (charge * (INFLOW - 6) as f32) as usize;
+    let speed: f32 = 0.8 + 3.2 * charge;
+    for i in 0..drawn {
+        let own: f32 = i as f32 * 0.618;
+        let fallen: f32 = (time * speed + own).fract();
+        let angle: f32 = own * TAU * 7.0;
+        let away: f32 = (20.0 + 110.0 * (1.0 - fallen)) * (0.7 + 0.3 * charge);
+        let pos: Vec2 = nose + from_angle(angle) * away;
+        canvas.image(
+            art.anim(Anim::Streak, 0.0, angle + PI),
+            pos,
+            1.0,
+            hot.with_alpha(fallen * (0.4 + 0.6 * charge)),
+        );
+    }
+    let spin: f32 = time * (3.0 + 14.0 * charge);
+    let reach: f32 = 46.0 - 26.0 * charge;
+    for i in 0..RING {
+        let angle: f32 = spin + TAU * i as f32 / RING as f32;
+        let pos: Vec2 = nose + from_angle(angle) * reach;
+        canvas.image(
+            art.anim(Anim::Streak, 0.0, angle + PI / 2.0),
+            pos,
+            1.0,
+            color.with_alpha(0.3 + 0.7 * charge),
+        );
+    }
+    draw_glow(canvas, art, nose, 0.3 + charge * 0.5 + beat * 0.2, color.with_alpha(0.7));
+    let star: f32 = 0.15 + 0.3 * charge + 0.08 * beat;
+    canvas.image(
+        art.anim(Anim::Nova, 0.0, 0.0),
         nose,
-        0.2 + player.charge * 0.3 + pulse * 0.1,
-        color.with_alpha(0.6),
+        star,
+        Color::WHITE.with_alpha(0.6 + 0.4 * charge),
     );
-    canvas.square(nose, 3.0 + player.charge * 6.0 + pulse * 6.0, Color::rgba(1.0, 1.0, 1.0, 0.8));
-
     if full {
-        for i in 0..3 {
-            let angle: f32 = world.time * 6.0 + TAU * i as f32 / 3.0;
-            canvas.square(player.pos + from_angle(angle) * 36.0, 2.0 * PIXEL, color);
-        }
+        canvas.image(art.looped(Loop::Splash, time, 18.0, pilot), nose, 1.5, hot);
     }
 }
 

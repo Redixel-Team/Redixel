@@ -100,7 +100,7 @@ const MERCHANT_PRICE: u32 = 1;
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
 const TWIN_APART: f32 = 260.0;
-pub const TWIN_REVIVAL: f32 = 6.0;
+pub const TWIN_REVIVAL: f32 = 8.0;
 const TWIN_RETURN: f32 = 0.5;
 
 /// Where a boss's slam lands, how wide, and how hard it hits a ship.
@@ -147,6 +147,16 @@ const SHELLS: usize = 3;
 const SHELL_LEAD: f32 = 1.0;
 
 /// How far `pos` is from the segment between `from` and `to`.
+/// How much health a boss with `moves` has, as a share of its own, out in the
+/// `wild` or not, in `wave`.
+fn boss_health(wild: bool, wave: u32, moves: usize) -> f32 {
+    match (wild, LATE_BOSS, WILD_BOSS) {
+        (false, (from, share), _) if wave >= from => share,
+        (true, _, (from, share)) if wave >= from && moves >= 2 => share,
+        _ => 1.0,
+    }
+}
+
 fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
     let line: Vec2 = to - from;
     let along: f32 = ((pos - from).dot(line) / line.length_sq().max(1e-6)).clamp(0.0, 1.0);
@@ -241,6 +251,11 @@ const REVIVE_GRACE: f32 = 2.0;
 /// brings to a wave.
 const CREW_HEALTH: f32 = 0.6;
 const CREW_ENEMIES: f32 = 0.5;
+
+/// From which wave, and by how much, the bosses of the campaign's last sectors
+/// have more health, and those made up out in the wild with several moves less.
+const LATE_BOSS: (u32, f32) = (15, 1.2);
+const WILD_BOSS: (u32, f32) = (30, 0.8);
 const VOLATILE_FUSE: f32 = 0.7;
 
 /// The most of a mutation there is to feel.
@@ -1569,6 +1584,7 @@ impl World {
         if kind.is_boss() {
             let rules: Vec<Rule> = self.rules().to_vec();
             enemy.attacks = boss::draft(kind, enemy.guard, (self.wild(), &rules), &mut self.rng);
+            enemy.sicken(boss_health(self.wild(), self.wave, enemy.attacks.len()));
         }
 
         let pylons: usize = if kind == EnemyKind::Nemesis {
@@ -3833,6 +3849,27 @@ pub mod tests {
             world.enemies[0].pos.x
         };
         assert!(chased(&[Mutation::Frenzy]) < chased(&[]) - 5.0);
+    }
+
+    #[test]
+    fn late_campaign_bosses_are_tougher_and_wild_ones_with_many_moves_softer() {
+        assert_eq!(boss_health(false, 10, 2), 1.0);
+        assert_eq!(boss_health(false, 15, 1), LATE_BOSS.1);
+        assert_eq!(boss_health(false, FINAL_WAVE, 3), LATE_BOSS.1);
+        assert_eq!(boss_health(true, 26, 3), 1.0);
+        assert_eq!(boss_health(true, 30, 1), 1.0);
+        assert_eq!(boss_health(true, 30, 2), WILD_BOSS.1);
+
+        let mut world: World = World::new(3, Ship::Vanguard, 15);
+        world.enemies.clear();
+        world.spawn(EnemyKind::Reaper, center());
+        let reaper: &Enemy = world
+            .enemies
+            .iter()
+            .find(|e: &&Enemy| e.kind == EnemyKind::Reaper)
+            .unwrap();
+        let plain: Enemy = Enemy::new(0, EnemyKind::Reaper, center(), 15, &mut Rng::new(1));
+        assert!((reaper.max_health / plain.max_health - LATE_BOSS.1).abs() < 1e-3);
     }
 
     #[test]

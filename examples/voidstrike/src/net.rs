@@ -191,6 +191,7 @@ pub struct Snapshot {
     pub clouds:      Vec<(Point, f32, f32, u32)>,
     pub zones:       Vec<Point>,
     pub sweeps:      Vec<(Point, f32)>,
+    pub shells:      Vec<(Point, Point, f32)>,
     pub revivals:    Vec<(Point, f32)>,
     pub beacon:      Option<(Point, f32, f32)>,
     pub hunt_timer:  f32,
@@ -417,6 +418,11 @@ impl World {
                 .collect(),
             zones:       self.zones.iter().copied().map(point).collect(),
             sweeps:      self.sweeps.iter().map(|&(p, r): &(Vec2, f32)| (point(p), r)).collect(),
+            shells:      self
+                .shells
+                .iter()
+                .map(|s: &crate::boss::Shell| (point(s.from), point(s.to), s.left))
+                .collect(),
             beacon:      self
                 .beacon
                 .as_ref()
@@ -545,6 +551,16 @@ impl World {
             .sweeps
             .iter()
             .map(|&(p, r): &(Point, f32)| (vec(p), r))
+            .collect();
+        self.shells = snapshot
+            .shells
+            .iter()
+            .map(|&(from, to, left): &(Point, Point, f32)| crate::boss::Shell {
+                from: vec(from),
+                to: vec(to),
+                left,
+                flight: crate::boss::SHELL_FLIGHT,
+            })
             .collect();
         self.beacon = snapshot
             .beacon

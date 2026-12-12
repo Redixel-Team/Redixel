@@ -4,7 +4,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     arena::{Arena, CELL, FlowField, Shape, Slide, center},
-    boss::{self, Attack, CLOUD_HIT, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, ZONE_RADIUS},
+    boss::{self, Attack, CLOUD_HIT, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, SHELL_FLIGHT, Shell, ZONE_RADIUS},
     common::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
@@ -134,7 +134,11 @@ pub const SWEEP_SPEED: f32 = 1800.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
 /// How many shots past the first a wraith a boss lets go of can take.
 const SEEKER_TOUGHNESS: u32 = 2;
-const SMOG_COLOR: Rgb = (120, 150, 100);
+const SMOG_COLOR: Rgb = (120, 170, 80);
+/// How many canisters a boss lobs at least, and how far ahead of a ship one
+/// lands, in seconds of its flight.
+const SHELLS: usize = 3;
+const SHELL_LEAD: f32 = 1.0;
 
 /// How far `pos` is from the segment between `from` and `to`.
 fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
@@ -606,7 +610,8 @@ impl RunMode {
 /// `risk_wave`, which pays a relic, as `relic_due` says one is.
 /// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
 /// and the safe spots from a cataclysm; `sweeps` are the walls of fire a
-/// cataclysm sends out, where from and how far they reached. `husks` are bosses dealt their last
+/// cataclysm sends out, where from and how far they reached; `shells` the
+/// canisters of poison bosses lob, each a cloud once it lands. `husks` are bosses dealt their last
 /// blow, blowing up on their way out.
 pub struct World {
     pub arena:              Arena,
@@ -627,6 +632,7 @@ pub struct World {
     pub clouds:             Vec<Cloud>,
     pub zones:              Vec<Vec2>,
     pub sweeps:             Vec<(Vec2, f32)>,
+    pub shells:             Vec<Shell>,
     pub revivals:           Vec<Revival>,
     pub beacon:             Option<Beacon>,
     pub embers:             Vec<(Vec2, f32, usize)>,
@@ -721,6 +727,7 @@ impl World {
             clouds: Vec::new(),
             zones: Vec::new(),
             sweeps: Vec::new(),
+            shells: Vec::new(),
             revivals: Vec::new(),
             beacon: None,
             hunt_timer: 0.0,
@@ -2865,13 +2872,34 @@ impl World {
     fn land_move(&mut self, id: u32, pos: Vec2, attack: Attack) {
         match attack {
             Attack::Miasma => {
-                self.clouds.push(Cloud {
-                    pos,
-                    radius: CLOUD_RADIUS,
-                    life: CLOUD_LIFE,
-                    anchor: id,
-                });
-                self.blow_up(pos, Size::Large, Burn::Dust, SMOG_COLOR);
+                let phase: u32 = self
+                    .enemies
+                    .iter()
+                    .find(|e: &&Enemy| e.id == id)
+                    .map_or(1, |e: &Enemy| e.phase);
+                let mut marks: Vec<Vec2> = Vec::new();
+                for player in self.players.iter().filter(|p: &&Player| p.alive()) {
+                    marks.push(player.pos);
+                    marks.push(player.pos + player.vel * SHELL_LEAD);
+                }
+                let wanted: usize = SHELLS + phase.min(3) as usize;
+                while !marks.is_empty() && marks.len() < wanted {
+                    let around: Vec2 = marks[self.rng.index(marks.len())];
+                    marks.push(around + from_angle(self.rng.unit() * TAU) * (CLOUD_RADIUS * 1.6));
+                }
+                for to in marks {
+                    self.shells.push(Shell {
+                        from: pos,
+                        to,
+                        left: SHELL_FLIGHT,
+                        flight: SHELL_FLIGHT,
+                    });
+                }
+                for i in 0..4 {
+                    let dir: Vec2 = from_angle(i as f32 / 4.0 * TAU + self.rng.unit());
+                    self.fx
+                        .spawn_flip(Anim::Puff, pos + dir * 40.0, dir * 120.0, 2.0, SMOG_COLOR);
+                }
                 self.cue(Cue::Explosion);
             }
             Attack::Cataclysm => {
@@ -2968,6 +2996,23 @@ impl World {
             }
         }
 
+        for shell in &mut self.shells {
+            shell.left -= dt;
+        }
+        let landed: Vec<Shell> = self.shells.extract_if(.., |s: &mut Shell| s.left <= 0.0).collect();
+        for shell in landed {
+            self.clouds.push(Cloud {
+                pos:    shell.to,
+                radius: CLOUD_RADIUS,
+                life:   CLOUD_LIFE,
+                anchor: u32::MAX,
+            });
+            self.blow_up(shell.to, Size::Medium, Burn::Goo, SMOG_COLOR);
+            for i in 0..3 {
+                let dir: Vec2 = from_angle(i as f32 / 3.0 * TAU + self.rng.unit());
+                self.fx.spawn_flip(Anim::Puff, shell.to, dir * 150.0, 1.0, SMOG_COLOR);
+            }
+        }
         for cloud in &mut self.clouds {
             cloud.life -= dt;
             let anchor: Option<&Enemy> = self.enemies.iter().find(|e: &&Enemy| e.id == cloud.anchor);
@@ -4385,6 +4430,28 @@ pub mod tests {
         assert!(!world.take_relic(0, Relic::Echo));
         let offer: Vec<Relic> = world.relics_for(0);
         assert!(offer.iter().all(|r: &Relic| *r != Relic::Bloodlust));
+    }
+
+    #[test]
+    fn poison_canisters_land_on_a_ship_and_ahead_of_it_and_turn_to_gas_there() {
+        let mut world: World = facing(EnemyKind::Hive, Attack::Miasma);
+        world.players[0].vel = Vec2::new(200.0, 0.0);
+        let mut aimed: Vec<Vec2> = Vec::new();
+        for _ in 0..(12.0 / DT) as usize {
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            if aimed.is_empty() {
+                aimed = world.shells.iter().map(|s: &Shell| s.to).collect();
+            } else if world.shells.is_empty() {
+                break;
+            }
+        }
+        assert!(aimed.len() >= SHELLS, "{} shells", aimed.len());
+        let ship: Vec2 = world.players[0].pos;
+        assert!(aimed.iter().any(|to: &Vec2| (*to - ship).length() < CLOUD_RADIUS));
+        for to in &aimed {
+            assert!(world.clouds.iter().any(|c: &Cloud| c.pos == *to), "no gas at {to:?}");
+        }
     }
 
     #[test]

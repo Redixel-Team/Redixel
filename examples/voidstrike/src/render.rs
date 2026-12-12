@@ -5,7 +5,7 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 use crate::{
     arena::{self, CELL},
     art::{Art, Loop, Place, Sprite},
-    boss::{Attack, Cast, Cloud, LEAP_HEIGHT, SLAM_CROUCH, SLAM_LOCK},
+    boss::{Attack, CLOUD_LIFE, Cast, Cloud, LEAP_HEIGHT, SHELL_ARC, SLAM_CROUCH, SLAM_LOCK, Shell},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -132,7 +132,10 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_enemy(world, canvas, art, husk);
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, world.time);
+        draw_cloud(canvas, art, cloud, world.time);
+    }
+    for shell in &world.shells {
+        draw_shell(canvas, art, shell, world.time);
     }
     for pilot in (0..world.players.len()).filter(|&i: &usize| world.players[i].alive()) {
         for pos in world.drones(pilot) {
@@ -478,19 +481,50 @@ fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     }
 }
 
-/// Draws a boss's smog: puffs drifting around inside it, thinning out at the end.
-fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
-    const PUFFS: usize = 16;
-    let fade: f32 = (cloud.life / 0.8).min(1.0);
-    for i in 0..PUFFS {
+/// Draws a cloud of poison: billows swelling out of nothing as it bursts,
+/// rolling over each other while it lasts, and coming apart at the end.
+fn draw_cloud(canvas: &mut Canvas, art: &Art, cloud: &Cloud, time: f32) {
+    const BILLOWS: usize = 9;
+    const GAS: Color = Color::rgb(0.45, 0.8, 0.2);
+    let age: f32 = CLOUD_LIFE - cloud.life;
+    let burst: f32 = (age / 0.35).min(1.0);
+    let fading: f32 = (1.0 - cloud.life / 1.6).max(0.0);
+    canvas.blend(Blend::Additive);
+    for i in 0..BILLOWS {
         let own: f32 = i as f32 * 0.618;
-        let angle: f32 = own * TAU + time * (0.3 + 0.2 * own.fract());
-        let away: f32 = cloud.radius * (0.2 + 0.7 * (own * 1.7).fract());
-        let size: f32 = cloud.radius * (0.25 + 0.15 * (own * 2.3).fract());
+        let angle: f32 = own * TAU + time * (0.25 + 0.2 * own.fract());
+        let away: f32 = cloud.radius * (0.15 + 0.5 * (own * 1.7).fract()) * (0.5 + 0.5 * burst);
         let pos: Vec2 = cloud.pos + from_angle(angle) * away;
-        canvas.disc(pos, size, Color::rgba(0.2, 0.38, 0.18, 0.24 * fade));
+        let rolling: f32 = 0.1 + 0.25 * (time * 0.6 + own).fract();
+        let spent: f32 = if fading > 0.0 { 0.45 + 0.55 * fading } else { rolling };
+        let shade: Color = GAS.lerp(Color::rgb(0.75, 1.0, 0.35), (own * 2.3).fract() * 0.5);
+        canvas.image(art.anim(Anim::Puff, spent, 0.0), pos, 1.5 + burst, shade.with_alpha(0.22));
     }
-    canvas.ring(cloud.pos, cloud.radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
+    canvas.blend(Blend::Alpha);
+}
+
+/// Draws a canister of poison tumbling through the air on its way down, its
+/// shadow on the ground growing as it falls, and the spot it will burst on.
+fn draw_shell(canvas: &mut Canvas, art: &Art, shell: &Shell, time: f32) {
+    let along: f32 = shell.progress();
+    let ground: Vec2 = shell.from.lerp(shell.to, along);
+    let height: f32 = 4.0 * SHELL_ARC * along * (1.0 - along);
+    let mark: Color = Color::rgba(0.55, 0.9, 0.3, 0.4 + 0.5 * along);
+    canvas.image(art.looped(Loop::Reticle, time, 6.0, 0), shell.to, 1.5, mark);
+    let shadow: Vec2 = Vec2::new(36.0, 18.0) * (0.6 + 0.6 * along);
+    canvas.image_at(
+        &art.shadow,
+        snapped(ground - shadow / 2.0),
+        shadow,
+        Color::rgba(1.0, 1.0, 1.0, 0.7),
+    );
+    let spin: usize = (time * 14.0) as usize + (shell.to.x as usize % 4);
+    canvas.image(
+        art.looped(Loop::Canister, spin as f32, 1.0, 0),
+        ground - Vec2::Y * height,
+        2.0,
+        Color::WHITE,
+    );
 }
 
 /// Draws a boss drawing everything in: a black hole opening behind it, a disk

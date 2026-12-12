@@ -14,8 +14,9 @@ use crate::{
 
 /// A move a boss makes now and then.
 ///
-/// - `Miasma`: shakes, then breathes out a cloud around itself that hurts
-///   whoever stays in it.
+/// - `Miasma`: swells, then lobs canisters of poison where the ships are and
+///   where they are headed, each bursting into a cloud that hurts whoever stays
+///   in it.
 /// - `Pull`: draws everything in, hard, then strikes all around.
 /// - `Cataclysm`: charges a blast that hits the whole map but for a few safe
 ///   spots shown while it charges.
@@ -118,7 +119,7 @@ impl Attack {
     /// What to do about it, while it is coming, for those it is not obvious for.
     pub fn warning(self) -> Option<&'static str> {
         match self {
-            Attack::Miasma => Some("BACK AWAY FROM IT"),
+            Attack::Miasma => Some("STAY OUT OF THE GAS"),
             Attack::Pull => Some("PULL AWAY!"),
             Attack::Cataclysm => Some("GET TO A SAFE SPOT!"),
             Attack::Slam => Some("MOVE!"),
@@ -270,9 +271,30 @@ pub struct Cloud {
 }
 
 /// How big a cloud is, how long it lasts, and what it does to a ship each time.
-pub const CLOUD_RADIUS: f32 = 230.0;
-pub const CLOUD_LIFE: f32 = 4.5;
+pub const CLOUD_RADIUS: f32 = 150.0;
+pub const CLOUD_LIFE: f32 = 6.0;
 pub const CLOUD_HIT: f32 = 7.0;
+
+/// A canister of poison a boss lobbed from `from` at `to`, `left` of its
+/// `flight` still to go before it bursts into a cloud.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shell {
+    pub from:   Vec2,
+    pub to:     Vec2,
+    pub left:   f32,
+    pub flight: f32,
+}
+
+impl Shell {
+    /// How far along it is, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        1.0 - (self.left / self.flight).clamp(0.0, 1.0)
+    }
+}
+
+/// How long a canister of poison flies, and how high it goes.
+pub const SHELL_FLIGHT: f32 = 1.1;
+pub const SHELL_ARC: f32 = 260.0;
 
 /// Where the safe spots from a cataclysm charging for `charge` seconds are: one
 /// in reach of each ship, and two at least, clear of rocks and inside the map.

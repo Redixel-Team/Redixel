@@ -56,3 +56,14 @@ window.addEventListener("redixel-fatal", (event) => showCrash(event.detail));
 await init();
 ```
 
+## Stopping and starting again
+
+A page that shows one game after another, rather than one per page, stops each before the next. The module exports `shutdown`, which ends the engine's loop, removes its listeners and gives the GPU back, returning a promise that settles once it has, and `restart`, which starts the engine again afterwards. Initialising a module a second time does not start its engine again, so a game shown again is restarted rather than loaded anew, and its `.wasm` is not downloaded twice:
+
+```js
+const game = await import("./pong.js");
+await game.default();      // starts the engine
+await game.shutdown();     // stops it
+game.restart();            // starts it again
+```
+

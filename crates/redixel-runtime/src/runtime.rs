@@ -454,6 +454,8 @@ impl<G: Game> Runtime<G> {
     }
 
     fn on_can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        crate::shutdown::running(event_loop.create_proxy());
         match WindowManager::new(event_loop, &self.config.window) {
             Ok(window) => {
                 self.spawn_gpu_init(event_loop, window);
@@ -710,11 +712,14 @@ fn profile_meta(config: &RuntimeConfig, renderer: &Renderer) -> serde_json::Valu
 
 impl<G: Game> Drop for Runtime<G> {
     /// Writes the volumes back to `config/config.json` if the game changed
-    /// them during the session, so they carry over to the next run.
+    /// them during the session, so they carry over to the next run. In a
+    /// browser it also lets a page waiting on the engine to stop know it has.
     fn drop(&mut self) {
         if let AppState::Running(state) = &self.state {
             persist_volumes(self.config.audio.clamped(), state.sim.context.volumes());
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::shutdown::stopped();
     }
 }
 
@@ -777,6 +782,11 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        if crate::shutdown::requested() {
+            event_loop.exit();
+            return;
+        }
         if matches!(self.state, AppState::Loading) {
             log::info!("GPU Initialization completed asynchronously. Transitioning to Running state.");
             self.on_proxy_wake_up(event_loop);

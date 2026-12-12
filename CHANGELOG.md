@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `NetworkManager::certificate_hash`: the hash of a server's self-signed certificate, for a game hosting from its menus to hand to players joining from a browser.
 - **Platform:** `launch_parameter`, what a game was launched with: `?name=value` in the URL of its page in a browser, `--name=value` on the command line elsewhere, so that a link can carry the server to join.
 - **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
+- **Redixel:** a browser game's module exports `shutdown`, which ends the engine's loop and its listeners and destroys its GPU device, returning a promise that settles once it has, and `restart`, which starts the engine again in the same module. A page can show one game after another with one engine running at a time, without loading any twice.
 - **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
 
 ### Changed

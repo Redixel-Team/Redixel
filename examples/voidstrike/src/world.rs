@@ -877,8 +877,11 @@ impl World {
             let flaw: Flaw = others[self.rng.index(others.len())];
             self.players[pilot].quirk = Some(Quirk { flaw, ..quirk });
             let pos: Vec2 = self.players[pilot].pos;
-            self.fx
-                .spawn_popup(pos - Vec2::Y * 40.0, format!("NOW {}", flaw.name()), (255, 210, 80));
+            self.fx.spawn_popup(
+                pos - Vec2::Y * 40.0,
+                format!("-{} BECOMES -{}", quirk.flaw.name(), flaw.name()),
+                (255, 210, 80),
+            );
         }
         self.cue(Cue::Pickup);
     }

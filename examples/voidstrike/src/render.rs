@@ -5,7 +5,10 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 use crate::{
     arena::{self, CELL},
     art::{Art, Place, Sprite},
-    boss::{Attack, CLOUD_RADIUS, Cast, Cloud, JET_LENGTH, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell, ZONE_RADIUS},
+    boss::{
+        Attack, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, JET_LENGTH, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell,
+        ZONE_RADIUS,
+    },
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -402,19 +405,23 @@ fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     }
 }
 
-/// Draws a boss's smog: puffs drifting around inside it, thinning out at the end.
+/// Draws a boss's smog: puffs swelling out from where its canister burst,
+/// drifting around inside it, thinning out at the end.
 fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
     const PUFFS: usize = 16;
+    const SWELL: f32 = 0.7;
     let fade: f32 = (cloud.life / 0.8).min(1.0);
+    let swell: f32 = 1.0 - (1.0 - ((CLOUD_LIFE - cloud.life) / SWELL).clamp(0.0, 1.0)).powi(3);
+    let radius: f32 = cloud.radius * swell;
     for i in 0..PUFFS {
         let own: f32 = i as f32 * 0.618;
         let angle: f32 = own * TAU + time * (0.3 + 0.2 * own.fract());
-        let away: f32 = cloud.radius * (0.2 + 0.7 * (own * 1.7).fract());
-        let size: f32 = cloud.radius * (0.25 + 0.15 * (own * 2.3).fract());
+        let away: f32 = radius * (0.2 + 0.7 * (own * 1.7).fract());
+        let size: f32 = radius * (0.25 + 0.15 * (own * 2.3).fract());
         let pos: Vec2 = cloud.pos + from_angle(angle) * away;
         canvas.disc(pos, size, Color::rgba(0.2, 0.38, 0.18, 0.24 * fade));
     }
-    canvas.ring(cloud.pos, cloud.radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
+    canvas.ring(cloud.pos, radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
 }
 
 /// Draws a canister of poison on its way down: a ring where it will burst,

@@ -47,6 +47,15 @@ chromium \
 
 > **Note (Wayland):** These flags force XWayland, which can hurt performance. For best results, log into an **Xorg/X11 session** first.
 
+## Fatal errors
+
+An error that stops the engine is logged to the console, and the page hears of it too, so that it can show a message rather than guess from the console. An error while the module starts, before the engine's loop is up, rejects the promise of its initialisation. Any later one, such as no WebGPU or WebGL2 adapter being found, the GPU device being lost or a panic, dispatches a `redixel-fatal` event on `window`, whose `detail` is the message:
+
+```js
+window.addEventListener("redixel-fatal", (event) => showCrash(event.detail));
+await init();
+```
+
 ## Keeping the screen on
 
 A device left untouched dims its screen, locks and suspends the game. A game that should stay on, such as one being watched or one hosting a match, asks for it with `GameContext::set_keep_screen_on(true)` and turns it off the same way. It is off by default. In the browser it holds a screen wake lock, which the browser lets go of while the tab is hidden and the engine asks for again once it is visible. Browsers without the Screen Wake Lock API, and pages not served over HTTPS or `localhost`, leave the screen as it is.

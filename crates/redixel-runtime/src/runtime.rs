@@ -62,6 +62,10 @@ fn polls(config: &RuntimeConfig) -> bool {
 /// does anything, which is Linux.
 pub const DEFAULT_AVOID_GPU_IRQ_CPUS: bool = cfg!(target_os = "linux");
 
+/// The event a browser game's window receives when the engine stops over a
+/// fatal error, its `detail` the message.
+pub const FATAL_EVENT: &str = "redixel-fatal";
+
 #[derive(Clone)]
 pub struct RuntimeConfig {
     pub window:              WindowConfig,
@@ -326,7 +330,15 @@ impl<G: Game> Runtime<G> {
         self.fatal_error.take()
     }
 
+    /// Stops the engine over `error`, logging it first so that no platform
+    /// loses it: the browser and iOS never read it back once the loop ends.
+    /// In a browser it is also sent to the page, as a `redixel-fatal` event on
+    /// the window whose `detail` is the message, for the page to tell a fatal
+    /// error from any other line in the console.
     fn abort(&mut self, event_loop: &dyn ActiveEventLoop, error: RedixelError) {
+        log::error!("Fatal engine error: {error}");
+        #[cfg(target_arch = "wasm32")]
+        announce_fatal(&error.to_string());
         self.fatal_error = Some(error);
         event_loop.exit();
     }
@@ -514,8 +526,7 @@ impl<G: Game> Runtime<G> {
                 return;
             }
             StepFlow::Fatal(e) => {
-                self.fatal_error = Some(e);
-                event_loop.exit();
+                self.abort(event_loop, e);
                 return;
             }
             StepFlow::Continue => {}
@@ -579,6 +590,12 @@ impl<G: Game> Runtime<G> {
                 AudioCommand::PlayMusic { clip, options } => {
                     state.audio.play_music(clip, options);
                 }
+                AudioCommand::PlayMusicLayers { layers, options } => {
+                    state.audio.play_music_layers(&layers, options);
+                }
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade } => {
+                    state.audio.set_music_layer_volume(layer, volume, fade);
+                }
                 AudioCommand::StopMusic { fade_out } => {
                     state.audio.stop_music(fade_out);
                 }
@@ -599,8 +616,7 @@ impl<G: Game> Runtime<G> {
                 state.renderer.resize(state.window.surface_size());
             }
             Err(e) => {
-                self.fatal_error = Some(e);
-                event_loop.exit();
+                self.abort(event_loop, e);
                 return;
             }
         }
@@ -619,11 +635,10 @@ impl<G: Game> Runtime<G> {
         }
 
         if profile::end_frame() {
-            if let Err(e) = profile::finish(profile_meta(&self.config, &state.renderer)) {
-                self.fatal_error = Some(e);
+            match profile::finish(profile_meta(&self.config, &state.renderer)) {
+                Ok(()) => event_loop.exit(),
+                Err(e) => self.abort(event_loop, e),
             }
-
-            event_loop.exit();
         }
     }
 
@@ -662,6 +677,18 @@ impl<G: Game> Runtime<G> {
 ///
 /// `binary` is the executable's name. It is what tells two games apart: `app` comes from
 /// `config.json`'s `app.name`, which every example run from the repository root shares.
+/// Tells the page a browser game runs in that the engine stopped, over the
+/// error `message`, through a [`FATAL_EVENT`] on its window.
+#[cfg(target_arch = "wasm32")]
+pub fn announce_fatal(message: &str) {
+    let init: web_sys::CustomEventInit = web_sys::CustomEventInit::new();
+    init.set_detail(&wasm_bindgen::JsValue::from_str(message));
+    let event: Option<web_sys::CustomEvent> = web_sys::CustomEvent::new_with_event_init_dict(FATAL_EVENT, &init).ok();
+    if let (Some(window), Some(event)) = (web_sys::window(), event) {
+        let _ = window.dispatch_event(&event);
+    }
+}
+
 fn profile_meta(config: &RuntimeConfig, renderer: &Renderer) -> serde_json::Value {
     let info: &AdapterInfo = renderer.adapter_info();
     let (width, height): (u32, u32) = renderer.surface_size();
@@ -1050,6 +1077,27 @@ mod tests {
 
         let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
         assert!(matches!(drained.as_slice(), [AudioCommand::StopMusic { fade_out }] if *fade_out == 2.5));
+    }
+
+    #[test]
+    fn music_layers_queue_their_clips_and_volumes_clamped_in_order() {
+        let mut ctx: Context<()> = Context::new();
+        let (base, drums): (SoundId, SoundId) = (ctx.load_sound(&[1]), ctx.load_sound(&[2]));
+        ctx.play_music_layers(&[(base, 1.0), (drums, 3.0)], MusicOptions::default());
+        ctx.set_music_layer_volume(1, -1.0, -2.0);
+
+        let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
+        match drained.as_slice() {
+            [
+                AudioCommand::PlayMusicLayers { layers, options },
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade },
+            ] => {
+                assert_eq!(layers, &[(base, 1.0), (drums, 1.0)]);
+                assert_eq!(*options, MusicOptions::default());
+                assert_eq!((*layer, *volume, *fade), (1, 0.0, 0.0));
+            }
+            other => panic!("expected the layers then a layer volume, got {other:?}"),
+        }
     }
 
     #[test]

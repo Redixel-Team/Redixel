@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `Bloom` and `GameContext::set_bloom`: makes the brightest parts of the image glow, on the layers the game chooses. Off by default, at no cost.
 - **Core:** `GameContext::draw_rects` and `draw_sprites`, with `Rect`: many rectangles, or many sprites sharing a texture, in one call.
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
+- **Core:** `TextureRegion`, `GameContext::draw_sprite_region` and `draw_sprite_regions`: draws part of a texture, given in its pixels, so that the images of an atlas or the frames of a spritesheet share one file and one batch. `TextureRegion::grid` cuts a sheet into equal frames, row by row. No texel from outside a region shows at its edges: `quad.wgsl` keeps every sample half a texel inside a quad's UVs.
 - **Renderer:** the native swapchain prefers `Bgra8UnormSrgb`, the byte order compositors use, and the depth buffer is discarded after each pass instead of stored.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
 - **Core:** multitouch, with `InputQuery::touches`: every finger on the screen, each with a `TouchId` that is never reused, its position in surface pixels like `mouse_position`, and a `TouchPhase` (started, held, ended or cancelled). A tap that starts and ends between two frames is still seen. One finger at a time acts as the left mouse button, which `InputBind::set_mouse_emulation` can turn off; losing focus cancels every touch.
@@ -40,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom` and `set_network` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network` and `draw_sprite_region` as required methods. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.

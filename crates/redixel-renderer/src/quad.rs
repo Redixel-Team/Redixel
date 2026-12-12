@@ -321,6 +321,34 @@ mod tests {
     }
 
     #[test]
+    fn regions_of_one_texture_share_one_run() {
+        let mut batch: Batch2d = Batch2d::default();
+        let texture: TextureId = TextureId::new(3);
+        for i in 0..4 {
+            let left: f32 = i as f32 / 4.0;
+            batch.push_sprite_region(Vec2::ZERO, Vec2::ONE, texture, [left, 0.0], [left + 0.25, 1.0], Color::WHITE);
+        }
+        assert_eq!(spans(&mut batch), vec![(RunKind::Quads, 0, 4)]);
+    }
+
+    /// `quad.wgsl` keeps samples half a texel inside a quad's UVs, so the 16-bit
+    /// UVs of a region's edges must land well within half a texel of the edge,
+    /// for every edge of every texture up to the largest the GPUs allow.
+    #[test]
+    fn region_edges_survive_16_bit_uvs_within_half_a_texel() {
+        for size in [1_u32, 3, 7, 64, 100, 1000, 2048, 4097, 8192, 16384] {
+            let worst: f32 = (0..=size)
+                .map(|edge: u32| {
+                    let uv: f32 = edge as f32 / size as f32;
+                    let stored: f32 = f32::from(unorm16(uv)) / f32::from(u16::MAX);
+                    (stored * size as f32 - edge as f32).abs()
+                })
+                .fold(0.0, f32::max);
+            assert!(worst < 0.25, "{size} pixels: an edge moves {worst} of a texel");
+        }
+    }
+
+    #[test]
     fn rect_collapses_its_uvs_onto_the_white_texel() {
         let mut batch: Batch2d = Batch2d::default();
         batch.push_rect(Vec2::new(10.0, 20.0), Vec2::new(3.0, 4.0), Color::WHITE);

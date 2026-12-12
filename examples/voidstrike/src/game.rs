@@ -371,7 +371,6 @@ impl Voidstrike {
             | Phase::Lobby { .. }
             | Phase::Hangar { .. } => Some(Track::Title),
             Phase::Ended { .. } | Phase::Overture { .. } => None,
-            Phase::Cards { table, .. } if table.hushed() => None,
             _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
             _ if (self.world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2) => Some(Track::BattleA),
             _ => Some(Track::BattleB),
@@ -1157,8 +1156,9 @@ impl Game for Voidstrike {
 
         let track: Option<Track> = self.track();
         let heat: f32 = crate::audio::intensity(&self.world, self.me);
+        let hushed: bool = matches!(self.phase.root(), Phase::Cards { table, .. } if table.hushed());
         if let Some(audio) = &mut self.audio {
-            audio.play_track(ctx, track, heat, dt);
+            audio.play_track(ctx, track, (heat, hushed), dt);
         }
 
         let battle: bool = matches!(self.phase, Phase::Playing);

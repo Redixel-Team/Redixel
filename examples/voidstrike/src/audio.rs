@@ -21,6 +21,11 @@ const CROSSFADE: f32 = 0.8;
 const LAYER_FADE: f32 = 1.5;
 const LAYER_SLACK: f32 = 0.05;
 
+/// How loud the music stays while the game holds its breath, such as before a
+/// void card turns over, and how quickly it gets there and back, in seconds.
+const HUSH: f32 = 0.15;
+const HUSH_FADE: f32 = 0.3;
+
 /// How close enemies must be to the ship to make the music tense, and how many
 /// of them make it as tense as it gets.
 const THREAT_REACH: f32 = 380.0;
@@ -113,6 +118,22 @@ pub fn intensity(world: &World, me: usize) -> f32 {
         })
         .fold(0.0, f32::max);
     (threat * 0.75 + danger * 0.5).min(1.0).max(floor)
+}
+
+/// Which layers to move from how loud they were set, `set`, to how loud they are
+/// `wanted`, each with its new volume and how long it takes to get there: every
+/// one, quickly, when the music was just hushed or let out again; otherwise
+/// those that are off by more than a little, or due to be fully in or out.
+fn moves(set: &[f32], wanted: &[f32], turned: bool) -> Vec<(usize, f32, f32)> {
+    let fade: f32 = if turned { HUSH_FADE } else { LAYER_FADE };
+    set.iter()
+        .zip(wanted)
+        .enumerate()
+        .filter(|&(_, (was, now)): &(usize, (&f32, &f32))| {
+            turned || (was - now).abs() > LAYER_SLACK || (was != now && (*now == 0.0 || *now == 1.0))
+        })
+        .map(|(layer, (_, now)): (usize, (&f32, &f32))| (layer, *now, fade))
+        .collect()
 }
 
 /// `current` moved `dt` seconds of the way towards `target`, quickly up and
@@ -212,6 +233,7 @@ pub struct Audio {
     playing:   Option<Track>,
     intensity: f32,
     layers:    Vec<f32>,
+    hushed:    bool,
 }
 
 impl Audio {
@@ -224,15 +246,26 @@ impl Audio {
             playing:   None,
             intensity: 0.0,
             layers:    Vec::new(),
+            hushed:    false,
         }
     }
 
     /// Switches to `track`, or to silence, unless that is already so, and
     /// brings its layers `dt` seconds closer to how loud a fight as intense as
-    /// `target` wants them.
-    pub fn play_track(&mut self, ctx: &mut dyn GameContext<Action>, track: Option<Track>, target: f32, dt: f32) {
+    /// `target` wants them, all of them low while `hushed`, without stopping.
+    pub fn play_track(
+        &mut self,
+        ctx: &mut dyn GameContext<Action>,
+        track: Option<Track>,
+        (target, hushed): (f32, bool),
+        dt: f32,
+    ) {
         self.intensity = ease(self.intensity, target, dt);
-        let gains: Vec<f32> = track.map_or_else(Vec::new, |t: Track| t.gains(self.intensity));
+        let quiet: f32 = if hushed { HUSH } else { 1.0 };
+        let gains: Vec<f32> = track.map_or_else(Vec::new, |t: Track| {
+            t.gains(self.intensity).into_iter().map(|g: f32| g * quiet).collect()
+        });
+        let turned: bool = std::mem::replace(&mut self.hushed, hushed) != hushed;
         if self.playing != track {
             self.playing = track;
             match track {
@@ -257,11 +290,9 @@ impl Audio {
             self.layers = gains;
             return;
         }
-        for (layer, (set, wanted)) in self.layers.iter_mut().zip(gains).enumerate() {
-            if (*set - wanted).abs() > LAYER_SLACK || (wanted != *set && (wanted == 0.0 || wanted == 1.0)) {
-                ctx.set_music_layer_volume(layer, wanted, LAYER_FADE);
-                *set = wanted;
-            }
+        for (layer, volume, fade) in moves(&self.layers, &gains, turned) {
+            ctx.set_music_layer_volume(layer, volume, fade);
+            self.layers[layer] = volume;
         }
     }
 
@@ -389,6 +420,17 @@ mod tests {
         let down: f32 = 1.0 - ease(1.0, 0.0, 0.5);
         assert!(up > 0.6 && down < 0.2, "{up} {down}");
         assert!((ease(0.3, 0.3, 1.0) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hushing_moves_every_layer_quickly_and_small_changes_wait() {
+        let all: Vec<(usize, f32, f32)> = moves(&[1.0, 0.5, 0.0], &[HUSH, 0.5 * HUSH, 0.0], true);
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|&(_, _, fade): &(usize, f32, f32)| fade == HUSH_FADE));
+
+        assert!(moves(&[1.0, 0.5, 0.0], &[1.0, 0.53, 0.0], false).is_empty());
+        assert_eq!(moves(&[1.0, 0.5, 0.0], &[1.0, 0.6, 0.0], false), vec![(1, 0.6, LAYER_FADE)]);
+        assert_eq!(moves(&[1.0, 0.98, 0.0], &[1.0, 1.0, 0.02], false), vec![(1, 1.0, LAYER_FADE)]);
     }
 
     #[test]

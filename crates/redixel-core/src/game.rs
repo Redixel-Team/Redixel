@@ -405,6 +405,25 @@ pub trait GameContext<A: InputAction> {
     /// against the outgoing track so switching never leaves a gap of silence.
     fn play_music_with(&mut self, sound: SoundId, options: MusicOptions);
 
+    /// Plays several clips as the layers of one music track, such as a base, a
+    /// percussion and a tension layer, each given with the volume it starts
+    /// at: they start together on the `Music` channel and stay in step however
+    /// long they loop, while [`set_music_layer_volume`](Self::set_music_layer_volume)
+    /// raises and lowers each as the game's intensity changes. The layers
+    /// should all be the same length.
+    ///
+    /// Everything else is as [`play_music_with`](Self::play_music_with): the
+    /// track replaces what is playing, `options` set its overall volume, fade
+    /// in, crossfade and looping, and the music channel and master volumes
+    /// apply to every layer. Stopping or switching the music ends all of them.
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions);
+
+    /// Moves layer number `layer` of the music playing, counted in the order
+    /// [`play_music_layers`](Self::play_music_layers) was given them, to
+    /// `volume` over `fade_seconds`, without a click even at `0.0`. A layer
+    /// the music does not have is ignored.
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade_seconds: f32);
+
     /// Stops the current music track immediately.
     fn stop_music(&mut self);
 

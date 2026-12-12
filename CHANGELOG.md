@@ -36,11 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `NetworkManager::certificate_hash`: the hash of a server's self-signed certificate, for a game hosting from its menus to hand to players joining from a browser.
 - **Platform:** `launch_parameter`, what a game was launched with: `?name=value` in the URL of its page in a browser, `--name=value` on the command line elsewhere, so that a link can carry the server to join.
 - **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
+- **Core:** layered music, with `GameContext::play_music_layers` and `set_music_layer_volume`: clips of the same length start together as the layers of one track and loop in step, while each layer's volume rises or falls over the time asked, without clicks. `play_music` is a track of one layer; the music channel and master volumes, fades and crossfades apply to every layer. Native and web.
 - **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom` and `set_network` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network`, `play_music_layers` and `set_music_layer_volume` as required methods. `AudioManager` gains `play_music_layers` and `set_music_layer_volume` as required methods, and `play_music` becomes a provided one. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.

@@ -341,3 +341,12 @@ impl GpuDevice {
         }
     }
 }
+
+impl Drop for GpuDevice {
+    /// Gives the GPU back at once, which dropping a browser device alone does
+    /// not: the page may go on to start another engine.
+    fn drop(&mut self) {
+        self.surface = None;
+        self.device.destroy();
+    }
+}

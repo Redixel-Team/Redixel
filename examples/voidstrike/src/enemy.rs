@@ -89,6 +89,12 @@ const BREATH_RATE: f32 = 1.6;
 pub const SEGMENT_GAP: f32 = 38.0;
 pub const SEGMENT_SIZE: f32 = 54.0;
 
+/// Which way a leviathan breathing `cast` points its head and its breath, as it
+/// sweeps from side to side.
+fn breath_angle(cast: &Cast) -> f32 {
+    cast.facing + BREATH_SWEEP * (cast.elapsed() * BREATH_RATE).sin()
+}
+
 /// How far a leviathan weaves to each side of its way, and how fast.
 const WEAVE: f32 = 0.8;
 const WEAVE_RATE: f32 = 2.2;
@@ -883,7 +889,7 @@ impl Enemy {
     /// one more for each phase, from two up, turning together.
     pub fn jets(&self) -> Vec<(Vec2, f32)> {
         if let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Breath) {
-            let sweep: f32 = cast.facing + BREATH_SWEEP * (cast.elapsed() * BREATH_RATE).sin();
+            let sweep: f32 = breath_angle(&cast);
             return vec![(self.pos + from_angle(sweep) * (self.kind.stats().size * 0.45), sweep)];
         }
         let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
@@ -1200,7 +1206,7 @@ impl Enemy {
         };
 
         cast.left -= dt;
-        self.step_serpent(&cast, target, dt);
+        self.step_serpent(&mut cast, target, dt);
         if cast.attack == Attack::Slam {
             if cast.charge() < crate::boss::SLAM_LOCK {
                 self.mark = target;
@@ -1230,9 +1236,19 @@ impl Enemy {
     }
 
     /// Runs a leviathan's own moves: diving where it is and coming up under the
-    /// ship it is after, and circling a ship closer and closer.
-    fn step_serpent(&mut self, cast: &Cast, target: Vec2, dt: f32) {
+    /// ship it is after, circling a ship closer and closer, and turning its head
+    /// to breathe at a ship, following it until the breath comes out.
+    fn step_serpent(&mut self, cast: &mut Cast, target: Vec2, dt: f32) {
         match cast.attack {
+            Attack::Breath => {
+                if !cast.active {
+                    let toward: Vec2 = target - self.pos;
+                    cast.facing = toward.y.atan2(toward.x);
+                }
+                let neck: Vec2 = self.trail.first().copied().unwrap_or(self.pos);
+                let goal: Vec2 = neck + from_angle(breath_angle(cast)) * SEGMENT_GAP;
+                self.pos += (goal - self.pos) * (dt * 10.0).min(1.0);
+            }
             Attack::Dive if !cast.active => {
                 self.mark = target;
                 self.burrow = self.pos;

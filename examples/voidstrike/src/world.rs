@@ -2932,7 +2932,7 @@ impl World {
                     player_damage: SURFACE_DAMAGE,
                     color: EnemyKind::Leviathan.stats().color,
                     owner: None,
-                    burn: Burn::Dust,
+                    burn: Burn::Goo,
                     weapon: None,
                 });
                 self.fx
@@ -2953,9 +2953,11 @@ impl World {
                         player_damage: LASH_DAMAGE,
                         color:         EnemyKind::Leviathan.stats().color,
                         owner:         None,
-                        burn:          Burn::Dust,
+                        burn:          Burn::Goo,
                         weapon:        None,
                     });
+                    self.fx
+                        .spawn_ring(tail, LASH_BLAST * 1.4, EnemyKind::Leviathan.stats().color);
                     self.fx.add_shake(14.0);
                 }
             }
@@ -4121,6 +4123,45 @@ pub mod tests {
         );
         let edge: Vec2 = crate::common::ARENA_SIZE;
         assert!((0.0..=edge.x).contains(&head.x) && (0.0..=edge.y).contains(&head.y));
+    }
+
+    #[test]
+    fn a_leviathan_breathes_out_of_its_mouth_at_the_ship_it_turned_to() {
+        let mut world: World = facing(EnemyKind::Leviathan, Attack::Breath);
+        let ship: Vec2 = world.players[0].pos + Vec2::new(-150.0, 300.0);
+        let lair: Vec2 = world.enemies[0].pos;
+        let off =
+            |a: f32, b: f32| -> f32 { ((a - b + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI).abs() };
+        let mut worst: Option<f32> = None;
+        for _ in 0..(12.0 / DT) as usize {
+            if world.enemies[0].cast.is_none() {
+                let back: Vec2 = (ship - lair).normalise() * crate::enemy::SEGMENT_GAP;
+                world.enemies[0].pos = lair;
+                for (k, piece) in world.enemies[0].trail.iter_mut().enumerate() {
+                    *piece = lair + back * (k + 1) as f32;
+                }
+            }
+            world.players[0].pos = ship;
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            let leviathan: &Enemy = &world.enemies[0];
+            let Some(cast) = leviathan.cast.filter(|c: &Cast| c.active && c.attack == Attack::Breath) else {
+                if worst.is_some() {
+                    break;
+                }
+                continue;
+            };
+            let (_, breath): (Vec2, f32) = leviathan.jets()[0];
+            if worst.is_none() {
+                let toward: Vec2 = ship - leviathan.pos;
+                assert!(off(cast.facing, toward.y.atan2(toward.x)) < 0.2, "breathed away from the ship");
+            }
+            let neck: Vec2 = leviathan.pos - leviathan.trail[0];
+            let out: f32 = off(breath, neck.y.atan2(neck.x));
+            worst = Some(worst.map_or(out, |w: f32| w.max(out)));
+        }
+        let worst: f32 = worst.expect("never breathed");
+        assert!(worst < 0.5, "breathed {worst} radians off the way its head faced");
     }
 
     #[test]

@@ -337,7 +337,10 @@ fn draw_serpent(canvas: &mut Canvas, art: &Art, enemy: &Enemy, time: f32) {
         }
     }
     let neck: Vec2 = enemy.trail.first().copied().unwrap_or(enemy.pos - Vec2::Y);
-    let angle: f32 = (enemy.pos - neck).y.atan2((enemy.pos - neck).x);
+    let angle: f32 = match enemy.jets().first() {
+        Some(&(_, breath)) => breath,
+        None => (enemy.pos - neck).y.atan2((enemy.pos - neck).x),
+    };
     let gaping: usize = match enemy.cast {
         Some(cast) if cast.attack == Attack::Breath && cast.active => 2,
         Some(_) => 1,

@@ -16,7 +16,7 @@ use crate::{
         WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
     },
     deck::{self, Card, Tier},
-    effects::{Burn, Effects, ParticleProps, Size},
+    effects::{Anim, Burn, Effects, ParticleProps, Size},
     enemy::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
         elite_chance, ferocity, plan_wave, toughness,
@@ -144,6 +144,13 @@ const SUMMON_DISTANCE: f32 = 360.0;
 /// often it blows up on the way.
 const AGONY: f32 = 3.0;
 const AGONY_BEAT: f32 = 0.11;
+
+/// How far the shockwave of a boss going up reaches, how many columns of fire
+/// shoot up around it, and the colors of the dust and smoke it leaves.
+const DEATH_WAVE: f32 = 900.0;
+const DEATH_COLUMNS: usize = 7;
+const DUST: Rgb = (170, 140, 110);
+const SMOKE: Rgb = (90, 84, 92);
 
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
@@ -2989,6 +2996,10 @@ impl World {
                     Size::Medium
                 };
                 self.blow_up(spot, size, Burn::Fire, stats.color);
+                if self.rng.unit() < 0.25 {
+                    self.fx.spawn_flip(Anim::Pillar, spot, Vec2::ZERO, 1.0, (255, 255, 255));
+                }
+                self.draw_in(pos, stats, 1.0 - left / AGONY);
                 self.fx.add_shake(5.0);
                 self.cue(Cue::Explosion);
             }
@@ -2996,14 +3007,42 @@ impl World {
 
         let gone: Vec<Enemy> = self.husks.extract_if(.., |h: &mut Enemy| h.shifting <= 0.0).collect();
         for husk in gone {
-            let color: Rgb = husk.kind.stats().color;
-            self.blow_up(husk.pos, Size::Huge, Burn::Fire, color);
-            self.blow_up(husk.pos, Size::Large, Burn::Goo, color);
-            for radius in [160.0, 300.0, 440.0] {
-                self.fx.spawn_ring(husk.pos, radius, color);
+            let (pos, stats): (Vec2, EnemyStats) = (husk.pos, husk.kind.stats());
+            self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+            self.blow_up(pos, Size::Huge, Burn::Fire, stats.color);
+            self.blow_up(pos, Size::Large, Burn::Goo, stats.color);
+            self.fx.spawn_wave(pos, DEATH_WAVE, 0.9, stats.color);
+            self.fx.spawn_wave(pos, DEATH_WAVE * 0.6, 1.5, DUST);
+            for i in 0..DEATH_COLUMNS {
+                let dir: Vec2 = from_angle((i as f32 + self.rng.unit()) / DEATH_COLUMNS as f32 * TAU);
+                let spot: Vec2 = pos + dir * stats.size * (0.3 + 0.5 * self.rng.unit());
+                self.fx.spawn_flip(Anim::Pillar, spot, Vec2::ZERO, 1.0, (255, 255, 255));
+                self.fx.spawn_flip(Anim::Puff, spot, dir * 70.0, 2.0, SMOKE);
             }
+            self.fx.spawn_burst(ParticleProps {
+                pos,
+                color: (255, 150, 60),
+                count: 30,
+                speed: 260.0,
+                seed: self.rng.unit() * 100.0,
+                life: 1.6,
+                size: 5.0,
+            });
             self.fx.add_shake(25.0);
             self.cue(Cue::BossDeath);
+        }
+    }
+
+    /// Has light stream into a boss in its last throes, the more the closer it
+    /// is to going up, `spent` of the way there.
+    fn draw_in(&mut self, pos: Vec2, stats: EnemyStats, spent: f32) {
+        let (r, g, b): Rgb = stats.color;
+        let glow: Rgb = (r / 2 + 128, g / 2 + 128, b / 2 + 128);
+        for _ in 0..1 + (spent * 3.0) as usize {
+            let dir: Vec2 = from_angle(self.rng.unit() * TAU);
+            let away: f32 = stats.size * 0.8 + 90.0 + 160.0 * self.rng.unit();
+            self.fx
+                .spawn_flip(Anim::Streak, pos + dir * away, -dir * away * 3.2, 1.0, glow);
         }
     }
 

@@ -5,6 +5,7 @@ use redixel::prelude::{Color, GameContext, TextureId, Vec2};
 use crate::{
     common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
     deck::Tuning,
+    effects::Anim,
     enemy::{Ailment, EnemyKind},
     game::Action,
     genesis::{Picture, Scene, Weather},
@@ -18,6 +19,9 @@ use crate::{
 
 /// How many directions the ship and its missiles are drawn in.
 const DIRECTIONS: usize = 16;
+
+/// How many frames a shockwave's front has.
+const CREST_FRAMES: usize = 4;
 
 /// How many different looks a sector's small and large rocks have.
 const SMALL_ROCKS: usize = 4;
@@ -189,6 +193,134 @@ const RULES: [&[u8]; Rule::ALL.len()] = [
     png!("rule_swarm"),
     png!("rule_darkness"),
     png!("rule_blackhole"),
+];
+
+/// Pieces of a shockwave's front, a frame at a time, heading each of the ways a
+/// ship can.
+const CREST: [[&[u8]; DIRECTIONS]; CREST_FRAMES] = [
+    [
+        png!("fx_crest_0_00"),
+        png!("fx_crest_0_01"),
+        png!("fx_crest_0_02"),
+        png!("fx_crest_0_03"),
+        png!("fx_crest_0_04"),
+        png!("fx_crest_0_05"),
+        png!("fx_crest_0_06"),
+        png!("fx_crest_0_07"),
+        png!("fx_crest_0_08"),
+        png!("fx_crest_0_09"),
+        png!("fx_crest_0_10"),
+        png!("fx_crest_0_11"),
+        png!("fx_crest_0_12"),
+        png!("fx_crest_0_13"),
+        png!("fx_crest_0_14"),
+        png!("fx_crest_0_15"),
+    ],
+    [
+        png!("fx_crest_1_00"),
+        png!("fx_crest_1_01"),
+        png!("fx_crest_1_02"),
+        png!("fx_crest_1_03"),
+        png!("fx_crest_1_04"),
+        png!("fx_crest_1_05"),
+        png!("fx_crest_1_06"),
+        png!("fx_crest_1_07"),
+        png!("fx_crest_1_08"),
+        png!("fx_crest_1_09"),
+        png!("fx_crest_1_10"),
+        png!("fx_crest_1_11"),
+        png!("fx_crest_1_12"),
+        png!("fx_crest_1_13"),
+        png!("fx_crest_1_14"),
+        png!("fx_crest_1_15"),
+    ],
+    [
+        png!("fx_crest_2_00"),
+        png!("fx_crest_2_01"),
+        png!("fx_crest_2_02"),
+        png!("fx_crest_2_03"),
+        png!("fx_crest_2_04"),
+        png!("fx_crest_2_05"),
+        png!("fx_crest_2_06"),
+        png!("fx_crest_2_07"),
+        png!("fx_crest_2_08"),
+        png!("fx_crest_2_09"),
+        png!("fx_crest_2_10"),
+        png!("fx_crest_2_11"),
+        png!("fx_crest_2_12"),
+        png!("fx_crest_2_13"),
+        png!("fx_crest_2_14"),
+        png!("fx_crest_2_15"),
+    ],
+    [
+        png!("fx_crest_3_00"),
+        png!("fx_crest_3_01"),
+        png!("fx_crest_3_02"),
+        png!("fx_crest_3_03"),
+        png!("fx_crest_3_04"),
+        png!("fx_crest_3_05"),
+        png!("fx_crest_3_06"),
+        png!("fx_crest_3_07"),
+        png!("fx_crest_3_08"),
+        png!("fx_crest_3_09"),
+        png!("fx_crest_3_10"),
+        png!("fx_crest_3_11"),
+        png!("fx_crest_3_12"),
+        png!("fx_crest_3_13"),
+        png!("fx_crest_3_14"),
+        png!("fx_crest_3_15"),
+    ],
+];
+
+/// A streak of light, heading each of the ways a ship can.
+const STREAK: [&[u8]; DIRECTIONS] = [
+    png!("fx_streak_00"),
+    png!("fx_streak_01"),
+    png!("fx_streak_02"),
+    png!("fx_streak_03"),
+    png!("fx_streak_04"),
+    png!("fx_streak_05"),
+    png!("fx_streak_06"),
+    png!("fx_streak_07"),
+    png!("fx_streak_08"),
+    png!("fx_streak_09"),
+    png!("fx_streak_10"),
+    png!("fx_streak_11"),
+    png!("fx_streak_12"),
+    png!("fx_streak_13"),
+    png!("fx_streak_14"),
+    png!("fx_streak_15"),
+];
+
+/// The heart of a huge blast, from the flash to the last of its fire.
+const NOVA: [&[u8]; 7] = [
+    png!("fx_nova_0"),
+    png!("fx_nova_1"),
+    png!("fx_nova_2"),
+    png!("fx_nova_3"),
+    png!("fx_nova_4"),
+    png!("fx_nova_5"),
+    png!("fx_nova_6"),
+];
+
+/// A billow of smoke, swelling and coming apart.
+const PUFF: [&[u8]; 6] = [
+    png!("fx_puff_0"),
+    png!("fx_puff_1"),
+    png!("fx_puff_2"),
+    png!("fx_puff_3"),
+    png!("fx_puff_4"),
+    png!("fx_puff_5"),
+];
+
+/// A column of fire bursting up and dying down.
+const PILLAR: [&[u8]; 6] = [
+    png!("fx_pillar_0"),
+    png!("fx_pillar_1"),
+    png!("fx_pillar_2"),
+    png!("fx_pillar_3"),
+    png!("fx_pillar_4"),
+    png!("fx_pillar_5"),
 ];
 
 /// A glow, at each of its sizes.
@@ -515,6 +647,8 @@ pub struct Art {
     mine:           Vec<Sprite>,
     rules:          Vec<Sprite>,
     pub darkness:   Sprite,
+    crest:          Vec<Vec<Sprite>>,
+    anims:          Vec<Vec<Sprite>>,
     places:         Vec<Place>,
     beyond:         Option<(u64, Place)>,
 }
@@ -539,6 +673,13 @@ impl Art {
             mine: MINE.map(&mut one).into(),
             rules: RULES.map(&mut one).into(),
             darkness: one(png!("darkness")),
+            crest: CREST.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
+            anims: vec![
+                NOVA.map(&mut one).into(),
+                PUFF.map(&mut one).into(),
+                PILLAR.map(&mut one).into(),
+                STREAK.map(&mut one).into(),
+            ],
             places,
             beyond: None,
             stars_far: one(png!("stars_far")),
@@ -584,6 +725,21 @@ impl Art {
             .as_ref()
             .and_then(|(_, place): &(u64, Place)| place.enemies.get(kind as usize));
         odd.unwrap_or(&self.enemies[kind as usize])
+    }
+
+    /// A piece of a shockwave's front heading along `angle`, as it looks `frame`.
+    pub fn crest(&self, frame: usize, angle: f32) -> &Sprite {
+        &self.crest[frame % CREST_FRAMES][direction(angle)]
+    }
+
+    /// How `anim` looks with `spent` of it gone, from 0 to 1, heading along
+    /// `angle` if it heads anywhere.
+    pub fn anim(&self, anim: Anim, spent: f32, angle: f32) -> &Sprite {
+        let frames: &[Sprite] = &self.anims[anim as usize];
+        match anim {
+            Anim::Streak => &frames[direction(angle)],
+            _ => &frames[(spent.clamp(0.0, 0.99) * frames.len() as f32) as usize],
+        }
     }
 
     /// A black hole, as it spins with `time`.

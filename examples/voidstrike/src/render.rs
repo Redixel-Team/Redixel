@@ -141,7 +141,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     for asteroid in &world.asteroids {
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
     }
-    world.fx.draw_matter(canvas);
+    world.fx.draw_matter(canvas, art);
     if dark {
         draw_darkness(canvas, art, world.players[me].pos, view, visible);
         draw_lights(world, canvas, art, me);

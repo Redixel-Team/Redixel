@@ -845,6 +845,12 @@ impl World {
         }
     }
 
+    /// Whether the run is out past the campaign, beyond known space or after its
+    /// last wave, where bosses are any of them, guarded and moving every which way.
+    pub fn wild(&self) -> bool {
+        self.wave > FINAL_WAVE || self.voyage.is_some()
+    }
+
     /// Whether there is a way to choose, now that the boss of a sector is down.
     pub fn at_crossroads(&self) -> bool {
         self.event == WaveEvent::Boss && self.crossing.is_none()
@@ -937,11 +943,10 @@ impl World {
         self.embers.clear();
         self.mines.clear();
 
-        let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut self.rng);
+        let wild: bool = self.wild();
+        let (event, mut roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, wild, &mut self.rng);
         let boss: Option<EnemyKind> = roster.iter().copied().find(|k: &EnemyKind| k.is_boss());
-        self.guard = boss
-            .filter(|_: &EnemyKind| wave > FINAL_WAVE)
-            .map(|kind: EnemyKind| self.mix(kind));
+        self.guard = boss.filter(|_: &EnemyKind| wild).map(|kind: EnemyKind| self.mix(kind));
         if self.ruled_by(Rule::Swarm) {
             let common: Vec<EnemyKind> = roster.iter().copied().filter(|k: &EnemyKind| !k.is_boss()).collect();
             for _ in 0..(common.len() as f32 * SWARM_SHARE) as usize {
@@ -1563,7 +1568,7 @@ impl World {
         }
         if kind.is_boss() {
             let rules: Vec<Rule> = self.rules().to_vec();
-            enemy.attacks = boss::draft(kind, enemy.guard, (self.wave, &rules), &mut self.rng);
+            enemy.attacks = boss::draft(kind, enemy.guard, (self.wild(), &rules), &mut self.rng);
         }
 
         let pylons: usize = if kind == EnemyKind::Nemesis {
@@ -3110,7 +3115,7 @@ impl World {
             twin.sicken(TWIN_RETURN * (1.0 + CREW_HEALTH * self.extra_ships()));
             twin.health = twin.max_health;
             let rules: Vec<Rule> = self.rules().to_vec();
-            twin.attacks = boss::draft(EnemyKind::Twin, twin.guard, (self.wave, &rules), &mut self.rng);
+            twin.attacks = boss::draft(EnemyKind::Twin, twin.guard, (self.wild(), &rules), &mut self.rng);
             self.next_id += 1;
             self.enemies.push(twin);
             self.fx.spawn_ring(revival.pos, 160.0, EnemyKind::Twin.stats().color);
@@ -4433,6 +4438,26 @@ pub mod tests {
     }
 
     #[test]
+    fn bosses_beyond_known_space_are_any_of_them_from_the_first_sector_on() {
+        let mut met: Vec<EnemyKind> = Vec::new();
+        for seed in 0..40 {
+            let mut world: World = World::beyond(seed, Ship::Vanguard);
+            world.start_wave(BOSS_EVERY);
+            let boss: EnemyKind = world
+                .queue
+                .iter()
+                .copied()
+                .find(|k: &EnemyKind| k.is_boss())
+                .expect("no boss");
+            assert!(world.guard.is_some(), "{boss:?} guards itself its own way");
+            if !met.contains(&boss) {
+                met.push(boss);
+            }
+        }
+        assert!(met.len() >= 5, "only {met:?}");
+    }
+
+    #[test]
     fn poison_canisters_land_on_a_ship_and_ahead_of_it_and_turn_to_gas_there() {
         let mut world: World = facing(EnemyKind::Hive, Attack::Miasma);
         world.players[0].vel = Vec2::new(200.0, 0.0);
@@ -4851,19 +4876,23 @@ pub mod tests {
     fn bosses_beyond_the_campaign_guard_themselves_another_boss_s_way() {
         let mut mixed: Vec<(EnemyKind, Guard)> = Vec::new();
         for seed in 0..800 {
-            let mut world: World = World::beyond(seed, Ship::Vanguard);
+            let known: bool = seed % 4 == 0;
+            let mut world: World = if known {
+                World::new(seed, Ship::Vanguard, FINAL_WAVE)
+            } else {
+                World::beyond(seed, Ship::Vanguard)
+            };
             world.demo = true;
-            let wave: u32 = if seed % 4 == 0 {
+            world.start_wave(if known {
                 FINAL_WAVE
             } else {
-                FINAL_WAVE + BOSS_EVERY
-            };
-            world.start_wave(wave);
+                BOSS_EVERY * (1 + seed as u32 % 9)
+            });
             let kind: EnemyKind = world.queue.iter().copied().find(|k: &EnemyKind| k.is_boss()).unwrap();
             world.spawn(kind, center() + Vec2::X * 400.0);
             let boss: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.kind.is_boss()).unwrap();
 
-            if wave == FINAL_WAVE {
+            if known {
                 assert_eq!(boss.guard, kind.guard());
                 continue;
             }

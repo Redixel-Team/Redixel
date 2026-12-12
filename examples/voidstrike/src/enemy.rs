@@ -1466,17 +1466,12 @@ const UNLOCKS: [(u32, EnemyKind); 8] = [
 
 /// Decides what `wave` is like and who is in it, in spawn order. Each wave
 /// fields skitters and up to three other kinds, so no two feel the same, and
-/// always whichever kind it introduces.
-pub fn plan_wave(wave: u32, rng: &mut Rng) -> (WaveEvent, Vec<EnemyKind>) {
+/// always whichever kind it introduces. Out in the `wild`, beyond the campaign,
+/// its boss is any of them rather than the campaign's next.
+pub fn plan_wave(wave: u32, wild: bool, rng: &mut Rng) -> (WaveEvent, Vec<EnemyKind>) {
     let event: WaveEvent = WaveEvent::roll(wave, rng);
     let mut roster: Vec<EnemyKind> = EnemyKind::boss_of(wave)
-        .map(|boss: EnemyKind| {
-            if wave > FINAL_WAVE {
-                EnemyKind::any_boss(rng)
-            } else {
-                boss
-            }
-        })
+        .map(|boss: EnemyKind| if wild { EnemyKind::any_boss(rng) } else { boss })
         .into_iter()
         .collect();
 
@@ -1517,7 +1512,7 @@ mod tests {
     fn waves_spend_their_whole_budget_and_bring_a_boss_every_fifth() {
         let mut rng: Rng = Rng::new(3);
         for wave in 1..=40 {
-            let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut rng);
+            let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, wave > FINAL_WAVE, &mut rng);
             let spent: u32 = roster.iter().map(|k: &EnemyKind| k.stats().cost).sum();
             let bosses: usize = roster.iter().filter(|k: &&EnemyKind| k.is_boss()).count();
 
@@ -1828,7 +1823,7 @@ mod tests {
 
     #[test]
     fn the_first_wave_is_only_skitters() {
-        let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(1, &mut Rng::new(1));
+        let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(1, false, &mut Rng::new(1));
         assert_eq!(event, WaveEvent::None);
         assert!(roster.iter().all(|k: &EnemyKind| *k == EnemyKind::Skitter));
     }
@@ -1839,7 +1834,7 @@ mod tests {
         let mut kinds: Vec<EnemyKind> = vec![EnemyKind::Spore, EnemyKind::Pylon, EnemyKind::Egg];
         let mut events: Vec<WaveEvent> = Vec::new();
         for wave in 1..=200 {
-            let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, &mut rng);
+            let (event, roster): (WaveEvent, Vec<EnemyKind>) = plan_wave(wave, wave > FINAL_WAVE, &mut rng);
             events.push(event);
             kinds.extend(roster);
         }

@@ -7,7 +7,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     arena::Arena,
-    common::{ARENA_SIZE, FINAL_WAVE, Rng, from_angle},
+    common::{ARENA_SIZE, Rng, from_angle},
     enemy::{EnemyKind, Guard},
     sector::Rule,
 };
@@ -237,11 +237,11 @@ fn campaign(kind: EnemyKind) -> &'static [Attack] {
     }
 }
 
-/// The moves a boss of that `kind`, guarded by `guard`, makes in `wave` under
-/// `rules`: its own in the campaign, and beyond it as many made up as it has
+/// The moves a boss of that `kind`, guarded by `guard`, makes under `rules`:
+/// its own in the campaign, and out in the `wild` as many made up as it has
 /// phases, none unfair with the others or with where it is fought.
-pub fn draft(kind: EnemyKind, guard: Option<Guard>, (wave, rules): (u32, &[Rule]), rng: &mut Rng) -> Vec<Attack> {
-    if wave <= FINAL_WAVE {
+pub fn draft(kind: EnemyKind, guard: Option<Guard>, (wild, rules): (bool, &[Rule]), rng: &mut Rng) -> Vec<Attack> {
+    if !wild {
         return campaign(kind).to_vec();
     }
     let mut chosen: Vec<Attack> = Vec::new();
@@ -361,7 +361,7 @@ mod tests {
             let kind: EnemyKind = EnemyKind::ALL[EnemyKind::Overlord as usize + rng.index(5)];
             let guard: Option<Guard> = Some(Guard::ALL[rng.index(Guard::ALL.len())]);
             let rules: [Rule; 1] = [Rule::ALL[rng.index(Rule::ALL.len())]];
-            let moves: Vec<Attack> = draft(kind, guard, (FINAL_WAVE + 5, &rules), &mut rng);
+            let moves: Vec<Attack> = draft(kind, guard, (true, &rules), &mut rng);
             assert_eq!(moves.len(), kind.phases() as usize);
             for (i, a) in moves.iter().enumerate() {
                 assert!(a.suits(guard) && a.bears(rules[0]), "{a:?} {guard:?} {rules:?}");

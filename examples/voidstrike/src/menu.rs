@@ -509,6 +509,10 @@ const STATS_TOP: f32 = 570.0;
 const STATS_WIDTH: f32 = 300.0;
 /// How many weapons are shown for each ship, the ones that dealt the most.
 const STATS_WEAPONS: usize = 3;
+/// How far a damage bar keeps from the longest name beside it, and how much room
+/// is left after it for the number.
+const STATS_GAP: f32 = 12.0;
+const STATS_NUMBER: f32 = 54.0;
 
 /// Draws what each ship did over the run, side by side, once the end has had
 /// time to sink in.
@@ -537,7 +541,7 @@ pub fn draw_stats(canvas: &mut Canvas, world: &World, age: f32) {
 /// Draws what the ship `pilot` did, in a column starting at `left`.
 fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, color, light): (f32, Color, Color)) {
     const WIDTH: f32 = STATS_WIDTH - 36.0;
-    const BAR: Vec2 = Vec2::new(96.0, 6.0);
+    const BAR_HEIGHT: f32 = 6.0;
 
     let stats: &Stats = &world.players[pilot].stats;
     let ship: Ship = world.players[pilot].loadout.ship;
@@ -554,16 +558,23 @@ fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, col
         .collect();
     weapons.sort_by(|a: &(WeaponType, f32), b: &(WeaponType, f32)| b.1.total_cmp(&a.1));
     let most: f32 = stats.dealt().max(1.0);
-    let rows = weapons
+    let rows: Vec<(&str, Color, f32)> = weapons
         .into_iter()
         .take(STATS_WEAPONS)
         .map(|(w, dealt): (WeaponType, f32)| (w.name(), opaque(w.color()), dealt))
-        .chain((stats.other > 0.0).then_some(("OTHER", Color::WHITE, stats.other)));
+        .chain((stats.other > 0.0).then_some(("OTHER", Color::WHITE, stats.other)))
+        .collect();
+    let widest: f32 = rows
+        .iter()
+        .map(|&(name, _, _): &(&str, Color, f32)| Style::Fine.width(name))
+        .fold(0.0, f32::max);
+    let start: f32 = ((left + widest + STATS_GAP) / PIXEL).ceil() * PIXEL;
+    let span: f32 = (((left + WIDTH - STATS_NUMBER) - start) / PIXEL).floor() * PIXEL;
     for (name, tint, dealt) in rows {
         y += 18.0;
         canvas.text(name, Vec2::new(left, y), Style::Fine, light);
-        let bar: Vec2 = Vec2::new(left + WIDTH - BAR.x - 48.0, y + 4.0);
-        canvas.bar(bar, BAR, dealt / most, tint.with_alpha(light.a));
+        let bar: Vec2 = Vec2::new(start, y + 4.0);
+        canvas.bar(bar, Vec2::new(span, BAR_HEIGHT), dealt / most, tint.with_alpha(light.a));
         canvas.text_right(&short_number(dealt), Vec2::new(left + WIDTH, y), Style::Fine, light);
     }
     if !stats.rescued.is_empty() {
@@ -685,6 +696,15 @@ mod tests {
             assert_eq!(card_at(pos + CARD_SIZE / 2.0), Some(i));
             assert!(pos.x >= 0.0 && pos.x + CARD_SIZE.x <= VIEW_SIZE.x);
         }
+    }
+
+    #[test]
+    fn every_weapon_name_leaves_room_for_a_damage_bar() {
+        let widest: f32 = WeaponType::ALL
+            .into_iter()
+            .map(|w: WeaponType| Style::Fine.width(w.name()))
+            .fold(0.0, f32::max);
+        assert!(STATS_WIDTH - 36.0 - widest - STATS_GAP - STATS_NUMBER >= 60.0);
     }
 
     #[test]

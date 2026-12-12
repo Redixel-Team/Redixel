@@ -3175,7 +3175,7 @@ impl World {
             _ => Size::Huge,
         };
         self.fx.add_shake(blast.radius * 0.07);
-        self.fx.spawn_ring(blast.pos, blast.radius, blast.color);
+        self.fx.spawn_wave(blast.pos, blast.radius * 1.15, 0.4, blast.color);
         self.blow_up(blast.pos, size, blast.burn, blast.color);
         self.cue(Cue::Explosion);
     }

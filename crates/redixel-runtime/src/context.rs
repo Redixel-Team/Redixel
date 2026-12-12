@@ -54,11 +54,32 @@ pub struct TextureRequest {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AudioCommand {
-    PlaySound { clip: SoundId, volume: f32, pitch: f32 },
-    PlayMusic { clip: SoundId, options: MusicOptions },
-    StopMusic { fade_out: f32 },
+    PlaySound {
+        clip:   SoundId,
+        volume: f32,
+        pitch:  f32,
+    },
+    PlayMusic {
+        clip:    SoundId,
+        options: MusicOptions,
+    },
+    PlayMusicLayers {
+        layers:  Vec<(SoundId, f32)>,
+        options: MusicOptions,
+    },
+    SetMusicLayerVolume {
+        layer:  usize,
+        volume: f32,
+        fade:   f32,
+    },
+    StopMusic {
+        fade_out: f32,
+    },
     SetMasterVolume(f32),
-    SetChannelVolume { channel: AudioChannel, volume: f32 },
+    SetChannelVolume {
+        channel: AudioChannel,
+        volume:  f32,
+    },
 }
 
 /// An audio clip the game asked to load, waiting for the runtime to hand it
@@ -529,6 +550,24 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.audio_commands.push(AudioCommand::PlayMusic {
             clip:    sound,
             options: options.clamped(),
+        });
+    }
+
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
+        self.audio_commands.push(AudioCommand::PlayMusicLayers {
+            layers:  layers
+                .iter()
+                .map(|&(clip, volume): &(SoundId, f32)| (clip, clamp_volume(volume)))
+                .collect(),
+            options: options.clamped(),
+        });
+    }
+
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade_seconds: f32) {
+        self.audio_commands.push(AudioCommand::SetMusicLayerVolume {
+            layer,
+            volume: clamp_volume(volume),
+            fade: clamp_fade(fade_seconds),
         });
     }
 

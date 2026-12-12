@@ -14,18 +14,41 @@ const MAX_WAIT_SECS: f32 = 2.0;
 /// copies the moment a slow decode resolves.
 const MAX_WAITING_SOUNDS: usize = 32;
 
-/// A play whose clip has finished decoding and can start.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A play whose clips have finished decoding and can start: a sound, or a
+/// music track of one or more layers, each a clip and its volume.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ReadyPlay {
-    Sound { clip: SoundId, volume: f32, pitch: f32 },
-    Music { clip: SoundId, options: MusicOptions },
+    Sound {
+        clip:   SoundId,
+        volume: f32,
+        pitch:  f32,
+    },
+    Music {
+        layers:  Vec<(SoundId, f32)>,
+        options: MusicOptions,
+    },
 }
 
 impl ReadyPlay {
-    fn clip(&self) -> SoundId {
-        match *self {
-            ReadyPlay::Sound { clip, .. } | ReadyPlay::Music { clip, .. } => clip,
+    fn state(&self, state: &impl Fn(SoundId) -> ClipState) -> ClipState {
+        match self {
+            ReadyPlay::Sound { clip, .. } => state(*clip),
+            ReadyPlay::Music { layers, .. } => music_state(layers, state),
         }
+    }
+}
+
+/// Where the clips of a music track stand together: pending while any of
+/// them is, failed once every one of them has, and ready otherwise, a layer
+/// that failed staying silent.
+pub(crate) fn music_state(layers: &[(SoundId, f32)], state: impl Fn(SoundId) -> ClipState) -> ClipState {
+    let states: Vec<ClipState> = layers.iter().map(|&(clip, _): &(SoundId, f32)| state(clip)).collect();
+    if states.contains(&ClipState::Pending) {
+        ClipState::Pending
+    } else if states.iter().all(|clip: &ClipState| *clip == ClipState::Failed) {
+        ClipState::Failed
+    } else {
+        ClipState::Ready
     }
 }
 
@@ -58,13 +81,32 @@ impl PendingPlays {
         }
     }
 
-    /// Holds a music play until its clip resolves, replacing any music play
-    /// already waiting.
-    pub(crate) fn wait_music(&mut self, clip: SoundId, options: MusicOptions) {
+    /// Holds a music play until every one of its layers' clips resolves,
+    /// replacing any music play already waiting.
+    pub(crate) fn wait_music(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
         self.music = Some(Waiting {
-            play: ReadyPlay::Music { clip, options },
+            play: ReadyPlay::Music {
+                layers: layers.to_vec(),
+                options,
+            },
             age:  0.0,
         });
+    }
+
+    /// Has the waiting music play start its layer number `layer` at `volume`,
+    /// reporting whether a music play is waiting at all.
+    pub(crate) fn set_music_layer_volume(&mut self, layer: usize, volume: f32) -> bool {
+        let Some(Waiting {
+            play: ReadyPlay::Music { layers, .. },
+            ..
+        }) = &mut self.music
+        else {
+            return false;
+        };
+        if let Some((_, start)) = layers.get_mut(layer) {
+            *start = volume;
+        }
+        true
     }
 
     /// Drops the waiting music play, if any.
@@ -101,11 +143,9 @@ fn keep_waiting(
     state: &impl Fn(SoundId) -> ClipState,
     ready: &mut Vec<ReadyPlay>,
 ) -> bool {
-    let clip: SoundId = waiting.play.clip();
-
-    match state(clip) {
+    match waiting.play.state(state) {
         ClipState::Ready => {
-            ready.push(waiting.play);
+            ready.push(waiting.play.clone());
             false
         }
         ClipState::Failed => false,
@@ -114,10 +154,7 @@ fn keep_waiting(
             if waiting.age < max_wait {
                 true
             } else {
-                log::warn!(
-                    "A play of sound {} was dropped after waiting {max_wait}s for it to decode.",
-                    clip.index()
-                );
+                log::warn!("A play was dropped after waiting {max_wait}s for its sound to decode.");
                 false
             }
         }
@@ -137,6 +174,53 @@ mod tests {
             volume: 1.0,
             pitch: 1.0,
         }
+    }
+
+    fn music(layers: &[(SoundId, f32)]) -> ReadyPlay {
+        ReadyPlay::Music {
+            layers:  layers.to_vec(),
+            options: MusicOptions::default(),
+        }
+    }
+
+    #[test]
+    fn layered_music_waits_for_every_layer_and_keeps_a_failed_one_silent() {
+        let mut pending: PendingPlays = PendingPlays::default();
+        pending.wait_music(&[(CLIP, 1.0), (OTHER, 0.5)], MusicOptions::default());
+        let only_clip_ready = |id: SoundId| -> ClipState {
+            if id == CLIP {
+                ClipState::Ready
+            } else {
+                ClipState::Pending
+            }
+        };
+        assert!(pending.take_ready(0.1, only_clip_ready).is_empty());
+
+        let other_failed = |id: SoundId| -> ClipState {
+            if id == CLIP {
+                ClipState::Ready
+            } else {
+                ClipState::Failed
+            }
+        };
+        assert_eq!(pending.take_ready(0.1, other_failed), vec![music(&[(CLIP, 1.0), (OTHER, 0.5)])]);
+
+        pending.wait_music(&[(CLIP, 1.0), (OTHER, 1.0)], MusicOptions::default());
+        assert!(pending.take_ready(0.1, |_: SoundId| ClipState::Failed).is_empty());
+    }
+
+    #[test]
+    fn a_layer_volume_set_while_music_waits_is_where_it_starts() {
+        let mut pending: PendingPlays = PendingPlays::default();
+        assert!(!pending.set_music_layer_volume(0, 0.5));
+
+        pending.wait_music(&[(CLIP, 1.0), (OTHER, 1.0)], MusicOptions::default());
+        assert!(pending.set_music_layer_volume(1, 0.25));
+        assert!(pending.set_music_layer_volume(7, 0.25));
+        assert_eq!(
+            pending.take_ready(0.1, |_: SoundId| ClipState::Ready),
+            vec![music(&[(CLIP, 1.0), (OTHER, 0.25)])]
+        );
     }
 
     #[test]
@@ -177,7 +261,7 @@ mod tests {
     #[test]
     fn a_music_play_waits_past_the_sound_deadline() {
         let mut pending: PendingPlays = PendingPlays::default();
-        pending.wait_music(CLIP, MusicOptions::default());
+        pending.wait_music(&[(CLIP, 1.0)], MusicOptions::default());
 
         assert!(
             pending
@@ -186,10 +270,7 @@ mod tests {
         );
         assert_eq!(
             pending.take_ready(0.1, |_: SoundId| ClipState::Ready),
-            vec![ReadyPlay::Music {
-                clip:    CLIP,
-                options: MusicOptions::default(),
-            }],
+            vec![music(&[(CLIP, 1.0)])],
             "a long track that decodes slowly must still start"
         );
     }
@@ -197,22 +278,19 @@ mod tests {
     #[test]
     fn a_newer_music_play_replaces_the_waiting_one() {
         let mut pending: PendingPlays = PendingPlays::default();
-        pending.wait_music(CLIP, MusicOptions::default());
-        pending.wait_music(OTHER, MusicOptions::default());
+        pending.wait_music(&[(CLIP, 1.0)], MusicOptions::default());
+        pending.wait_music(&[(OTHER, 1.0)], MusicOptions::default());
 
         assert_eq!(
             pending.take_ready(0.1, |_: SoundId| ClipState::Ready),
-            vec![ReadyPlay::Music {
-                clip:    OTHER,
-                options: MusicOptions::default(),
-            }]
+            vec![music(&[(OTHER, 1.0)])]
         );
     }
 
     #[test]
     fn cancelling_music_drops_its_waiting_play() {
         let mut pending: PendingPlays = PendingPlays::default();
-        pending.wait_music(CLIP, MusicOptions::default());
+        pending.wait_music(&[(CLIP, 1.0)], MusicOptions::default());
         pending.cancel_music();
 
         assert!(pending.take_ready(0.1, |_: SoundId| ClipState::Ready).is_empty());

@@ -9,12 +9,18 @@ use serde::{Deserialize, Serialize};
 use toml::de;
 
 /// One example's public metadata, serialized to `dist/games_manifest.json`.
+///
+/// `version` changes whenever its web build does, for a page to load the new
+/// one past any cache while loading an unchanged one from it; it is left out
+/// when the build is not in `dist/`.
 #[derive(Serialize)]
 struct GameManifest {
     id:          String,
     title:       String,
     description: String,
     tags:        Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version:     Option<String>,
 }
 
 /// Mirrors the `[package]` / `[package.metadata.game]` tables of an example's
@@ -48,6 +54,7 @@ struct GameMetadata {
 /// table (internal/dev-only ones) are skipped.
 fn main() {
     let examples_dir: &Path = Path::new("examples");
+    let dist_dir: &Path = Path::new("dist");
     let mut games: Vec<GameManifest> = Vec::new();
 
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(examples_dir)
@@ -79,6 +86,7 @@ fn main() {
         };
 
         games.push(GameManifest {
+            version:     build_version(&dist_dir.join(&manifest.package.name), &manifest.package.name),
             id:          manifest.package.name,
             title:       game.title,
             description: game.description,
@@ -86,11 +94,48 @@ fn main() {
         });
     }
 
-    let dist_dir: &Path = Path::new("dist");
     if !dist_dir.exists() {
         fs::create_dir_all(dist_dir).expect("failed to create dist/");
     }
 
     let json: String = serde_json::to_string_pretty(&games).expect("failed to serialize manifest");
     fs::write(dist_dir.join("games_manifest.json"), json).expect("failed to write games_manifest.json");
+}
+
+/// A fingerprint of the web build of `name` in `dir`, its module and its
+/// WebAssembly, if both are there.
+fn build_version(dir: &Path, name: &str) -> Option<String> {
+    let script: Vec<u8> = fs::read(dir.join(format!("{name}.js"))).ok()?;
+    let wasm: Vec<u8> = fs::read(dir.join(format!("{name}_bg.wasm"))).ok()?;
+    Some(format!("{:016x}", fingerprint([script.as_slice(), wasm.as_slice()])))
+}
+
+/// FNV-1a over `parts` in order: the same bytes give the same number on any
+/// machine and toolchain, which the standard library's hasher does not promise.
+fn fingerprint<const N: usize>(parts: [&[u8]; N]) -> u64 {
+    parts
+        .iter()
+        .flat_map(|part: &&[u8]| part.iter())
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte: &u8| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fingerprint_follows_the_bytes() {
+        assert_eq!(fingerprint([b"".as_slice()]), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fingerprint([b"a".as_slice()]), 0xaf63_dc4c_8601_ec8c);
+        let one: u64 = fingerprint([b"module".as_slice(), b"wasm".as_slice()]);
+        assert_eq!(one, fingerprint([b"module".as_slice(), b"wasm".as_slice()]));
+        assert_ne!(one, fingerprint([b"module".as_slice(), b"wasn".as_slice()]));
+    }
+
+    #[test]
+    fn a_game_not_built_has_no_version() {
+        assert_eq!(build_version(Path::new("no/such/dir"), "pong"), None);
+    }
 }

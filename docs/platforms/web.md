@@ -67,3 +67,5 @@ await game.shutdown();     // stops it
 game.restart();            // starts it again
 ```
 
+`games_manifest.json` gives each game a `version` that changes with its build, for a page to put in the URLs it loads the game from, so that a new build is not hidden behind a cached one.
+

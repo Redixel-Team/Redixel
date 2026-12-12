@@ -1156,8 +1156,9 @@ impl Game for Voidstrike {
         }
 
         let track: Option<Track> = self.track();
+        let heat: f32 = crate::audio::intensity(&self.world, self.me);
         if let Some(audio) = &mut self.audio {
-            audio.play_track(ctx, track);
+            audio.play_track(ctx, track, heat, dt);
         }
 
         let battle: bool = matches!(self.phase, Phase::Playing);

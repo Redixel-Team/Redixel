@@ -1,6 +1,11 @@
 use redixel::prelude::{GameContext, MusicOptions, SoundId};
 
-use crate::{game::Action, weapon::WeaponType, world::Cue};
+use crate::{
+    enemy::Enemy,
+    game::Action,
+    weapon::WeaponType,
+    world::{Cue, World},
+};
 
 macro_rules! clip {
     ($name:literal) => {
@@ -11,6 +16,26 @@ macro_rules! clip {
 /// How long one track takes to give way to the next, in seconds.
 const CROSSFADE: f32 = 0.8;
 
+/// How long a layer takes to rise or fall to where the fight puts it, in
+/// seconds, and how far off it may be before it is moved.
+const LAYER_FADE: f32 = 1.5;
+const LAYER_SLACK: f32 = 0.05;
+
+/// How close enemies must be to the ship to make the music tense, and how many
+/// of them make it as tense as it gets.
+const THREAT_REACH: f32 = 380.0;
+const THREAT_FULL: f32 = 8.0;
+
+/// How intense the music stays while a boss is about, and while it is in its
+/// last phase.
+const BOSS_FLOOR: f32 = 0.5;
+const FURY_FLOOR: f32 = 0.85;
+
+/// How long the intensity takes to come most of the way to where the fight
+/// puts it, rising and falling, in seconds.
+const RISE: f32 = 0.5;
+const FALL: f32 = 3.0;
+
 /// Background music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Track {
@@ -20,12 +45,82 @@ pub enum Track {
     Boss,
 }
 
-const TRACKS: [&[u8]; 4] = [
-    clip!("music_title"),
-    clip!("music_battle_a"),
-    clip!("music_battle_b"),
-    clip!("music_boss"),
+impl Track {
+    /// How loud each of its layers is when the fight is as intense as
+    /// `intensity`, from 0 to 1: the base always, a battle's drums and then its
+    /// tension coming in as it heats up, and a boss's fury near the end.
+    fn gains(self, intensity: f32) -> Vec<f32> {
+        let ramp = |from: f32, to: f32| -> f32 { ((intensity - from) / (to - from)).clamp(0.0, 1.0) };
+        match self {
+            Track::Title => vec![1.0],
+            Track::BattleA | Track::BattleB => vec![1.0, ramp(0.2, 0.5), ramp(0.55, 0.85)],
+            Track::Boss => vec![1.0, if intensity > 0.8 { 1.0 } else { 0.0 }],
+        }
+    }
+}
+
+/// The layers of each [`Track`], all of a track as long as each other, its
+/// base first.
+const TRACKS: [&[&[u8]]; 4] = [
+    &[clip!("music_title")],
+    &[
+        clip!("music_battle_a_base"),
+        clip!("music_battle_a_drums"),
+        clip!("music_battle_a_tension"),
+    ],
+    &[
+        clip!("music_battle_b_base"),
+        clip!("music_battle_b_drums"),
+        clip!("music_battle_b_tension"),
+    ],
+    &[clip!("music_boss_base"), clip!("music_boss_fury")],
 ];
+
+/// How intense the fight is for the ship of `me`, from 0 to 1: how many enemies
+/// are close, a boss or an elite counting for more, and how battered the ship is.
+/// A boss keeps it up, higher still in its last phase, and nothing is intense
+/// while a wave is being cleared.
+pub fn intensity(world: &World, me: usize) -> f32 {
+    let Some(ship) = world.players.get(me) else { return 0.0 };
+    if world.clear_time() > 0.0 {
+        return 0.0;
+    }
+    let near = |e: &&Enemy| -> bool { !e.illusion && (e.pos - ship.pos).length() < THREAT_REACH };
+    let weight = |e: &Enemy| -> f32 {
+        match e.kind {
+            kind if kind.is_boss() => 3.0,
+            kind if kind.is_rooted() => 0.5,
+            _ if e.elite => 2.0,
+            _ => 1.0,
+        }
+    };
+    let threat: f32 = (world.enemies.iter().filter(near).map(weight).sum::<f32>() / THREAT_FULL).min(1.0);
+    let danger: f32 = if ship.alive() {
+        1.0 - (ship.health / ship.loadout.max_health()).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let floor: f32 = world
+        .enemies
+        .iter()
+        .filter(|e: &&Enemy| e.kind.is_boss() && !e.illusion)
+        .map(|e: &Enemy| {
+            if e.phase >= e.kind.phases() {
+                FURY_FLOOR
+            } else {
+                BOSS_FLOOR
+            }
+        })
+        .fold(0.0, f32::max);
+    (threat * 0.75 + danger * 0.5).min(1.0).max(floor)
+}
+
+/// `current` moved `dt` seconds of the way towards `target`, quickly up and
+/// slowly down, so the music swells with a fight and lingers after it.
+fn ease(current: f32, target: f32, dt: f32) -> f32 {
+    let pace: f32 = if target > current { RISE } else { FALL };
+    current + (target - current) * (1.0 - (-dt / pace).exp())
+}
 
 /// A sound effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,40 +204,64 @@ const EFFECTS: [&[u8]; 37] = [
     clip!("crash"),
 ];
 
-/// Everything the game sounds like.
+/// Everything the game sounds like: the effects, the layers of each track, the
+/// track playing, how intense the music is, and how loud its layers were set.
 pub struct Audio {
-    effects: Vec<SoundId>,
-    tracks:  Vec<SoundId>,
-    playing: Option<Track>,
+    effects:   Vec<SoundId>,
+    tracks:    Vec<Vec<SoundId>>,
+    playing:   Option<Track>,
+    intensity: f32,
+    layers:    Vec<f32>,
 }
 
 impl Audio {
     pub fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
-            effects: EFFECTS.map(|ogg: &[u8]| ctx.load_sound(ogg)).into(),
-            tracks:  TRACKS.map(|ogg: &[u8]| ctx.load_sound(ogg)).into(),
-            playing: None,
+            effects:   EFFECTS.map(|ogg: &[u8]| ctx.load_sound(ogg)).into(),
+            tracks:    TRACKS
+                .map(|layers: &[&[u8]]| layers.iter().map(|ogg: &&[u8]| ctx.load_sound(ogg)).collect())
+                .into(),
+            playing:   None,
+            intensity: 0.0,
+            layers:    Vec::new(),
         }
     }
 
-    /// Switches to `track`, or to silence, unless that is already so.
-    pub fn play_track(&mut self, ctx: &mut dyn GameContext<Action>, track: Option<Track>) {
-        if self.playing == track {
+    /// Switches to `track`, or to silence, unless that is already so, and
+    /// brings its layers `dt` seconds closer to how loud a fight as intense as
+    /// `target` wants them.
+    pub fn play_track(&mut self, ctx: &mut dyn GameContext<Action>, track: Option<Track>, target: f32, dt: f32) {
+        self.intensity = ease(self.intensity, target, dt);
+        let gains: Vec<f32> = track.map_or_else(Vec::new, |t: Track| t.gains(self.intensity));
+        if self.playing != track {
+            self.playing = track;
+            match track {
+                Some(track) => {
+                    let layers: Vec<(SoundId, f32)> = self.tracks[track as usize]
+                        .iter()
+                        .copied()
+                        .zip(gains.iter().copied())
+                        .collect();
+                    ctx.play_music_layers(
+                        &layers,
+                        MusicOptions {
+                            volume:            0.7,
+                            fade_in:           CROSSFADE,
+                            fade_out_previous: CROSSFADE,
+                            looped:            true,
+                        },
+                    );
+                }
+                None => ctx.stop_music_fade(CROSSFADE),
+            }
+            self.layers = gains;
             return;
         }
-
-        self.playing = track;
-        match track {
-            Some(track) => ctx.play_music_with(
-                self.tracks[track as usize],
-                MusicOptions {
-                    volume:            0.7,
-                    fade_in:           CROSSFADE,
-                    fade_out_previous: CROSSFADE,
-                    looped:            true,
-                },
-            ),
-            None => ctx.stop_music_fade(CROSSFADE),
+        for (layer, (set, wanted)) in self.layers.iter_mut().zip(gains).enumerate() {
+            if (*set - wanted).abs() > LAYER_SLACK || (wanted != *set && (wanted == 0.0 || wanted == 1.0)) {
+                ctx.set_music_layer_volume(layer, wanted, LAYER_FADE);
+                *set = wanted;
+            }
         }
     }
 
@@ -185,5 +304,106 @@ impl Audio {
             Cue::Warning => (Sfx::Warning, 0.5),
         };
         self.play(ctx, effect, volume, 0.94 + 0.12 * variety);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use redixel::prelude::Vec2;
+
+    use super::*;
+    use crate::{
+        enemy::EnemyKind,
+        world::{
+            Player,
+            tests::{add_enemy, empty_world},
+        },
+    };
+
+    fn with(kinds: &[EnemyKind], away: f32) -> World {
+        let mut world: World = empty_world();
+        let at: Vec2 = world.players[0].pos + Vec2::X * away;
+        for (i, kind) in kinds.iter().enumerate() {
+            add_enemy(&mut world, *kind, at + Vec2::Y * (i as f32 * 4.0));
+        }
+        world.enemies.retain(|e: &Enemy| kinds.contains(&e.kind));
+        world
+    }
+
+    #[test]
+    fn an_empty_arena_is_calm_and_a_crowd_at_the_ship_is_as_tense_as_it_gets() {
+        assert_eq!(intensity(&empty_world(), 0), 0.0);
+        let crowd: World = with(&[EnemyKind::Skitter; 12], 60.0);
+        assert!(intensity(&crowd, 0) >= 0.75);
+        let far: World = with(&[EnemyKind::Skitter; 12], THREAT_REACH + 200.0);
+        assert_eq!(intensity(&far, 0), 0.0);
+    }
+
+    #[test]
+    fn a_battered_ship_raises_it() {
+        let mut world: World = empty_world();
+        let player: &mut Player = &mut world.players[0];
+        player.health = player.loadout.max_health() * 0.2;
+        assert!(intensity(&world, 0) > 0.35);
+    }
+
+    #[test]
+    fn a_boss_keeps_it_up_and_its_last_phase_brings_the_fury() {
+        let mut world: World = with(&[EnemyKind::Overlord], THREAT_REACH * 3.0);
+        assert_eq!(intensity(&world, 0), BOSS_FLOOR);
+        assert_eq!(Track::Boss.gains(intensity(&world, 0))[1], 0.0);
+        let boss: &mut Enemy = world
+            .enemies
+            .iter_mut()
+            .find(|e: &&mut Enemy| e.kind.is_boss())
+            .unwrap();
+        boss.phase = boss.kind.phases();
+        assert_eq!(intensity(&world, 0), FURY_FLOOR);
+        assert_eq!(Track::Boss.gains(intensity(&world, 0))[1], 1.0);
+    }
+
+    #[test]
+    fn nothing_is_intense_while_a_wave_is_cleared() {
+        let mut world: World = with(&[EnemyKind::Skitter; 12], 60.0);
+        world.clear_timer = 1.0;
+        assert_eq!(intensity(&world, 0), 0.0);
+    }
+
+    #[test]
+    fn each_ship_of_a_crew_hears_its_own_fight() {
+        let mut world: World = World::crew(1, &[crate::ship::Ship::Vanguard, crate::ship::Ship::Phantom], 1);
+        world.enemies.clear();
+        world.players[1].pos = world.players[0].pos + Vec2::X * 2000.0;
+        let near: Vec2 = world.players[0].pos;
+        for i in 0..12 {
+            add_enemy(&mut world, EnemyKind::Skitter, near + Vec2::Y * i as f32);
+        }
+        world.clear_timer = 0.0;
+        assert!(intensity(&world, 0) > 0.7);
+        assert_eq!(intensity(&world, 1), 0.0);
+    }
+
+    #[test]
+    fn it_swells_quickly_and_dies_down_slowly() {
+        let up: f32 = ease(0.0, 1.0, 0.5);
+        let down: f32 = 1.0 - ease(1.0, 0.0, 0.5);
+        assert!(up > 0.6 && down < 0.2, "{up} {down}");
+        assert!((ease(0.3, 0.3, 1.0) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn no_layer_ever_quietens_as_the_fight_heats_up() {
+        for track in [Track::Title, Track::BattleA, Track::BattleB, Track::Boss] {
+            let mut last: Vec<f32> = track.gains(0.0);
+            assert_eq!(last.len(), TRACKS[track as usize].len());
+            assert_eq!(last[0], 1.0);
+            for step in 1..=100 {
+                let now: Vec<f32> = track.gains(step as f32 / 100.0);
+                assert!(now.iter().zip(&last).all(|(a, b): (&f32, &f32)| a >= b), "{track:?}");
+                last = now;
+            }
+        }
+        assert_eq!(Track::BattleA.gains(0.1), vec![1.0, 0.0, 0.0]);
+        assert_eq!(Track::BattleA.gains(1.0), vec![1.0, 1.0, 1.0]);
     }
 }

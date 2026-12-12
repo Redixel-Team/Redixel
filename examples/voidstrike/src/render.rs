@@ -267,7 +267,21 @@ fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
     let pulse: f32 = (time * 1.5).fract();
     canvas.blend(Blend::Additive);
-    draw_glow(canvas, art, beacon.pos, 1.6, CORE.with_alpha(0.35));
+    let breath: f32 = (time * 2.2).sin();
+    draw_glow(
+        canvas,
+        art,
+        beacon.pos,
+        1.6 * (1.0 + 0.14 * breath),
+        CORE.with_alpha(0.3 + 0.1 * breath),
+    );
+    draw_glow(
+        canvas,
+        art,
+        beacon.pos,
+        2.2 * (1.0 - 0.1 * breath),
+        CORE.with_alpha(0.08 - 0.04 * breath),
+    );
     canvas.ring(
         beacon.pos,
         BEACON_SIZE * (0.8 + 1.6 * pulse),

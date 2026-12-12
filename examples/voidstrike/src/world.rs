@@ -9,11 +9,12 @@ use crate::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
         BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
         BURN_DAMAGE, BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE, CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX,
-        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, ENEMY_BULLET_SIZE, FINAL_WAVE, GUARD_RADIUS,
-        GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE,
-        NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL,
-        SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY,
-        WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
+        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, ENEMY_BULLET_SIZE, FINAL_WAVE,
+        FIRST_WEAPON_PICKUP, GUARD_RADIUS, GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE,
+        HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE,
+        RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA,
+        WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY, WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle,
+        squares_overlap,
     },
     deck::{self, Card, Tier},
     effects::{Burn, Effects, ParticleProps, Size},
@@ -773,7 +774,7 @@ impl World {
             asteroid_timer: 0.0,
             clear_timer: 0.0,
             arena_seed: 0,
-            weapon_timer: WEAPON_PICKUP_INTERVAL / 2.0,
+            weapon_timer: FIRST_WEAPON_PICKUP,
             trail_timer: 0.0,
             mine_timer: 0.0,
             storm_timer: 0.0,
@@ -1006,12 +1007,8 @@ impl World {
                 .spawn_ring(self.players[pilot].pos, 260.0, self.ship_color(pilot));
         }
 
-        self.pickups.retain(|p: &Pickup| p.kind != PickupKind::Heal);
-        let count: f32 = self.pickups.len() as f32;
-        for (i, pickup) in self.pickups.iter_mut().enumerate() {
-            pickup.pos = center() + from_angle(TAU * i as f32 / count - TAU / 4.0) * 120.0;
-            pickup.life = WEAPON_PICKUP_LIFE;
-        }
+        self.pickups.clear();
+        self.weapon_timer = FIRST_WEAPON_PICKUP;
         self.lay_rules();
         self.lay_event();
     }
@@ -1895,8 +1892,15 @@ impl World {
 
     fn step_pickups(&mut self, dt: f32) {
         self.weapon_timer -= dt;
-        if self.weapon_timer <= 0.0 {
+        let lying: bool = self
+            .pickups
+            .iter()
+            .any(|p: &Pickup| matches!(p.kind, PickupKind::Weapon(_)));
+        let due: bool = self.weapon_timer <= 0.0;
+        if due {
             self.weapon_timer = WEAPON_PICKUP_INTERVAL;
+        }
+        if due && !lying {
             let weapon: WeaponType = self.pick_weapon();
             let quirk: Option<Quirk> = self.pick_quirk(weapon);
             let pos: Vec2 = self.free_spot();
@@ -3873,6 +3877,32 @@ pub mod tests {
     }
 
     #[test]
+    fn weapons_turn_up_late_one_at_a_time_and_never_carry_over() {
+        let mut world: World = empty_world();
+        world.start_wave(2);
+        world.queue.clear();
+        let weapons = |world: &World| -> usize {
+            world
+                .pickups
+                .iter()
+                .filter(|p: &&Pickup| matches!(p.kind, PickupKind::Weapon(_)))
+                .count()
+        };
+        let mut first: Option<f32> = None;
+        for step in 0..(200.0 / DT) as usize {
+            world.step(DT, &PlayerInput::default());
+            assert!(weapons(&world) <= 1);
+            if first.is_none() && weapons(&world) == 1 {
+                first = Some(step as f32 * DT);
+            }
+        }
+        assert!(first.is_some_and(|t: f32| t >= FIRST_WEAPON_PICKUP - 1.0), "{first:?}");
+
+        world.start_wave(3);
+        assert_eq!(weapons(&world), 0);
+    }
+
+    #[test]
     fn a_long_run_in_every_ship_stays_sane_and_always_progresses() {
         for (seed, ship) in Ship::ALL.into_iter().enumerate() {
             let mut world: World = World::new(seed as u64, ship, 1);
@@ -4743,21 +4773,6 @@ pub mod tests {
         }
         let ratio: f32 = pair.enemies[0].max_health / solo.enemies[0].max_health;
         assert!((ratio - (1.0 + CREW_HEALTH)).abs() < 1e-4);
-    }
-
-    #[test]
-    fn weapons_left_behind_come_along() {
-        let mut world: World = empty_world();
-        world.pickups.push(Pickup {
-            pos:   Vec2::new(60.0, 60.0),
-            kind:  PickupKind::Weapon(WeaponType::Ion),
-            quirk: None,
-            life:  1.0,
-        });
-        world.start_wave(2);
-        assert_eq!(world.pickups.len(), 1);
-        assert!((world.pickups[0].pos - world.players[0].pos).length() < 200.0);
-        assert!(!world.arena.solid_at(world.pickups[0].pos));
     }
 
     #[test]

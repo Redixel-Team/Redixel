@@ -56,7 +56,10 @@ pub const CHARGE_TIME: f32 = 1.4;
 pub const CHARGE_MINIMUM: f32 = 0.15;
 pub const CHARGE_FULL_BONUS: f32 = 1.4;
 
-pub const WEAPON_PICKUP_INTERVAL: f32 = 18.0;
+/// How long apart weapons turn up on the map, one at most lying there at a time,
+/// and how far into a wave the first does.
+pub const WEAPON_PICKUP_INTERVAL: f32 = 40.0;
+pub const FIRST_WEAPON_PICKUP: f32 = 25.0;
 pub const WEAPON_PICKUP_LIFE: f32 = 25.0;
 pub const HEAL_PICKUP_LIFE: f32 = 12.0;
 pub const PICKUP_SIZE: f32 = 42.0;

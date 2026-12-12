@@ -3014,7 +3014,12 @@ impl World {
         pillar.fuse = Some(PILLAR_LIFE);
         self.next_id += 1;
         self.enemies.push(pillar);
-        self.fx.spawn_ring(pos, 50.0, EnemyKind::Pylon.stats().color);
+        self.fx.spawn_ring(pos, 90.0, EnemyKind::Pylon.stats().color);
+        self.blow_up(pos, Size::Medium, Burn::Dust, DUST);
+        for i in 0..3 {
+            let dir: Vec2 = from_angle(i as f32 / 3.0 * TAU + self.rng.unit());
+            self.fx.spawn_flip(Anim::Puff, pos, dir * 90.0, 1.0, DUST);
+        }
     }
 
     /// Calls up a copy of a boss of that `kind` near `pos`, which bursts at a touch.

@@ -107,6 +107,11 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     for mine in &world.mines {
         let lit: bool = (world.time * 1.5 + mine.x * 0.013).fract() < 0.4;
+        if lit {
+            canvas.blend(Blend::Additive);
+            draw_glow(canvas, art, *mine, 0.9, Color::rgba(1.0, 0.25, 0.15, 0.45));
+            canvas.blend(Blend::Alpha);
+        }
         canvas.image(art.mine(lit), *mine, 1.0, Color::WHITE);
     }
 
@@ -122,11 +127,11 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_ailments(canvas, art, enemy);
     }
     for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
-        let spin: f32 = world.time * 2.0;
-        for i in 0..8 {
-            let dir: Vec2 = from_angle(spin + TAU * i as f32 / 8.0);
-            canvas.square(quarry.pos + dir * (quarry.kind.stats().size * 0.9), 2.0 * PIXEL, opaque(GOLD));
-        }
+        let mark: f32 = quarry.kind.stats().size / 32.0 * 1.6;
+        canvas.blend(Blend::Additive);
+        draw_glow(canvas, art, quarry.pos, 1.2, opaque(GOLD).with_alpha(0.3));
+        canvas.image(art.looped(Loop::Reticle, world.time, 8.0, 0), quarry.pos, mark, opaque(GOLD));
+        canvas.blend(Blend::Alpha);
     }
     for husk in &world.husks {
         draw_enemy(world, canvas, art, husk);
@@ -348,22 +353,33 @@ fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, vi
 fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     const CORE: Color = Color::rgb(0.47, 0.86, 1.0);
     let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
-    let pulse: f32 = (time * 1.5).fract();
+    let pulse: f32 = 0.5 + 0.5 * (time * 3.0).sin();
     canvas.blend(Blend::Additive);
-    draw_glow(canvas, art, beacon.pos, 1.6, CORE.with_alpha(0.35));
-    canvas.ring(
+    let beam: Vec2 = Vec2::new(art.shaft.size.x * 1.2, 420.0);
+    canvas.image_at(
+        &art.shaft,
+        beacon.pos - Vec2::new(beam.x / 2.0, beam.y),
+        beam,
+        CORE.with_alpha(0.35 + 0.15 * pulse),
+    );
+    draw_glow(canvas, art, beacon.pos, 1.6 + 0.3 * pulse, CORE.with_alpha(0.4));
+    let shield: f32 = BEACON_SIZE * 2.4 / art.looped(Loop::Dome, 0.0, 1.0, 0).size.x;
+    canvas.image(
+        art.looped(Loop::Dome, time, 6.0, 0),
         beacon.pos,
-        BEACON_SIZE * (0.8 + 1.6 * pulse),
-        CORE.with_alpha(0.6 * (1.0 - pulse)),
+        shield,
+        CORE.with_alpha(0.3 + 0.4 * left),
     );
     canvas.blend(Blend::Alpha);
-    canvas.disc(beacon.pos, BEACON_SIZE * 0.55, Color::rgb(0.1, 0.16, 0.26));
-    canvas.disc(
+    canvas.image(&art.pedestal, beacon.pos + Vec2::Y * (BEACON_SIZE * 0.35), 1.0, Color::WHITE);
+    canvas.blend(Blend::Additive);
+    canvas.image(
+        art.anim(Anim::Nova, 0.0, 0.0),
         beacon.pos,
-        BEACON_SIZE * 0.35,
-        CORE.lerp(Color::WHITE, 0.3 + 0.3 * (time * 4.0).sin()),
+        0.35 + 0.08 * pulse,
+        CORE.lerp(Color::WHITE, 0.5),
     );
-    canvas.ring(beacon.pos, BEACON_SIZE * 0.55, CORE);
+    canvas.blend(Blend::Alpha);
     let bar: Vec2 = Vec2::new(BEACON_SIZE * 1.4, 2.0 * PIXEL);
     let corner: Vec2 = snapped(beacon.pos - Vec2::new(bar.x / 2.0, BEACON_SIZE * 0.9));
     let color: Color = if left > 0.35 { CORE } else { opaque(RED) };
@@ -501,7 +517,7 @@ fn draw_leap(canvas: &mut Canvas, art: &Art, enemy: &Enemy, (sprite, tint): (&Sp
 }
 
 /// Draws twins bound to each other, and where one that went down is coming back.
-fn draw_twins(world: &World, canvas: &mut Canvas) {
+fn draw_twins(world: &World, canvas: &mut Canvas, art: &Art) {
     let color: Color = opaque(EnemyKind::Twin.stats().color);
     let twins: Vec<Vec2> = world
         .enemies
@@ -510,29 +526,58 @@ fn draw_twins(world: &World, canvas: &mut Canvas) {
         .map(|e: &Enemy| e.pos)
         .collect();
     for pair in twins.windows(2) {
-        let pulse: f32 = 0.35 + 0.25 * (world.time * 6.0).sin();
-        canvas.line(pair[0], pair[1], 2.0 * PIXEL, color.with_alpha(pulse));
+        draw_tether(canvas, art, (pair[0], pair[1]), color, world.time);
     }
-    for revival in &world.revivals {
-        let left: f32 = (revival.timer / TWIN_REVIVAL).clamp(0.0, 1.0);
-        canvas.ring(revival.pos, 90.0, color.with_alpha(0.4));
-        canvas.ring(revival.pos, 90.0 * left, color.with_alpha(0.9));
+    for (k, revival) in world.revivals.iter().enumerate() {
+        let back: f32 = 1.0 - (revival.timer / TWIN_REVIVAL).clamp(0.0, 1.0);
+        let pulse: f32 = 0.5 + 0.5 * (world.time * (4.0 + 12.0 * back)).sin();
+        draw_glow(
+            canvas,
+            art,
+            revival.pos,
+            1.0 + 1.5 * back,
+            color.with_alpha(0.25 + 0.35 * pulse * back),
+        );
+        let column: Vec2 = revival.pos - Vec2::Y * 110.0;
+        canvas.image(
+            art.anim(Anim::Void, 0.25, 0.0),
+            column,
+            1.0 + back,
+            color.with_alpha(0.25 + 0.5 * back),
+        );
+        canvas.image(
+            art.looped(Loop::Dome, world.time, 6.0, k),
+            revival.pos,
+            1.4 - 0.9 * back,
+            color.with_alpha(0.6),
+        );
         if let Some(twin) = twins.first() {
-            canvas.line(*twin, revival.pos, PIXEL, color.with_alpha(0.25));
+            draw_tether(
+                canvas,
+                art,
+                (*twin, revival.pos),
+                color.with_alpha(0.4 + 0.4 * back),
+                world.time,
+            );
         }
     }
 }
 
 /// Draws the mirror a boss turns towards the ships, glinting.
-fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
-    const PANES: usize = 18;
+fn draw_mirror(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
+    const PANES: usize = 9;
     let radius: f32 = boss.kind.stats().size * 0.85;
     for i in 0..=PANES {
         let off: f32 = MIRROR_SPAN * (2.0 * i as f32 / PANES as f32 - 1.0);
-        let dir: Vec2 = from_angle(boss.turn + off);
+        let angle: f32 = boss.turn + off;
         let glint: f32 = 0.5 + 0.5 * (time * 4.0 - i as f32 * 0.6).sin();
-        let pane: Color = Color::rgb(0.75, 0.9, 1.0).lerp(Color::WHITE, glint);
-        canvas.square(boss.pos + dir * radius, 4.0 * PIXEL, pane.with_alpha(0.85));
+        let pane: Color = Color::rgb(0.6, 0.8, 1.0).lerp(Color::WHITE, glint);
+        canvas.image(
+            art.crest(i, angle),
+            boss.pos + from_angle(angle) * radius,
+            1.0,
+            pane.with_alpha(0.55 + 0.4 * glint),
+        );
     }
 }
 
@@ -630,7 +675,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
         draw_pull(canvas, art, boss, world.time);
     }
-    draw_twins(world, canvas);
+    draw_twins(world, canvas, art);
     for (k, &(pos, life, _)) in world.embers.iter().enumerate() {
         let left: f32 = (life / EMBER_LIFE).clamp(0.0, 1.0);
         draw_glow(canvas, art, pos, 0.5 + 0.5 * left, Color::rgba(1.0, 0.45, 0.1, 0.35 * left));
@@ -653,7 +698,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
-        draw_armor(canvas, enemy, world.time);
+        draw_armor(canvas, art, enemy, world.time);
     }
     canvas.blend(Blend::Alpha);
 }
@@ -916,8 +961,9 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
     for asteroid in &world.asteroids {
         let left: f32 = (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
         let reach: f32 = BLAST_RADIUS * 0.8;
-        canvas.ring(asteroid.pos, reach, Color::rgba(1.0, 0.3, 0.1, 0.6));
-        canvas.ring(asteroid.pos, reach * left, Color::rgba(1.0, 0.6, 0.2, 0.9));
+        let mark: f32 = reach * 2.0 / 96.0;
+        let warn: Color = Color::rgba(1.0, 0.45 + 0.3 * (1.0 - left), 0.15, 0.5 + 0.5 * (1.0 - left));
+        canvas.image(art.looped(Loop::Reticle, asteroid.timer, 6.0, 0), asteroid.pos, mark, warn);
         draw_asteroid_trail(canvas, art, asteroid, world.time);
     }
 
@@ -939,8 +985,13 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
             hazard.radius / 50.0,
             color.with_alpha(0.35 * (1.0 - left)),
         );
-        canvas.ring(hazard.pos, hazard.radius, color.with_alpha(0.55));
-        canvas.ring(hazard.pos, hazard.radius * left, color.with_alpha(0.9));
+        let mark: f32 = hazard.radius * 2.0 / 96.0;
+        canvas.image(
+            art.looped(Loop::Reticle, hazard.timer, 8.0, i),
+            hazard.pos,
+            mark,
+            color.with_alpha(0.5 + 0.5 * (1.0 - left)),
+        );
     }
 
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
@@ -1094,11 +1145,11 @@ fn draw_wards(world: &World, canvas: &mut Canvas, boss: &Enemy) {
 }
 
 /// Draws a boss's armor, with its gap, and the beams it sweeps the map with.
-fn draw_armor(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+fn draw_armor(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
     const PLATES: usize = 56;
 
     if boss.mirrored() {
-        draw_mirror(canvas, boss, time);
+        draw_mirror(canvas, art, boss, time);
     }
     if !boss.armored() {
         return;
@@ -1177,6 +1228,16 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         .filter(|c: &Cast| !c.active && !leaping)
         .map(|c: Cast| c.left);
     let shiver: Vec2 = match (enemy.mode, warning) {
+        _ if enemy.illusion => {
+            let glitch: f32 = (world.time * 23.0 + enemy.id as f32).floor();
+            let jump: bool = (glitch * 0.618).fract() < 0.25;
+            Vec2::X
+                * if jump {
+                    ((glitch * 1.7).fract() - 0.5) * 6.0 * PIXEL
+                } else {
+                    0.0
+                }
+        }
         (Mode::Windup(left), _) | (_, Some(left)) => Vec2::X * ((left * 60.0).sin() * PIXEL),
         _ => Vec2::ZERO,
     };
@@ -1207,6 +1268,8 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         tint.with_alpha(0.25 + 0.1 * (world.time * 3.0).sin())
     } else if fading {
         tint.with_alpha(0.55)
+    } else if enemy.illusion {
+        tint.with_alpha(0.7 + 0.3 * ((world.time * 31.0 + enemy.id as f32).sin() > 0.6) as u8 as f32)
     } else {
         tint
     };

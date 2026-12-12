@@ -72,14 +72,6 @@ struct Afterimage {
     life:   f32,
 }
 
-/// A shockwave, growing to `radius` as it fades.
-struct Ring {
-    pos:    Vec2,
-    radius: f32,
-    life:   f32,
-    color:  Color,
-}
-
 /// A flash of light between two points.
 struct Beam {
     from:  Vec2,
@@ -297,7 +289,6 @@ pub struct Effects {
     smoke:       Vec<Smoke>,
     flashes:     Vec<Flash>,
     afterimages: Vec<Afterimage>,
-    rings:       Vec<Ring>,
     flips:       Vec<Flip>,
     waves:       Vec<Wave>,
     beams:       Vec<Beam>,
@@ -512,10 +503,11 @@ impl Effects {
             }
         }
         if size >= Size::Large {
-            self.rings.push(Ring {
+            self.waves.push(Wave {
                 pos,
                 radius: 40.0 * scale,
                 life: RING_LIFE,
+                max_life: RING_LIFE,
                 color: opaque(color),
             });
         }
@@ -583,17 +575,18 @@ impl Effects {
         });
     }
 
-    /// Adds a shockwave that grows to `radius`.
+    /// Adds a quick shockwave that grows to `radius`.
     pub fn spawn_ring(&mut self, pos: Vec2, radius: f32, color: Rgb) {
         self.note(Fx::Ring {
             pos: [pos.x, pos.y],
             radius,
             color,
         });
-        self.rings.push(Ring {
+        self.waves.push(Wave {
             pos,
             radius,
             life: RING_LIFE,
+            max_life: RING_LIFE,
             color: opaque(color),
         });
     }
@@ -760,11 +753,6 @@ impl Effects {
         }
         self.afterimages.retain(|a: &Afterimage| a.life > 0.0);
 
-        for ring in &mut self.rings {
-            ring.life -= dt;
-        }
-        self.rings.retain(|r: &Ring| r.life > 0.0);
-
         for flip in &mut self.flips {
             flip.pos += flip.vel * dt;
             flip.vel *= 1.0 - dt * 1.4;
@@ -834,11 +822,6 @@ impl Effects {
 
         for flip in self.flips.iter().filter(|f: &&Flip| f.glows) {
             draw_flip(canvas, art, flip);
-        }
-
-        for ring in &self.rings {
-            let left: f32 = ring.life / RING_LIFE;
-            canvas.ring(ring.pos, ring.radius * (1.0 - left * left), ring.color.with_alpha(left * 0.8));
         }
 
         for beam in &self.beams {
@@ -1025,6 +1008,6 @@ mod tests {
         let mut guest: Effects = Effects::new();
         guest.replay(recorded);
         assert_eq!(guest.particle_count(), host.particle_count());
-        assert_eq!(guest.rings.len(), 1);
+        assert_eq!(guest.waves.len(), host.waves.len());
     }
 }

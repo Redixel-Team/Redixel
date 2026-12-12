@@ -796,17 +796,29 @@ fn draw_asteroid_trail(canvas: &mut Canvas, art: &Art, asteroid: &Asteroid, time
     }
 }
 
-/// Draws the glow around elites and bosses.
+/// Draws the glow around elites and bosses, breathing in and out and flickering,
+/// but not around one up in the air or down in the void.
 fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
-    for enemy in world.enemies.iter().filter(|e: &&Enemy| e.elite || e.kind.is_boss()) {
-        let pulse: f32 = 0.22 + 0.08 * (world.time * 5.0 + enemy.id as f32).sin();
+    let shown = |e: &&Enemy| (e.elite || e.kind.is_boss()) && !e.airborne();
+    for enemy in world.enemies.iter().filter(shown) {
+        let seed: f32 = enemy.id as f32;
+        let breath: f32 = (world.time * 2.2 + seed).sin();
+        let flicker: f32 = 0.03 * (world.time * 13.0 + seed * 2.1).sin();
         let scale: f32 = if enemy.kind.is_boss() { 2.0 } else { 1.0 };
+        let color: Color = opaque(enemy.kind.stats().color);
         draw_glow(
             canvas,
             art,
             enemy.pos,
-            scale,
-            opaque(enemy.kind.stats().color).with_alpha(pulse),
+            scale * (1.0 + 0.14 * breath),
+            color.with_alpha(0.22 + 0.08 * breath + flicker),
+        );
+        draw_glow(
+            canvas,
+            art,
+            enemy.pos,
+            scale * (1.35 - 0.12 * breath),
+            color.with_alpha(0.08 - 0.04 * breath),
         );
     }
 }

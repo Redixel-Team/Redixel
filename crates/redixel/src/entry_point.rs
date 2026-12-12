@@ -3,7 +3,7 @@
 pub mod __private {
     #[cfg(target_os = "android")]
     use android_logger::{Config, init_once};
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     use env_logger::{Builder, Env};
     pub use log;
     #[cfg(target_arch = "wasm32")]
@@ -25,8 +25,9 @@ pub mod __private {
     use winit::platform::android::activity::WindowManagerFlags;
 
     /// `try_init`, since a logger already being installed is the host's
-    /// preference rather than a startup failure.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    /// preference rather than a startup failure. On iOS it writes to standard
+    /// error, which Xcode's console shows.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn init_desktop_logger() {
         let _ = Builder::from_env(Env::default().default_filter_or("info")).try_init();
     }
@@ -43,9 +44,16 @@ pub mod __private {
         app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
 
+    /// Also has a panic, which stops the engine as surely as any error, logged
+    /// to the console and sent to the page as a fatal error.
     #[cfg(target_arch = "wasm32")]
     pub fn init_web_logger() -> Result<(), RedixelError> {
         console_error_panic_hook::set_once();
+        let logged: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info: &std::panic::PanicHookInfo<'_>| {
+            logged(info);
+            redixel_runtime::announce_fatal(&info.to_string());
+        }));
         console_log::init_with_level(Level::Info)?;
 
         Ok(())
@@ -91,6 +99,15 @@ pub mod __private {
 ///   `config:` then become that function's business. This is for anything
 ///   argv-dependent, such as choosing between hosting a server and joining one.
 /// - `log_tag:` — the Android logcat tag, defaulting to `"REDIXEL_ENGINE"`.
+///
+/// # Fatal errors
+///
+/// Every entry logs an error that stops the engine, through the logger it
+/// installed. In a browser the page also hears of it: an error before the
+/// engine's loop is up rejects the module's initialisation, and any later one,
+/// such as no GPU adapter being found, or a panic, dispatches a [`FATAL_EVENT`](redixel_runtime::FATAL_EVENT) on the window,
+/// its `detail` the message, so a page can tell a fatal error from any other
+/// line in the console.
 ///
 /// # Generated items
 ///
@@ -154,6 +171,8 @@ macro_rules! entry_point {
         #[cfg(target_os = "ios")]
         #[unsafe(no_mangle)]
         pub extern "C" fn ios_main() {
+            $crate::__private::init_desktop_logger();
+
             if let ::core::result::Result::Err(e) = $crate::run_ios_with($game, $config) {
                 $crate::__private::log::error!("Engine error: {e:?}");
             }

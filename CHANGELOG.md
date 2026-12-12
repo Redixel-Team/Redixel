@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Runtime:** the FPS in the window title counts every frame of the last second, instead of averaging the last 60 frames, which at thousands of FPS spanned a few milliseconds and swung with any single stall.
 - **Renderer:** the native present thread starts from the frame thread, so it inherits the frame thread's GPU interrupt avoidance instead of running on any CPU.
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.
+- **Runtime:** an error that stops the engine is logged on every platform; the browser and iOS used to lose it without a trace. In a browser the page is also told, of a panic too, through a `redixel-fatal` event on the window carrying the message (`FATAL_EVENT`), so it can tell a fatal error from any other line in the console.
+- **Redixel:** the `ios_main` that `entry_point!` generates installs a logger, writing to standard error, which Xcode's console shows; the engine's log lines went nowhere on iOS.
 
 ### Removed
 

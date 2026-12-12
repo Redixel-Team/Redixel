@@ -1330,6 +1330,7 @@ impl Art {
                 STREAK.map(&mut one).into(),
                 CRACK.map(&mut one).into(),
                 VOID.map(&mut one).into(),
+                SPLASH.map(&mut one).into(),
             ],
             loops: vec![
                 RETICLE.map(&mut one).into(),

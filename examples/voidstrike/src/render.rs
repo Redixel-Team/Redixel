@@ -1517,6 +1517,16 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
             canvas.bolt(bullet.pos, dir, 66.0, 2.0 * PIXEL, color);
         } else {
             let scale: f32 = bullet.size / ENEMY_BULLET_SIZE;
+            for ghost in 1..3 {
+                let behind: Vec2 = bullet.pos - bullet.vel * (0.03 * ghost as f32);
+                draw_orb(
+                    canvas,
+                    art,
+                    behind,
+                    scale * (0.8 - 0.15 * ghost as f32),
+                    color.with_alpha(0.4 / ghost as f32),
+                );
+            }
             draw_orb(canvas, art, bullet.pos, scale * (0.9 + 0.15 * pulse), color);
         }
         return;

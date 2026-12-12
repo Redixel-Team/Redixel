@@ -772,6 +772,11 @@ impl World {
         let dealt: f32 = before - enemy.health.max(0.0);
         self.credit(pilot, weapon, dealt);
         self.burst(pos, kind.stats().color, 5, 200.0, 0.3, 5.0);
+        let struck: Vec2 = pos + (from - pos).normalise() * (kind.stats().size * 0.35);
+        let splash: Rgb = weapon.map_or((255, 255, 255), WeaponType::color);
+        let big: f32 = if critical { 2.0 } else { 1.0 };
+        self.fx
+            .spawn_flip(crate::effects::Anim::Impact, struck, Vec2::ZERO, big, splash);
         if critical {
             self.spread_critical((pilot, weapon), id, pos, damage * CRIT_SHARE);
         }

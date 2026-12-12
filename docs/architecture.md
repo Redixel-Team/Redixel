@@ -83,7 +83,7 @@ redixel/
 │   ├── pong/                   # Classic 2D game demonstrating input and collision
 │   ├── shooter/                # 2D top-down shooter with AI, weapons, and particles
 │   ├── shooter_mp/             # Authoritative-server multiplayer shooter
-│   ├── sprite/                 # Textured 3D crate with tinted 2D sprites drawn over it
+│   ├── sprite/                 # Textured 3D crate with tinted 2D sprites drawn over it, one animated from a spritesheet
 │   ├── triangle/               # Basic 2D rendering example
 │   └── triangle_3d/            # Rotating 3D tetrahedron with perspective and depth
 └── tools/

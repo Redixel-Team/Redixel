@@ -3,7 +3,7 @@ use std::f32::consts::TAU;
 use redixel::prelude::{Color, Vec2};
 
 use crate::{
-    art::{Art, Sprite},
+    art::Art,
     common::{Rgb, from_angle, opaque},
     font::Style,
     ship::Ship,
@@ -72,37 +72,20 @@ struct Afterimage {
     life:   f32,
 }
 
+/// A shockwave, growing to `radius` as it fades.
+struct Ring {
+    pos:    Vec2,
+    radius: f32,
+    life:   f32,
+    color:  Color,
+}
+
 /// A flash of light between two points.
 struct Beam {
     from:  Vec2,
     to:    Vec2,
     life:  f32,
     color: Color,
-}
-
-/// Something drawn from pictures, a frame at a time over its life, drifting
-/// along `vel` and slowing down, `scale` times its size and heading along
-/// `angle` if it heads anywhere. Light if it `glows`, added to what is behind.
-struct Flip {
-    anim:     Anim,
-    pos:      Vec2,
-    vel:      Vec2,
-    angle:    f32,
-    scale:    f32,
-    life:     f32,
-    max_life: f32,
-    tint:     Color,
-    glows:    bool,
-}
-
-/// The front of a shockwave, made of crests, sweeping out to `radius` fast and
-/// then slower as it fades.
-struct Wave {
-    pos:      Vec2,
-    radius:   f32,
-    life:     f32,
-    max_life: f32,
-    color:    Color,
 }
 
 /// A few letters floating up.
@@ -121,20 +104,12 @@ const BOLT_STEP: f32 = 30.0;
 const BOLT_KINK: f32 = 13.0;
 const POPUP_LIFE: f32 = 0.7;
 const FLASH_LIFE: f32 = 0.06;
-/// How far apart the crests of a shockwave's front are, and how much of the
-/// front an echo behind it keeps up with.
-const CREST_STEP: f32 = 54.0;
-const ECHO: f32 = 0.93;
-/// How see-through smoke drawn from pictures is.
-const SMOKE_ALPHA: f32 = 0.6;
 
 /// The most of each kind of effect there can be at once, the oldest giving way:
 /// enough for a screen full of explosions, few enough for a phone to keep up.
 const MOST_PARTICLES: usize = 1600;
 const MOST_DEBRIS: usize = 160;
 const MOST_SMOKE: usize = 140;
-const MOST_FLIPS: usize = 220;
-const MOST_WAVES: usize = 12;
 
 /// The colors fire goes through as it dies, from the hottest.
 const FIRE: [Rgb; 5] = [
@@ -168,39 +143,6 @@ impl Size {
     /// on up.
     fn pick(self, counts: [usize; 4]) -> usize {
         counts[self as usize]
-    }
-}
-
-/// What there are pictures of, to be drawn a frame at a time: the heart of a
-/// huge blast, a billow of smoke, a streak of light, cracks
-/// running out where something hit the ground, a column of void energy, and the
-/// splash of a shot striking home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum Anim {
-    Nova,
-    Puff,
-    Streak,
-    Crack,
-    Void,
-    Impact,
-}
-
-impl Anim {
-    /// How long it lasts, in seconds.
-    fn life(self) -> f32 {
-        match self {
-            Anim::Nova => 0.75,
-            Anim::Puff => 1.6,
-            Anim::Streak => 0.35,
-            Anim::Crack => 0.8,
-            Anim::Void => 0.7,
-            Anim::Impact => 0.16,
-        }
-    }
-
-    /// Whether it is light, added to what is behind.
-    fn glows(self) -> bool {
-        self != Anim::Puff
     }
 }
 
@@ -265,19 +207,6 @@ pub enum Fx {
         color: Rgb,
         seed:  f32,
     },
-    Flip {
-        anim:  Anim,
-        pos:   [f32; 2],
-        vel:   [f32; 2],
-        scale: f32,
-        color: Rgb,
-    },
-    Wave {
-        pos:    [f32; 2],
-        radius: f32,
-        life:   f32,
-        color:  Rgb,
-    },
 }
 
 /// A self-contained cosmetic system — particles, after-images, shockwaves,
@@ -290,8 +219,7 @@ pub struct Effects {
     smoke:       Vec<Smoke>,
     flashes:     Vec<Flash>,
     afterimages: Vec<Afterimage>,
-    flips:       Vec<Flip>,
-    waves:       Vec<Wave>,
+    rings:       Vec<Ring>,
     beams:       Vec<Beam>,
     popups:      Vec<Popup>,
     shake:       f32,
@@ -358,19 +286,6 @@ impl Effects {
                     seed,
                 } => self.spawn_explosion(at(pos), size, burn, color, seed),
                 Fx::Spray { pos, back, color, seed } => self.spawn_spray(at(pos), at(back), color, seed),
-                Fx::Flip {
-                    anim,
-                    pos,
-                    vel,
-                    scale,
-                    color,
-                } => self.spawn_flip(anim, at(pos), at(vel), scale, color),
-                Fx::Wave {
-                    pos,
-                    radius,
-                    life,
-                    color,
-                } => self.spawn_wave(at(pos), radius, life, color),
             }
         }
     }
@@ -504,11 +419,10 @@ impl Effects {
             }
         }
         if size >= Size::Large {
-            self.waves.push(Wave {
+            self.rings.push(Ring {
                 pos,
                 radius: 40.0 * scale,
                 life: RING_LIFE,
-                max_life: RING_LIFE,
                 color: opaque(color),
             });
         }
@@ -576,74 +490,19 @@ impl Effects {
         });
     }
 
-    /// Adds a quick shockwave that grows to `radius`.
+    /// Adds a shockwave that grows to `radius`.
     pub fn spawn_ring(&mut self, pos: Vec2, radius: f32, color: Rgb) {
         self.note(Fx::Ring {
             pos: [pos.x, pos.y],
             radius,
             color,
         });
-        self.waves.push(Wave {
+        self.rings.push(Ring {
             pos,
             radius,
             life: RING_LIFE,
-            max_life: RING_LIFE,
             color: opaque(color),
         });
-    }
-
-    /// Plays `anim` at `pos`, drifting along `vel` and heading that way, `scale`
-    /// times its size and tinted `color`.
-    pub fn spawn_flip(&mut self, anim: Anim, pos: Vec2, vel: Vec2, scale: f32, color: Rgb) {
-        self.note(Fx::Flip {
-            anim,
-            pos: [pos.x, pos.y],
-            vel: [vel.x, vel.y],
-            scale,
-            color,
-        });
-        self.flips.push(Flip {
-            anim,
-            pos,
-            vel,
-            angle: vel.y.atan2(vel.x),
-            scale,
-            life: anim.life(),
-            max_life: anim.life(),
-            tint: opaque(color),
-            glows: anim.glows(),
-        });
-    }
-
-    /// Sends a shockwave out to `radius` over `life` seconds, flinging grit
-    /// along with its front.
-    pub fn spawn_wave(&mut self, pos: Vec2, radius: f32, life: f32, color: Rgb) {
-        self.note(Fx::Wave {
-            pos: [pos.x, pos.y],
-            radius,
-            life,
-            color,
-        });
-        self.waves.push(Wave {
-            pos,
-            radius,
-            life,
-            max_life: life,
-            color: opaque(color),
-        });
-        let grit: usize = ((radius / 40.0) as usize).clamp(6, 28);
-        for i in 0..grit {
-            let angle: f32 = (i as f32 + wobble(radius, i as f32)) / grit as f32 * TAU;
-            let speed: f32 = radius * (2.4 + wobble(radius, i as f32 + 40.0)) / life.max(0.1) * 0.55;
-            self.debris.push(Debris {
-                pos,
-                vel: from_angle(angle) * speed,
-                life: life * 0.9,
-                max_life: life * 0.9,
-                color: opaque(lighter(color)),
-                size: 3.0 + 3.0 * wobble(radius, i as f32 + 80.0),
-            });
-        }
     }
 
     /// Adds a bolt of lightning between two points.
@@ -754,19 +613,10 @@ impl Effects {
         }
         self.afterimages.retain(|a: &Afterimage| a.life > 0.0);
 
-        for flip in &mut self.flips {
-            flip.pos += flip.vel * dt;
-            flip.vel *= 1.0 - dt * 1.4;
-            flip.life -= dt;
+        for ring in &mut self.rings {
+            ring.life -= dt;
         }
-        self.flips.retain(|f: &Flip| f.life > 0.0);
-        cap(&mut self.flips, MOST_FLIPS);
-
-        for wave in &mut self.waves {
-            wave.life -= dt;
-        }
-        self.waves.retain(|w: &Wave| w.life > 0.0);
-        cap(&mut self.waves, MOST_WAVES);
+        self.rings.retain(|r: &Ring| r.life > 0.0);
 
         for beam in &mut self.beams {
             beam.life -= dt;
@@ -817,12 +667,9 @@ impl Effects {
             canvas.square(p.pos, p.size, color.with_alpha(alpha * 0.7));
         }
 
-        for wave in &self.waves {
-            draw_wave(canvas, art, wave);
-        }
-
-        for flip in self.flips.iter().filter(|f: &&Flip| f.glows) {
-            draw_flip(canvas, art, flip);
+        for ring in &self.rings {
+            let left: f32 = ring.life / RING_LIFE;
+            canvas.ring(ring.pos, ring.radius * (1.0 - left * left), ring.color.with_alpha(left * 0.8));
         }
 
         for beam in &self.beams {
@@ -847,7 +694,7 @@ impl Effects {
     }
 
     /// Draws what is solid of explosions, over the ships: chunks and smoke.
-    pub fn draw_matter(&self, canvas: &mut Canvas, art: &Art) {
+    pub fn draw_matter(&self, canvas: &mut Canvas) {
         for d in &self.debris {
             let alpha: f32 = (d.life / (d.max_life * 0.3)).min(1.0);
             canvas.line(d.pos - d.vel * 0.04, d.pos, d.size * 0.5, d.color.with_alpha(alpha * 0.6));
@@ -857,9 +704,6 @@ impl Effects {
             let left: f32 = puff.life / puff.max_life;
             canvas.disc(puff.pos, puff.radius, puff.color.with_alpha(puff.color.a * left));
         }
-        for flip in self.flips.iter().filter(|f: &&Flip| !f.glows) {
-            draw_flip(canvas, art, flip);
-        }
     }
 
     /// Draws the popups.
@@ -868,34 +712,6 @@ impl Effects {
             let alpha: f32 = (popup.life / POPUP_LIFE * 2.0).min(1.0);
             let Vec2 { x, y } = popup.pos;
             canvas.text_centered(&popup.text, x, y, Style::Tiny, popup.color.with_alpha(alpha));
-        }
-    }
-}
-
-/// Draws one frame of something drawn from pictures, fading out over the last
-/// of its life.
-fn draw_flip(canvas: &mut Canvas, art: &Art, flip: &Flip) {
-    let spent: f32 = 1.0 - flip.life / flip.max_life;
-    let solid: f32 = if flip.glows { 1.0 } else { SMOKE_ALPHA };
-    let fade: f32 = (flip.life / flip.max_life * 4.0).min(1.0) * solid;
-    let sprite: &Sprite = art.anim(flip.anim, spent, flip.angle);
-    canvas.image(sprite, flip.pos, flip.scale, flip.tint.with_alpha(flip.tint.a * fade));
-}
-
-/// Draws a shockwave's front all the way round, and a fainter echo just behind
-/// it.
-fn draw_wave(canvas: &mut Canvas, art: &Art, wave: &Wave) {
-    let spent: f32 = 1.0 - wave.life / wave.max_life;
-    let reach: f32 = wave.radius * (1.0 - (1.0 - spent).powi(3));
-    let left: f32 = (1.0 - spent).powf(0.7);
-    let frame: usize = (spent * 14.0) as usize;
-    let tint: Color = wave.color.lerp(Color::WHITE, 0.35);
-    for (radius, alpha) in [(reach, left), (reach * ECHO, left * 0.25)] {
-        let crests: usize = ((TAU * radius / CREST_STEP).ceil() as usize).max(6);
-        for i in 0..crests {
-            let angle: f32 = i as f32 / crests as f32 * TAU;
-            let sprite: &Sprite = art.crest(frame + i, angle);
-            canvas.image(sprite, wave.pos + from_angle(angle) * radius, 1.0, tint.with_alpha(alpha));
         }
     }
 }
@@ -971,34 +787,6 @@ mod tests {
     }
 
     #[test]
-    fn pictures_and_shockwaves_never_pile_up_either() {
-        let mut fx: Effects = Effects::new();
-        for i in 0..1000 {
-            fx.spawn_flip(Anim::Puff, Vec2::splat(i as f32), Vec2::X, 2.0, (90, 90, 90));
-            fx.spawn_wave(Vec2::ZERO, 900.0, 1.0, (255, 255, 255));
-            fx.update(0.001);
-        }
-        assert!(fx.flips.len() <= MOST_FLIPS && fx.waves.len() <= MOST_WAVES);
-        assert!(fx.debris.len() <= MOST_DEBRIS);
-    }
-
-    #[test]
-    fn pictures_and_shockwaves_cross_the_network() {
-        let mut host: Effects = Effects::new();
-        host.record();
-        host.spawn_flip(Anim::Nova, Vec2::new(1.0, 2.0), Vec2::ZERO, 2.0, (255, 255, 255));
-        host.spawn_wave(Vec2::new(1.0, 2.0), 500.0, 0.8, (200, 100, 50));
-        let recorded: Vec<Fx> = host.take_recorded();
-        assert_eq!(recorded.len(), 2);
-
-        let mut guest: Effects = Effects::new();
-        guest.replay(recorded);
-        assert_eq!((guest.flips.len(), guest.waves.len()), (1, 1));
-        assert_eq!(guest.debris.len(), host.debris.len());
-        assert_eq!(guest.flips[0].anim, Anim::Nova);
-    }
-
-    #[test]
     fn an_explosion_crosses_the_network_whole() {
         let mut host: Effects = Effects::new();
         host.record();
@@ -1009,6 +797,6 @@ mod tests {
         let mut guest: Effects = Effects::new();
         guest.replay(recorded);
         assert_eq!(guest.particle_count(), host.particle_count());
-        assert_eq!(guest.waves.len(), host.waves.len());
+        assert_eq!(guest.rings.len(), 1);
     }
 }

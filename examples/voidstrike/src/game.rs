@@ -739,10 +739,7 @@ impl Voidstrike {
             self.world.take_relic(self.me, relic);
             self.ask_relic(ctx, relic);
             let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
-            self.world
-                .fx
-                .spawn_flip(crate::effects::Anim::Nova, pos, Vec2::ZERO, 1.0, (255, 255, 255));
-            self.world.fx.spawn_wave(pos, 260.0, 0.6, color);
+            self.world.fx.spawn_ring(pos, 160.0, color);
             self.sound(ctx, Sfx::Upgrade, 0.8);
             return Phase::between_waves();
         }

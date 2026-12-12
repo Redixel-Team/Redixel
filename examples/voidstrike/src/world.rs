@@ -16,7 +16,7 @@ use crate::{
         WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle, squares_overlap,
     },
     deck::{self, Card, Tier},
-    effects::{Anim, Burn, Effects, ParticleProps, Size},
+    effects::{Burn, Effects, ParticleProps, Size},
     enemy::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
         elite_chance, ferocity, plan_wave, toughness,
@@ -63,11 +63,7 @@ const CLONE_LIFE: f32 = 9.0;
 const CLONE_SPREAD: f32 = 220.0;
 
 /// How long fire left by a boost burns, how far it reaches, and how hard.
-pub const EMBER_LIFE: f32 = 1.4;
-/// How far apart the void bursts along a phantom's rift are, and the color a
-/// bulwark's shockplate jolts with.
-const TEAR_STEP: f32 = 90.0;
-const SHOCK_COLOR: Rgb = (150, 200, 255);
+const EMBER_LIFE: f32 = 1.4;
 const EMBER_REACH: f32 = 46.0;
 const EMBER_DAMAGE: f32 = 70.0;
 /// How far around a boosting ship enemy shots are wiped out by a slipstream.
@@ -108,7 +104,7 @@ pub const TWIN_REVIVAL: f32 = 6.0;
 const TWIN_RETURN: f32 = 0.5;
 
 /// Where a boss's slam lands, how wide, and how hard it hits a ship.
-const SLAM_RADIUS: f32 = 150.0;
+pub const SLAM_RADIUS: f32 = 150.0;
 /// How wide and how hard a leviathan coming up out of the void hits, and the
 /// lash of its tail at the end of a coil.
 const SURFACE_BLAST: f32 = 180.0;
@@ -170,12 +166,8 @@ const SUMMON_DISTANCE: f32 = 360.0;
 const AGONY: f32 = 3.0;
 const AGONY_BEAT: f32 = 0.11;
 
-/// How far the shockwave of a boss going up reaches, how many blasts go off
-/// around it, and the colors of the dust and smoke it leaves.
-const DEATH_WAVE: f32 = 900.0;
-const DEATH_BLASTS: usize = 7;
+/// The color of the dust a boss raises.
 const DUST: Rgb = (170, 140, 110);
-const SMOKE: Rgb = (90, 84, 92);
 
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
@@ -1838,9 +1830,6 @@ impl World {
                 }
                 Strike::Rift => {
                     let big: f32 = hazard.radius / RIFT_RADIUS;
-                    let column: Vec2 = hazard.pos - Vec2::Y * (130.0 * big);
-                    self.fx
-                        .spawn_flip(Anim::Void, column, Vec2::ZERO, 2.0 * big, (255, 255, 255));
                     self.fx.add_shake(6.0 * big);
                 }
                 Strike::Exhaust => {}
@@ -2050,9 +2039,8 @@ impl World {
                 })
                 .collect();
             for bullet in wiped {
-                let seed: f32 = self.rng.unit() * 100.0;
                 self.fx
-                    .spawn_spray(bullet.pos, -bullet.vel.normalise(), self.ship_color(pilot), seed);
+                    .spawn_spark(bullet.pos, bullet.vel * -0.3, self.ship_color(pilot), 0.3, 5.0);
             }
         }
     }
@@ -2348,7 +2336,6 @@ impl World {
         let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
         let mut rammed: f32 = 0.0;
         let shocks: bool = self.players[pilot].loadout.holds(Relic::Shockplate);
-        let mut jolted: Vec<Vec2> = Vec::new();
         let cover: f32 = if self.players[pilot].loadout.holds(Relic::Bastion) {
             GUARD_RADIUS * BASTION_REACH
         } else {
@@ -2361,9 +2348,8 @@ impl World {
                 if enemy.hurt(damage, pos) {
                     enemy.flash = 0.05;
                     enemy.slayer = pilot;
-                    if shocks && enemy.stun <= 0.0 {
+                    if shocks {
                         enemy.freeze();
-                        jolted.push(enemy.pos);
                     }
                     rammed += before - enemy.health.max(0.0);
                 }
@@ -2373,10 +2359,6 @@ impl World {
             }
         }
         self.credit(pilot, None, rammed);
-        for spot in jolted {
-            self.fx.spawn_beam(pos, spot, SHOCK_COLOR);
-            self.fx.spawn_wave(spot, 110.0, 0.3, SHOCK_COLOR);
-        }
 
         let reflects: bool = self.players[pilot].loadout.has(Upgrade::Mirror);
         let color: Rgb = self.ship_color(pilot);
@@ -2501,12 +2483,6 @@ impl World {
         }
         self.credit(pilot, None, dealt);
         self.fx.spawn_beam(from, to, self.ship_color(pilot));
-        let tears: usize = ((to - from).length() / TEAR_STEP) as usize;
-        for k in 1..tears {
-            let spot: Vec2 = from.lerp(to, k as f32 / tears as f32);
-            self.fx
-                .spawn_flip(Anim::Void, spot - Vec2::Y * 60.0, Vec2::ZERO, 1.0, (255, 255, 255));
-        }
     }
 
     fn step_decoys(&mut self, dt: f32) {
@@ -2923,22 +2899,19 @@ impl World {
                         flight: SHELL_FLIGHT,
                     });
                 }
-                for i in 0..4 {
-                    let dir: Vec2 = from_angle(i as f32 / 4.0 * TAU + self.rng.unit());
-                    self.fx
-                        .spawn_flip(Anim::Puff, pos + dir * 40.0, dir * 120.0, 2.0, SMOG_COLOR);
-                }
+                self.blow_up(pos, Size::Large, Burn::Dust, SMOG_COLOR);
                 self.cue(Cue::Explosion);
             }
             Attack::Cataclysm => {
                 self.sweeps.push((pos, 0.0));
-                self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+                for radius in [400.0, 900.0, 1500.0] {
+                    self.fx.spawn_ring(pos, radius, (255, 90, 60));
+                }
                 self.fx.spawn_glare(0.7);
                 self.fx.add_shake(30.0);
                 self.cue(Cue::BossBreak);
             }
             Attack::Pull => {
-                self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 1.0, (255, 255, 255));
                 self.fx.spawn_glare(0.3);
                 self.blasts.push(Blast {
                     pos,
@@ -2963,8 +2936,7 @@ impl World {
                     weapon: None,
                 });
                 self.fx
-                    .spawn_flip(Anim::Void, pos - Vec2::Y * 130.0, Vec2::ZERO, 2.0, (255, 255, 255));
-                self.fx.spawn_flip(Anim::Crack, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+                    .spawn_ring(pos, SURFACE_BLAST * 1.6, EnemyKind::Leviathan.stats().color);
                 self.fx.add_shake(20.0);
             }
             Attack::Coil => {
@@ -2993,13 +2965,10 @@ impl World {
                         self.hurt_player(pilot, SLAM_DAMAGE);
                     }
                 }
-                self.fx.spawn_flip(Anim::Crack, pos, Vec2::ZERO, 2.0, (255, 255, 255));
-                self.fx.spawn_wave(pos, SLAM_RADIUS * 2.6, 0.7, DUST);
-                self.blow_up(pos, Size::Large, Burn::Dust, DUST);
-                for i in 0..6 {
-                    let dir: Vec2 = from_angle(i as f32 / 6.0 * TAU + self.rng.unit());
-                    self.fx.spawn_flip(Anim::Puff, pos + dir * 50.0, dir * 160.0, 2.0, DUST);
+                for radius in [SLAM_RADIUS, SLAM_RADIUS * 2.0] {
+                    self.fx.spawn_ring(pos, radius, DUST);
                 }
+                self.blow_up(pos, Size::Large, Burn::Dust, DUST);
                 self.fx.add_shake(24.0);
                 self.cue(Cue::Crash);
             }
@@ -3014,12 +2983,7 @@ impl World {
         pillar.fuse = Some(PILLAR_LIFE);
         self.next_id += 1;
         self.enemies.push(pillar);
-        self.fx.spawn_ring(pos, 90.0, EnemyKind::Pylon.stats().color);
-        self.blow_up(pos, Size::Medium, Burn::Dust, DUST);
-        for i in 0..3 {
-            let dir: Vec2 = from_angle(i as f32 / 3.0 * TAU + self.rng.unit());
-            self.fx.spawn_flip(Anim::Puff, pos, dir * 90.0, 1.0, DUST);
-        }
+        self.fx.spawn_ring(pos, 50.0, EnemyKind::Pylon.stats().color);
     }
 
     /// Calls up a copy of a boss of that `kind` near `pos`, which bursts at a touch.
@@ -3077,10 +3041,6 @@ impl World {
                 anchor: u32::MAX,
             });
             self.blow_up(shell.to, Size::Medium, Burn::Goo, SMOG_COLOR);
-            for i in 0..3 {
-                let dir: Vec2 = from_angle(i as f32 / 3.0 * TAU + self.rng.unit());
-                self.fx.spawn_flip(Anim::Puff, shell.to, dir * 150.0, 1.0, SMOG_COLOR);
-            }
         }
         for cloud in &mut self.clouds {
             cloud.life -= dt;
@@ -3116,20 +3076,6 @@ impl World {
                 .any(|&(from, to): &(Vec2, Vec2)| distance_to_segment(ship, from, to) < JET_WIDTH)
             {
                 self.hurt_player(pilot, JET_HIT);
-            }
-        }
-        let gathering: Vec<(Vec2, EnemyStats, f32)> = self
-            .enemies
-            .iter()
-            .filter_map(|e: &Enemy| {
-                e.cast
-                    .filter(|c: &Cast| c.attack == Attack::Cataclysm)
-                    .map(|c: Cast| (e.pos, e.kind.stats(), c.charge()))
-            })
-            .collect();
-        for (pos, stats, charge) in gathering {
-            if self.rng.unit() < 0.5 {
-                self.draw_in(pos, stats, charge);
             }
         }
         let charging: bool = self
@@ -3198,8 +3144,6 @@ impl World {
                 let (pos, stats): (Vec2, EnemyStats) = (self.husks[i].pos, self.husks[i].kind.stats());
                 if let Some(piece) = self.husks[i].trail.pop() {
                     self.blow_up(piece, Size::Large, Burn::Fire, stats.color);
-                    self.fx
-                        .spawn_flip(Anim::Void, piece - Vec2::Y * 90.0, Vec2::ZERO, 1.0, (255, 255, 255));
                     self.fx.add_shake(6.0);
                     self.cue(Cue::Explosion);
                     continue;
@@ -3211,7 +3155,6 @@ impl World {
                     Size::Medium
                 };
                 self.blow_up(spot, size, Burn::Fire, stats.color);
-                self.draw_in(pos, stats, 1.0 - left / AGONY);
                 self.fx.add_shake(5.0);
                 self.cue(Cue::Explosion);
             }
@@ -3220,41 +3163,13 @@ impl World {
         let gone: Vec<Enemy> = self.husks.extract_if(.., |h: &mut Enemy| h.shifting <= 0.0).collect();
         for husk in gone {
             let (pos, stats): (Vec2, EnemyStats) = (husk.pos, husk.kind.stats());
-            self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 2.0, (255, 255, 255));
             self.blow_up(pos, Size::Huge, Burn::Fire, stats.color);
             self.blow_up(pos, Size::Large, Burn::Goo, stats.color);
-            self.fx.spawn_wave(pos, DEATH_WAVE, 0.9, stats.color);
-            self.fx.spawn_wave(pos, DEATH_WAVE * 0.6, 1.5, DUST);
-            for i in 0..DEATH_BLASTS {
-                let dir: Vec2 = from_angle((i as f32 + self.rng.unit()) / DEATH_BLASTS as f32 * TAU);
-                let spot: Vec2 = pos + dir * stats.size * (0.3 + 0.5 * self.rng.unit());
-                self.blow_up(spot, Size::Medium, Burn::Fire, stats.color);
-                self.fx.spawn_flip(Anim::Puff, spot, dir * 70.0, 2.0, SMOKE);
+            for radius in [160.0, 300.0, 440.0] {
+                self.fx.spawn_ring(pos, radius, stats.color);
             }
-            self.fx.spawn_burst(ParticleProps {
-                pos,
-                color: (255, 150, 60),
-                count: 30,
-                speed: 260.0,
-                seed: self.rng.unit() * 100.0,
-                life: 1.6,
-                size: 5.0,
-            });
             self.fx.add_shake(25.0);
             self.cue(Cue::BossDeath);
-        }
-    }
-
-    /// Has light stream into a boss in its last throes, the more the closer it
-    /// is to going up, `spent` of the way there.
-    fn draw_in(&mut self, pos: Vec2, stats: EnemyStats, spent: f32) {
-        let (r, g, b): Rgb = stats.color;
-        let glow: Rgb = (r / 2 + 128, g / 2 + 128, b / 2 + 128);
-        for _ in 0..1 + (spent * 3.0) as usize {
-            let dir: Vec2 = from_angle(self.rng.unit() * TAU);
-            let away: f32 = stats.size * 0.8 + 90.0 + 160.0 * self.rng.unit();
-            self.fx
-                .spawn_flip(Anim::Streak, pos + dir * away, -dir * away * 3.2, 1.0, glow);
         }
     }
 
@@ -3298,7 +3213,7 @@ impl World {
             _ => Size::Huge,
         };
         self.fx.add_shake(blast.radius * 0.07);
-        self.fx.spawn_wave(blast.pos, blast.radius * 1.15, 0.4, blast.color);
+        self.fx.spawn_ring(blast.pos, blast.radius, blast.color);
         self.blow_up(blast.pos, size, blast.burn, blast.color);
         self.cue(Cue::Explosion);
     }

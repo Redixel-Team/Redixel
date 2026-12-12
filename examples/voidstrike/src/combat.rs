@@ -386,11 +386,6 @@ impl World {
         };
         let growth: f32 = if charge >= 1.0 { CHARGE_FULL_BONUS } else { charge };
         let weapon: WeaponType = self.players[pilot].weapon();
-        let nose: Vec2 = self.muzzle(pilot);
-        let flash: f32 = if charge >= 1.0 { 3.0 } else { 2.0 };
-        self.fx
-            .spawn_flip(crate::effects::Anim::Impact, nose, Vec2::ZERO, flash, weapon.color());
-        self.fx.spawn_wave(nose, 60.0 + 120.0 * charge, 0.3, weapon.color());
         let multiplier: f32 = (self.weapon_multiplier(pilot, weapon) + self.players[pilot].loadout.charged_bonus())
             * self.players[pilot].share(Flaw::Power);
         let each: f32 = growth * multiplier;
@@ -768,11 +763,6 @@ impl World {
         let dealt: f32 = before - enemy.health.max(0.0);
         self.credit(pilot, weapon, dealt);
         self.burst(pos, kind.stats().color, 5, 200.0, 0.3, 5.0);
-        let struck: Vec2 = pos + (from - pos).normalise() * (kind.stats().size * 0.35);
-        let splash: Rgb = weapon.map_or((255, 255, 255), WeaponType::color);
-        let big: f32 = if critical { 2.0 } else { 1.0 };
-        self.fx
-            .spawn_flip(crate::effects::Anim::Impact, struck, Vec2::ZERO, big, splash);
         if critical {
             self.spread_critical((pilot, weapon), id, pos, damage * CRIT_SHARE);
         }

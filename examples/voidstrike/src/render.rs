@@ -4,13 +4,12 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 
 use crate::{
     arena::{self, CELL},
-    art::{Art, Loop, Place, Sprite},
-    boss::{Attack, CLOUD_LIFE, Cast, Cloud, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell},
+    art::{Art, Place, Sprite},
+    boss::{Attack, CLOUD_RADIUS, Cast, Cloud, JET_LENGTH, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell, ZONE_RADIUS},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
-    effects::Anim,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
@@ -22,8 +21,8 @@ use crate::{
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
     world::{
-        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, EMBER_LIFE, HOLE_CORE, Hazard, Pickup, Player, REVIVE_RADIUS,
-        Strike, TWIN_REVIVAL, World,
+        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, SLAM_RADIUS, Strike,
+        TWIN_REVIVAL, World,
     },
 };
 
@@ -88,11 +87,10 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     draw_rocks(world, canvas, place, view, visible);
     draw_beyond(canvas, world.players[me].pos, view, visible);
     draw_fence(world, canvas, place, me);
-    draw_cataclysm(world, canvas, art, view, visible);
+    draw_cataclysm(world, canvas, view, visible);
     for asteroid in &world.asteroids {
         let near: f32 = 1.0 - (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
-        let tint: Color = Color::rgba(1.0, 1.0, 1.0, 0.3 + 0.6 * near);
-        canvas.sized(&art.shadow, asteroid.pos, 30.0 + 90.0 * near, tint);
+        canvas.disc(asteroid.pos, 6.0 + 22.0 * near, Color::rgba(0.0, 0.0, 0.0, 0.15 + 0.3 * near));
     }
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -106,11 +104,6 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     for mine in &world.mines {
         let lit: bool = (world.time * 1.5 + mine.x * 0.013).fract() < 0.4;
-        if lit {
-            canvas.blend(Blend::Additive);
-            draw_glow(canvas, art, *mine, 0.9, Color::rgba(1.0, 0.25, 0.15, 0.45));
-            canvas.blend(Blend::Alpha);
-        }
         canvas.image(art.mine(lit), *mine, 1.0, Color::WHITE);
     }
 
@@ -126,20 +119,20 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_ailments(canvas, art, enemy);
     }
     for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
-        let mark: f32 = quarry.kind.stats().size / 32.0 * 1.6;
-        canvas.blend(Blend::Additive);
-        draw_glow(canvas, art, quarry.pos, 1.2, opaque(GOLD).with_alpha(0.3));
-        canvas.image(art.looped(Loop::Reticle, world.time, 8.0, 0), quarry.pos, mark, opaque(GOLD));
-        canvas.blend(Blend::Alpha);
+        let spin: f32 = world.time * 2.0;
+        for i in 0..8 {
+            let dir: Vec2 = from_angle(spin + TAU * i as f32 / 8.0);
+            canvas.square(quarry.pos + dir * (quarry.kind.stats().size * 0.9), 2.0 * PIXEL, opaque(GOLD));
+        }
     }
     for husk in &world.husks {
         draw_enemy(world, canvas, art, husk);
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, art, cloud, world.time);
+        draw_cloud(canvas, cloud, world.time);
     }
     for shell in &world.shells {
-        draw_shell(canvas, art, shell, world.time);
+        draw_shell(canvas, shell);
     }
     for pilot in (0..world.players.len()).filter(|&i: &usize| world.players[i].alive()) {
         for pos in world.drones(pilot) {
@@ -152,7 +145,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     for asteroid in &world.asteroids {
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
     }
-    world.fx.draw_matter(canvas, art);
+    world.fx.draw_matter(canvas);
     if dark {
         draw_darkness(canvas, art, world.players[me].pos, view, visible);
         draw_lights(world, canvas, art, me);
@@ -181,7 +174,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         }
         draw_bullet(canvas, art, bullet, world.time);
     }
-    draw_sweeps(world, canvas, art, view, visible);
+    draw_sweeps(world, canvas);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_jets(canvas, art, boss, world.time);
     }
@@ -194,166 +187,72 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     world.fx.draw_popups(canvas);
 }
 
-/// Draws a cataclysm coming: the map darkening and going red as cracks spread
-/// out from the boss across it, and the safe domes counting down; then, once it
-/// is let go, the domes holding as the fire goes by.
-fn draw_cataclysm(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
-    let charging: Option<(Vec2, f32, f32)> = world.enemies.iter().find_map(|e: &Enemy| {
-        e.cast
-            .filter(|c: &Cast| c.attack == Attack::Cataclysm)
-            .map(|c: Cast| (e.pos, c.charge(), c.left))
-    });
-    if let Some((boss, charge, _)) = charging {
+/// Draws a cataclysm coming: the map going red but for the safe spots, the more
+/// the closer it is; and the safe spots still, while its fire sweeps the map.
+fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: Vec2) {
+    let charge: Option<f32> = world
+        .enemies
+        .iter()
+        .filter_map(|e: &Enemy| e.cast)
+        .find(|c: &Cast| c.attack == Attack::Cataclysm)
+        .map(|c: Cast| c.charge());
+    if let Some(charge) = charge {
         let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
-        let blink: f32 = 0.8 + 0.2 * (world.time * (5.0 + 12.0 * charge)).sin();
-        canvas.rect(view.position - reach / 2.0, reach, Color::rgba(0.0, 0.0, 0.02, 0.45 * charge));
+        let blink: f32 = 0.85 + 0.15 * (world.time * (6.0 + 10.0 * charge)).sin();
         canvas.rect(
             view.position - reach / 2.0,
             reach,
-            Color::rgba(0.5, 0.04, 0.02, 0.22 * charge * blink),
+            Color::rgba(0.6, 0.05, 0.02, 0.35 * charge * blink),
         );
-        canvas.blend(Blend::Additive);
-        for (pos, opened, variant) in fissures(boss, charge) {
-            let glow: Color = Color::WHITE.with_alpha(0.55 + 0.45 * blink);
-            canvas.image(art.fissure(false, variant, opened), pos, 1.0, glow);
-        }
-        canvas.blend(Blend::Alpha);
     }
-    if world.zones.is_empty() {
-        return;
-    }
-    let left: f32 = charging.map_or(0.0, |(_, _, left): (Vec2, f32, f32)| left);
-    let urgency: f32 = charging.map_or(1.0, |(_, charge, _): (Vec2, f32, f32)| charge);
-    canvas.blend(Blend::Additive);
-    for (i, zone) in world.zones.iter().enumerate() {
-        let held: f32 = world
-            .sweeps
-            .iter()
-            .map(|&(from, front): &(Vec2, f32)| 1.0 - ((*zone - from).length() - front).abs() / 120.0)
-            .fold(0.0, f32::max)
-            .max(0.0);
-        let pulse: f32 = 0.5 + 0.5 * (world.time * (4.0 + 14.0 * urgency)).sin();
-        let shield: Color = opaque(GREEN)
-            .lerp(Color::WHITE, held)
-            .with_alpha(0.55 + 0.35 * pulse + held);
-        canvas.image(art.looped(Loop::Dome, world.time, 6.0, i), *zone, 3.0, shield);
-    }
-    canvas.blend(Blend::Alpha);
-    if left > 0.0 {
-        let count: String = format!("{}", left.ceil() as u32);
-        for zone in &world.zones {
-            canvas.text_centered(&count, zone.x, zone.y - 15.0, Style::Large, opaque(GREEN).with_alpha(0.9));
-        }
+    let charge: f32 = charge.unwrap_or(1.0);
+    for zone in &world.zones {
+        canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22));
+        canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
+        canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
     }
 }
 
-/// The cracks spreading out from a boss charging a cataclysm, `charge` of the
-/// way there: where each is, how far open, and which of the shapes it has.
-fn fissures(boss: Vec2, charge: f32) -> impl Iterator<Item = (Vec2, f32, usize)> {
-    const FISSURES: usize = 90;
-    (0..FISSURES).filter_map(move |i: usize| {
-        let along: f32 = i as f32 / FISSURES as f32;
-        let opened: f32 = ((charge - along * 0.8) * 3.0).min(1.0);
-        let angle: f32 = (i as f32 * 2.399).rem_euclid(TAU);
-        let away: f32 = 90.0 + along.sqrt() * 1500.0;
-        (opened > 0.0).then(|| (boss + from_angle(angle) * away, opened, i))
-    })
-}
-
-/// Draws the jets of plasma a boss spins: its nozzles glowing hotter and the
-/// way each will go flickering while it gives warning, then each jet roaring
-/// out, spattering where it ends.
+/// Draws the jets of plasma a boss spins, as its beams are: the way each will
+/// go blinking while it gives warning, then each a bright beam with a glow at
+/// its nozzle and where it ends.
 fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
-    const STRETCH: f32 = 52.0;
     let Some(cast) = boss
         .cast
         .filter(|c: &Cast| matches!(c.attack, Attack::Spiral | Attack::Breath))
     else {
         return;
     };
-    let hot: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.35);
+    let color: Color = opaque(boss.kind.stats().color);
     let length: f32 = cast.jet_length();
-    for (k, (nozzle, angle)) in boss.jets().into_iter().enumerate() {
+    for (nozzle, angle) in boss.jets() {
         let dir: Vec2 = from_angle(angle);
         if !cast.active {
-            let charge: f32 = cast.charge();
-            draw_glow(canvas, art, nozzle, 0.4 + 0.8 * charge, hot.with_alpha(0.4 + 0.5 * charge));
-            let blink: f32 = 0.2 + 0.25 * (time * 18.0 + k as f32).sin().abs();
-            for step in 1..7 {
-                let pos: Vec2 = nozzle + dir * (step as f32 * 70.0 * charge.max(0.3));
-                canvas.image(art.anim(Anim::Streak, 0.0, angle), pos, 1.0, hot.with_alpha(blink));
-            }
+            let blink: f32 = if (time * 14.0).fract() < 0.5 { 0.25 } else { 0.6 };
+            canvas.line(nozzle, nozzle + dir * JET_LENGTH, PIXEL, color.with_alpha(blink));
             continue;
         }
-        draw_glow(canvas, art, nozzle, 1.6, hot.with_alpha(0.9));
-        let outer: Color = opaque(boss.kind.stats().color).with_alpha(0.5);
-        let stretches: usize = (length / STRETCH) as usize;
-        for step in 0..stretches {
-            let along: f32 = step as f32 / stretches.max(1) as f32;
-            let pos: Vec2 = nozzle + dir * (STRETCH * (step as f32 + 0.5));
-            let frame: usize = (time * 20.0) as usize + step * 3 + k;
-            canvas.image(art.jet(frame + 1, angle), pos, 1.6 + 1.4 * along, outer);
-            canvas.image(art.jet(frame, angle), pos, 1.0 + 0.6 * along, hot);
-        }
-        for spark in 0..10 {
-            let life: f32 = (time * 2.2 + spark as f32 * 0.37 + k as f32 * 0.19).fract();
-            let start: f32 = length * (spark as f32 * 0.618).fract();
-            let side: f32 = if spark % 2 == 0 { 1.0 } else { -1.0 };
-            let drift: Vec2 = (dir + Vec2::new(-dir.y, dir.x) * side * 0.8) * (life * 120.0);
-            let streak: f32 = (dir.y + side * dir.x * 0.8).atan2(dir.x - side * dir.y * 0.8);
-            let pos: Vec2 = nozzle + dir * start + drift;
-            canvas.image(art.anim(Anim::Streak, 0.0, streak), pos, 1.0, hot.with_alpha(1.0 - life));
-        }
-        if length > 0.0 {
-            let tip: Vec2 = nozzle + dir * length;
-            canvas.image(art.looped(Loop::Splash, time, 16.0, k), tip, 2.0, hot);
-        }
+        let tip: Vec2 = nozzle + dir * length;
+        let throb: f32 = 1.0 + 0.15 * (time * 30.0).sin();
+        canvas.line(nozzle, tip, BEAM_WIDTH * 2.0 * throb, color.with_alpha(0.35));
+        canvas.line(nozzle, tip, BEAM_WIDTH * throb, color);
+        canvas.line(nozzle, tip, BEAM_WIDTH * 0.4, Color::WHITE);
+        draw_glow(canvas, art, nozzle, 0.8, color.with_alpha(0.7));
+        draw_glow(canvas, art, tip, 0.6, color.with_alpha(0.6));
     }
 }
 
-/// Draws the walls of fire a cataclysm sends out, seen from above: jets of fire
-/// streaming outwards all along their front, cooling behind it, the cracks it
-/// goes over bursting into flame, and a shockwave just ahead.
-fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
-    const FLAME_STEP: f32 = 40.0;
-    let seen = |pos: Vec2| -> bool {
-        let gap: Vec2 = pos - view.position;
-        gap.x.abs() < visible.x / 2.0 + 120.0 && gap.y.abs() < visible.y / 2.0 + 160.0
-    };
+/// Draws the walls of fire a cataclysm sends out as rings sweeping across the
+/// map, a few close behind one another.
+fn draw_sweeps(world: &World, canvas: &mut Canvas) {
     for &(from, front) in &world.sweeps {
-        for (k, (pos, _, _)) in fissures(from, 1.0).enumerate() {
-            let behind: f32 = (front - (pos - from).length()) / 400.0;
-            if (0.0..1.0).contains(&behind) && seen(pos) {
-                let burst: &Sprite = art.anim(Anim::Impact, behind, 0.0);
-                canvas.image(burst, pos, 3.0 - behind, heat(1.0 - behind).with_alpha(1.0 - behind));
-                canvas.image(
-                    art.fissure(false, k, 1.0),
-                    pos,
-                    1.0,
-                    heat(1.0 - behind).with_alpha(1.0 - behind),
-                );
-            }
-        }
-        let flames: usize = ((TAU * front / FLAME_STEP) as usize).max(8);
-        for i in 0..flames {
-            let angle: f32 = i as f32 / flames as f32 * TAU;
-            let frame: usize = (world.time * 18.0) as usize + i * 3;
-            for (back, scale, hot) in [(110.0, 2.4, 0.25), (55.0, 2.0, 0.5), (0.0, 1.6, 0.95)] {
-                let pos: Vec2 = from + from_angle(angle) * (front - back);
-                if seen(pos) {
-                    canvas.image(
-                        art.jet(frame + back as usize, angle),
-                        pos,
-                        scale,
-                        heat(hot).with_alpha(0.55 + 0.45 * hot),
-                    );
-                }
-            }
-            let ahead: Vec2 = from + from_angle(angle) * (front + 40.0);
-            if seen(ahead) && i % 2 == 0 {
-                let crest: &Sprite = art.crest((world.time * 14.0) as usize + i, angle);
-                canvas.image(crest, ahead, 1.0, Color::rgba(1.0, 0.55, 0.25, 0.9));
-            }
+        for (back, color) in [
+            (0.0, Color::rgba(1.0, 0.85, 0.4, 0.95)),
+            (12.0, Color::rgba(1.0, 0.5, 0.15, 0.8)),
+            (24.0, Color::rgba(0.9, 0.2, 0.08, 0.6)),
+            (40.0, Color::rgba(0.6, 0.08, 0.04, 0.35)),
+        ] {
+            canvas.ring(from, (front - back).max(1.0), color);
         }
     }
 }
@@ -363,24 +262,22 @@ fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, vi
 fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     const CORE: Color = Color::rgb(0.47, 0.86, 1.0);
     let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
-    let pulse: f32 = 0.5 + 0.5 * (time * 3.0).sin();
+    let pulse: f32 = (time * 1.5).fract();
     canvas.blend(Blend::Additive);
-    let beam: Vec2 = beacon.pos - Vec2::Y * (art.shaft.size.y / 2.0);
-    canvas.image(&art.shaft, beam, 1.0, CORE.with_alpha(0.35 + 0.15 * pulse));
-    draw_glow(canvas, art, beacon.pos, 1.6 + 0.3 * pulse, CORE.with_alpha(0.4));
-    let shield: f32 = BEACON_SIZE * 2.4 / art.looped(Loop::Dome, 0.0, 1.0, 0).size.x;
-    canvas.image(
-        art.looped(Loop::Dome, time, 6.0, 0),
+    draw_glow(canvas, art, beacon.pos, 1.6, CORE.with_alpha(0.35));
+    canvas.ring(
         beacon.pos,
-        shield,
-        CORE.with_alpha(0.3 + 0.4 * left),
+        BEACON_SIZE * (0.8 + 1.6 * pulse),
+        CORE.with_alpha(0.6 * (1.0 - pulse)),
     );
     canvas.blend(Blend::Alpha);
-    canvas.image(&art.pedestal, beacon.pos + Vec2::Y * (BEACON_SIZE * 0.35), 1.0, Color::WHITE);
-    canvas.blend(Blend::Additive);
-    let core: &Sprite = art.looped(Loop::Splash, time, 8.0, 0);
-    canvas.image(core, beacon.pos, 2.0, CORE.lerp(Color::WHITE, 0.3 + 0.3 * pulse));
-    canvas.blend(Blend::Alpha);
+    canvas.disc(beacon.pos, BEACON_SIZE * 0.55, Color::rgb(0.1, 0.16, 0.26));
+    canvas.disc(
+        beacon.pos,
+        BEACON_SIZE * 0.35,
+        CORE.lerp(Color::WHITE, 0.3 + 0.3 * (time * 4.0).sin()),
+    );
+    canvas.ring(beacon.pos, BEACON_SIZE * 0.55, CORE);
     let bar: Vec2 = Vec2::new(BEACON_SIZE * 1.4, 2.0 * PIXEL);
     let corner: Vec2 = snapped(beacon.pos - Vec2::new(bar.x / 2.0, BEACON_SIZE * 0.9));
     let color: Color = if left > 0.35 { CORE } else { opaque(RED) };
@@ -453,61 +350,24 @@ fn draw_serpent(canvas: &mut Canvas, art: &Art, enemy: &Enemy, time: f32) {
     }
 }
 
-/// Draws a wraith chasing the ships: its tail of fire streaming behind it, a
-/// trail of ghosts of itself, and its eye glaring where it is headed.
-fn draw_wraith(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
-    let heading: f32 = bullet.vel.y.atan2(bullet.vel.x);
-    let frame: usize = (time * 10.0) as usize + (bullet.pos.x as usize % 2);
-    for ghost in 1..4 {
-        let behind: Vec2 = bullet.pos - bullet.vel * (0.045 * ghost as f32);
-        let fade: f32 = 0.35 / ghost as f32;
-        canvas.image(art.seeker(frame + ghost, heading), behind, 1.0, Color::WHITE.with_alpha(fade));
-    }
-    draw_glow(canvas, art, bullet.pos, 0.7, Color::rgba(0.7, 0.4, 1.0, 0.35));
-    canvas.image(art.seeker(frame, heading), bullet.pos, 1.0, Color::WHITE);
-    canvas.image(&art.eye, bullet.pos + from_angle(heading) * (5.0 * PIXEL), 1.0, Color::WHITE);
-}
-
-/// Draws a rift tearing open: the ground cracking wider and void light pouring
-/// out of it, pulsing faster the closer it is to erupting.
-fn draw_rift(canvas: &mut Canvas, art: &Art, hazard: &Hazard, (index, time): (usize, f32)) {
-    const VOID_LIGHT: Color = Color::rgb(0.67, 0.35, 1.0);
-    let open: f32 = 1.0 - (hazard.timer / hazard.lead).clamp(0.0, 1.0);
-    let pulse: f32 = 0.5 + 0.5 * (time * (6.0 + 20.0 * open)).sin();
-    let big: f32 = hazard.radius / 95.0;
-    canvas.blend(Blend::Additive);
-    draw_glow(
-        canvas,
-        art,
-        hazard.pos,
-        big * (0.8 + 1.2 * open),
-        VOID_LIGHT.with_alpha(0.25 + 0.45 * open * pulse),
-    );
-    canvas.image(
-        art.fissure(true, index, open),
-        hazard.pos,
-        2.0 * big,
-        Color::WHITE.with_alpha(0.6 + 0.4 * pulse),
-    );
-    canvas.blend(Blend::Alpha);
-}
-
-/// Draws a boss leaping: squashed down as it crouches, then high up, bigger the
-/// closer it is to the eye, over its shadow on the ground.
-fn draw_leap(canvas: &mut Canvas, art: &Art, enemy: &Enemy, (sprite, tint): (&Sprite, Color), cast: Cast) {
+/// Draws a boss leaping: high up and drawn bigger the higher it is, over a
+/// shadow on the ground that shrinks as it rises.
+fn draw_leap(canvas: &mut Canvas, enemy: &Enemy, (sprite, tint): (&Sprite, Color), cast: Cast) {
     let size: f32 = enemy.kind.stats().size;
     let up: f32 = cast.height() / LEAP_HEIGHT;
     let ground: Vec2 = enemy.pos + Vec2::Y * (size * 0.3);
-    let shadow: Color = Color::rgba(1.0, 1.0, 1.0, 0.8 - 0.4 * up);
-    canvas.sized(&art.shadow, ground, size * 1.2 * (1.0 - 0.45 * up), shadow);
-    let crouch: f32 = if cast.airborne() { 0.0 } else { PIXEL * 2.0 };
+    canvas.disc(
+        ground,
+        size * 0.55 * (1.0 - 0.45 * up),
+        Color::rgba(0.0, 0.0, 0.0, 0.5 - 0.25 * up),
+    );
     let grown: f32 = if up > 0.35 { 2.0 } else { 1.0 };
-    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height() + crouch);
+    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height());
     canvas.image(sprite, feet - Vec2::Y * (sprite.size.y * grown / 2.0), grown, tint);
 }
 
 /// Draws twins bound to each other, and where one that went down is coming back.
-fn draw_twins(world: &World, canvas: &mut Canvas, art: &Art) {
+fn draw_twins(world: &World, canvas: &mut Canvas) {
     let color: Color = opaque(EnemyKind::Twin.stats().color);
     let twins: Vec<Vec2> = world
         .enemies
@@ -516,131 +376,75 @@ fn draw_twins(world: &World, canvas: &mut Canvas, art: &Art) {
         .map(|e: &Enemy| e.pos)
         .collect();
     for pair in twins.windows(2) {
-        draw_tether(canvas, art, (pair[0], pair[1]), color, world.time);
+        let pulse: f32 = 0.35 + 0.25 * (world.time * 6.0).sin();
+        canvas.line(pair[0], pair[1], 2.0 * PIXEL, color.with_alpha(pulse));
     }
-    for (k, revival) in world.revivals.iter().enumerate() {
-        let back: f32 = 1.0 - (revival.timer / TWIN_REVIVAL).clamp(0.0, 1.0);
-        let pulse: f32 = 0.5 + 0.5 * (world.time * (4.0 + 12.0 * back)).sin();
-        draw_glow(
-            canvas,
-            art,
-            revival.pos,
-            1.0 + 1.5 * back,
-            color.with_alpha(0.25 + 0.35 * pulse * back),
-        );
-        let column: Vec2 = revival.pos - Vec2::Y * 110.0;
-        canvas.image(
-            art.anim(Anim::Void, 0.25, 0.0),
-            column,
-            1.0 + back,
-            color.with_alpha(0.25 + 0.5 * back),
-        );
-        canvas.image(
-            art.looped(Loop::Dome, world.time, 6.0, k),
-            revival.pos,
-            1.4 - 0.9 * back,
-            color.with_alpha(0.6),
-        );
+    for revival in &world.revivals {
+        let left: f32 = (revival.timer / TWIN_REVIVAL).clamp(0.0, 1.0);
+        canvas.ring(revival.pos, 90.0, color.with_alpha(0.4));
+        canvas.ring(revival.pos, 90.0 * left, color.with_alpha(0.9));
         if let Some(twin) = twins.first() {
-            draw_tether(
-                canvas,
-                art,
-                (*twin, revival.pos),
-                color.with_alpha(0.4 + 0.4 * back),
-                world.time,
-            );
+            canvas.line(*twin, revival.pos, PIXEL, color.with_alpha(0.25));
         }
     }
 }
 
 /// Draws the mirror a boss turns towards the ships, glinting.
-fn draw_mirror(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
-    const PANES: usize = 9;
+fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+    const PANES: usize = 18;
     let radius: f32 = boss.kind.stats().size * 0.85;
     for i in 0..=PANES {
         let off: f32 = MIRROR_SPAN * (2.0 * i as f32 / PANES as f32 - 1.0);
-        let angle: f32 = boss.turn + off;
+        let dir: Vec2 = from_angle(boss.turn + off);
         let glint: f32 = 0.5 + 0.5 * (time * 4.0 - i as f32 * 0.6).sin();
-        let pane: Color = Color::rgb(0.6, 0.8, 1.0).lerp(Color::WHITE, glint);
-        canvas.image(
-            art.crest(i, angle),
-            boss.pos + from_angle(angle) * radius,
-            1.0,
-            pane.with_alpha(0.55 + 0.4 * glint),
-        );
+        let pane: Color = Color::rgb(0.75, 0.9, 1.0).lerp(Color::WHITE, glint);
+        canvas.square(boss.pos + dir * radius, 4.0 * PIXEL, pane.with_alpha(0.85));
     }
 }
 
-/// Draws a cloud of poison: billows swelling out of nothing as it bursts,
-/// rolling over each other while it lasts, and coming apart at the end.
-fn draw_cloud(canvas: &mut Canvas, art: &Art, cloud: &Cloud, time: f32) {
-    const BILLOWS: usize = 9;
-    const GAS: Color = Color::rgb(0.45, 0.8, 0.2);
-    let age: f32 = CLOUD_LIFE - cloud.life;
-    let burst: f32 = (age / 0.35).min(1.0);
-    let fading: f32 = (1.0 - cloud.life / 1.6).max(0.0);
-    canvas.blend(Blend::Additive);
-    for i in 0..BILLOWS {
+/// Draws a boss's smog: puffs drifting around inside it, thinning out at the end.
+fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
+    const PUFFS: usize = 16;
+    let fade: f32 = (cloud.life / 0.8).min(1.0);
+    for i in 0..PUFFS {
         let own: f32 = i as f32 * 0.618;
-        let angle: f32 = own * TAU + time * (0.25 + 0.2 * own.fract());
-        let away: f32 = cloud.radius * (0.15 + 0.5 * (own * 1.7).fract()) * (0.5 + 0.5 * burst);
+        let angle: f32 = own * TAU + time * (0.3 + 0.2 * own.fract());
+        let away: f32 = cloud.radius * (0.2 + 0.7 * (own * 1.7).fract());
+        let size: f32 = cloud.radius * (0.25 + 0.15 * (own * 2.3).fract());
         let pos: Vec2 = cloud.pos + from_angle(angle) * away;
-        let rolling: f32 = 0.1 + 0.25 * (time * 0.6 + own).fract();
-        let spent: f32 = if fading > 0.0 { 0.45 + 0.55 * fading } else { rolling };
-        let shade: Color = GAS.lerp(Color::rgb(0.75, 1.0, 0.35), (own * 2.3).fract() * 0.5);
-        canvas.image(art.anim(Anim::Puff, spent, 0.0), pos, 1.5 + burst, shade.with_alpha(0.22));
+        canvas.disc(pos, size, Color::rgba(0.2, 0.38, 0.18, 0.24 * fade));
     }
-    canvas.blend(Blend::Alpha);
+    canvas.ring(cloud.pos, cloud.radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
 }
 
-/// Draws a canister of poison tumbling through the air on its way down, its
-/// shadow on the ground growing as it falls, and the spot it will burst on.
-fn draw_shell(canvas: &mut Canvas, art: &Art, shell: &Shell, time: f32) {
+/// Draws a canister of poison on its way down: a ring where it will burst,
+/// closing in as it falls, its shadow on the ground, and the canister itself up
+/// in the air.
+fn draw_shell(canvas: &mut Canvas, shell: &Shell) {
+    const GAS: Color = Color::rgb(0.47, 0.67, 0.31);
     let along: f32 = shell.progress();
     let ground: Vec2 = shell.from.lerp(shell.to, along);
     let height: f32 = 4.0 * SHELL_ARC * along * (1.0 - along);
-    let mark: Color = Color::rgba(0.55, 0.9, 0.3, 0.4 + 0.5 * along);
-    canvas.image(art.looped(Loop::Reticle, time, 6.0, 0), shell.to, 1.5, mark);
-    canvas.sized(&art.shadow, ground, 36.0 * (0.6 + 0.6 * along), Color::rgba(1.0, 1.0, 1.0, 0.7));
-    let spin: usize = (time * 14.0) as usize + (shell.to.x as usize % 4);
-    canvas.image(
-        art.looped(Loop::Canister, spin as f32, 1.0, 0),
-        ground - Vec2::Y * height,
-        2.0,
-        Color::WHITE,
-    );
+    canvas.ring(shell.to, CLOUD_RADIUS, GAS.with_alpha(0.45));
+    canvas.ring(shell.to, CLOUD_RADIUS * (1.0 - along), GAS.with_alpha(0.9));
+    canvas.disc(ground, 10.0 + 8.0 * along, Color::rgba(0.0, 0.0, 0.0, 0.4));
+    let up: Vec2 = ground - Vec2::Y * height;
+    canvas.square(up, 5.0 * PIXEL, Color::rgb(0.15, 0.2, 0.1));
+    canvas.square(up, 3.0 * PIXEL, GAS);
 }
 
-/// Draws a boss drawing everything in: a black hole opening behind it, a disk
-/// of matter whirling into it, and light from all around spiralling down, slowly
-/// while it gives warning, fast as it pulls.
-fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
-    const STREAKS: usize = 40;
+/// Draws a boss drawing everything in: rings closing on it, slowly as it gives
+/// warning, fast as it pulls.
+fn draw_pull(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
         return;
     };
-    let grown: f32 = if cast.active { 1.0 } else { cast.charge() };
-    let spin: f32 = if cast.active { 24.0 } else { 10.0 };
-    canvas.image(
-        art.looped(Loop::Accretion, time, spin, 0),
-        boss.pos,
-        1.0 + 1.4 * grown,
-        Color::WHITE,
-    );
-    canvas.blend(Blend::Alpha);
-    canvas.image(art.hole(time), boss.pos, 0.6 + 1.2 * grown, Color::WHITE.with_alpha(grown));
-    canvas.blend(Blend::Additive);
-
-    let glow: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.5);
-    let speed: f32 = if cast.active { 1.6 } else { 0.5 };
-    for i in 0..STREAKS {
-        let own: f32 = i as f32 * 0.618;
-        let fallen: f32 = (time * speed + own).fract();
-        let away: f32 = 120.0 + 760.0 * (1.0 - fallen) * (0.6 + 0.4 * grown);
-        let angle: f32 = own * TAU * 3.0 + fallen * 2.6;
-        let heading: f32 = angle + PI * 0.72;
-        let pos: Vec2 = boss.pos + from_angle(angle) * away;
-        canvas.image(art.anim(Anim::Streak, 0.0, heading), pos, 1.0, glow.with_alpha(fallen * grown));
+    let color: Color = opaque(boss.kind.stats().color);
+    let speed: f32 = if cast.active { 2.5 } else { 0.8 };
+    for i in 0..4 {
+        let phase: f32 = (time * speed + i as f32 / 4.0).fract();
+        let radius: f32 = 120.0 + 700.0 * (1.0 - phase);
+        canvas.ring(boss.pos, radius, color.with_alpha(phase * if cast.active { 0.9 } else { 0.45 }));
     }
 }
 
@@ -657,111 +461,26 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
-        draw_pull(canvas, art, boss, world.time);
+        draw_pull(canvas, boss, world.time);
     }
-    draw_twins(world, canvas, art);
-    draw_embers(world, canvas, art);
+    draw_twins(world, canvas);
+    for &(pos, life, _) in &world.embers {
+        let left: f32 = life / 1.4;
+        let flicker: f32 = 0.8 + 0.2 * (world.time * 30.0 + pos.x).sin();
+        canvas.disc(pos, 26.0 * left + 6.0, Color::rgba(1.0, 0.45, 0.1, 0.45 * left * flicker));
+        canvas.disc(pos, 12.0 * left + 3.0, Color::rgba(1.0, 0.85, 0.4, 0.6 * left));
+    }
     for (a, b) in world.tethers() {
-        draw_tether(
-            canvas,
-            art,
-            (world.players[a].pos, world.players[b].pos),
-            opaque(world.ship_color(a)),
-            world.time,
-        );
+        let (from, to): (Vec2, Vec2) = (world.players[a].pos, world.players[b].pos);
+        let pulse: f32 = 0.55 + 0.35 * (world.time * 9.0).sin();
+        canvas.line(from, to, 2.0 * PIXEL, opaque(world.ship_color(a)).with_alpha(pulse));
+        canvas.line(from, to, PIXEL, Color::WHITE.with_alpha(pulse));
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
-        draw_armor(canvas, art, enemy, world.time);
+        draw_armor(canvas, enemy, world.time);
     }
     canvas.blend(Blend::Alpha);
-}
-
-/// Draws the fire a boost or a combo leaves behind as seen from above: where it
-/// was left in a line, a ribbon of plasma lying along that line, white hot where
-/// it is fresh and cooling through orange to red as it thins out; and sparks
-/// flicking off it.
-fn draw_embers(world: &World, canvas: &mut Canvas, art: &Art) {
-    const LINKED: f32 = 90.0;
-    for (k, &(pos, life, owner)) in world.embers.iter().enumerate() {
-        let left: f32 = (life / EMBER_LIFE).clamp(0.0, 1.0);
-        let next: Option<Vec2> = world
-            .embers
-            .get(k + 1)
-            .filter(|&&(at, _, by): &&(Vec2, f32, usize)| by == owner && (at - pos).length() < LINKED)
-            .map(|&(at, _, _): &(Vec2, f32, usize)| at);
-        let tone: Color = heat(left);
-        if k % 3 == 0 {
-            draw_glow(canvas, art, pos, 0.4 + 0.6 * left, tone.with_alpha(0.3 * left));
-        }
-        let frame: usize = (world.time * 18.0) as usize + k;
-        match next {
-            Some(at) => {
-                let gap: Vec2 = at - pos;
-                let angle: f32 = gap.y.atan2(gap.x);
-                canvas.image(
-                    art.jet(frame, angle),
-                    pos.lerp(at, 0.5),
-                    0.6 + 0.9 * left,
-                    tone.with_alpha(0.45 * left.sqrt()),
-                );
-            }
-            None => canvas.image(art.anim(Anim::Impact, 1.0 - left, 0.0), pos, 1.0 + left, tone.with_alpha(left)),
-        }
-        let flick: f32 = (world.time * 3.0 + k as f32 * 0.37).fract();
-        if k % 4 == 0 && left > 0.3 {
-            let away: f32 = (k as f32 * 2.399).rem_euclid(TAU);
-            let spark: Vec2 = pos + from_angle(away) * (flick * 34.0);
-            canvas.image(
-                art.anim(Anim::Streak, 0.0, away),
-                spark,
-                1.0,
-                heat(left * 0.8).with_alpha(1.0 - flick),
-            );
-        }
-    }
-}
-
-/// The color of fire `hot` hot, from burnt out at 0 to white hot at 1, in steps.
-fn heat(hot: f32) -> Color {
-    match hot {
-        h if h > 0.8 => Color::rgb(1.0, 0.95, 0.8),
-        h if h > 0.55 => Color::rgb(1.0, 0.78, 0.3),
-        h if h > 0.3 => Color::rgb(1.0, 0.45, 0.12),
-        _ => Color::rgb(0.75, 0.16, 0.06),
-    }
-}
-
-/// Draws a tether between two allies: a beam of energy rolling along between
-/// them, a glow where it leaves each of them, and sparks flying off it.
-fn draw_tether(canvas: &mut Canvas, art: &Art, (from, to): (Vec2, Vec2), color: Color, time: f32) {
-    const STRETCH: f32 = 50.0;
-    let gap: Vec2 = to - from;
-    let angle: f32 = gap.y.atan2(gap.x);
-    let stretches: usize = (gap.length() / STRETCH).ceil() as usize;
-    for step in 0..stretches {
-        let pos: Vec2 = from + gap * ((step as f32 + 0.5) / stretches as f32);
-        let frame: usize = (time * 16.0) as usize + step;
-        canvas.image(art.jet(frame, angle), pos, 2.0, color.with_alpha(0.4));
-        canvas.image(art.jet(frame + 2, angle), pos, 0.6, Color::WHITE.with_alpha(0.8));
-    }
-    for (end, k) in [(from, 0), (to, 1)] {
-        draw_glow(canvas, art, end, 0.8, color.with_alpha(0.6));
-        canvas.image(art.looped(Loop::Splash, time, 14.0, k), end, 1.0, color.lerp(Color::WHITE, 0.4));
-    }
-    for spark in 0..6 {
-        let life: f32 = (time * 2.5 + spark as f32 * 0.41).fract();
-        let side: f32 = if spark % 2 == 0 { 1.0 } else { -1.0 };
-        let normal: Vec2 = Vec2::new(-gap.y, gap.x).normalise() * side;
-        let pos: Vec2 = from + gap * (spark as f32 * 0.618).fract() + normal * (life * 40.0);
-        let heading: f32 = normal.y.atan2(normal.x);
-        canvas.image(
-            art.anim(Anim::Streak, 0.0, heading),
-            pos,
-            1.0,
-            Color::WHITE.with_alpha(1.0 - life),
-        );
-    }
 }
 
 /// Draws a black hole, and what it draws in from all around.
@@ -990,22 +709,17 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
     for asteroid in &world.asteroids {
         let left: f32 = (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
         let reach: f32 = BLAST_RADIUS * 0.8;
-        let mark: f32 = reach * 2.0 / 96.0;
-        let warn: Color = Color::rgba(1.0, 0.45 + 0.3 * (1.0 - left), 0.15, 0.5 + 0.5 * (1.0 - left));
-        canvas.image(art.looped(Loop::Reticle, asteroid.timer, 6.0, 0), asteroid.pos, mark, warn);
+        canvas.ring(asteroid.pos, reach, Color::rgba(1.0, 0.3, 0.1, 0.6));
+        canvas.ring(asteroid.pos, reach * left, Color::rgba(1.0, 0.6, 0.2, 0.9));
         draw_asteroid_trail(canvas, art, asteroid, world.time);
     }
 
-    for (i, hazard) in world.hazards.iter().enumerate() {
+    for hazard in &world.hazards {
         let left: f32 = (hazard.timer / hazard.lead).clamp(0.0, 1.0);
-        if hazard.strike == Strike::Rift {
-            draw_rift(canvas, art, hazard, (i, world.time));
-            continue;
-        }
-        let color: Color = if hazard.strike == Strike::Bolt {
-            Color::rgb(0.5, 0.7, 1.0)
-        } else {
-            Color::rgb(1.0, 0.45, 0.12)
+        let color: Color = match hazard.strike {
+            Strike::Bolt => Color::rgb(0.5, 0.7, 1.0),
+            Strike::Rift => Color::rgb(0.67, 0.35, 1.0),
+            Strike::Exhaust => Color::rgb(1.0, 0.45, 0.12),
         };
         draw_glow(
             canvas,
@@ -1014,13 +728,8 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
             hazard.radius / 50.0,
             color.with_alpha(0.35 * (1.0 - left)),
         );
-        let mark: f32 = hazard.radius * 2.0 / 96.0;
-        canvas.image(
-            art.looped(Loop::Reticle, hazard.timer, 8.0, i),
-            hazard.pos,
-            mark,
-            color.with_alpha(0.5 + 0.5 * (1.0 - left)),
-        );
+        canvas.ring(hazard.pos, hazard.radius, color.with_alpha(0.55));
+        canvas.ring(hazard.pos, hazard.radius * left, color.with_alpha(0.9));
     }
 
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
@@ -1034,13 +743,9 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
             0.35 + 0.35 * (world.time * 16.0).sin().abs()
         };
         let color: Color = if locked { opaque(RED) } else { Color::WHITE };
-        let spin: f32 = if locked { 0.0 } else { world.time };
-        canvas.image(
-            art.looped(Loop::Reticle, spin, 10.0, 0),
-            enemy.mark,
-            2.0,
-            color.with_alpha(blink),
-        );
+        let left: f32 = 1.0 - (cast.charge() / SLAM_LOCK).min(1.0);
+        canvas.ring(enemy.mark, SLAM_RADIUS, color.with_alpha(blink));
+        canvas.ring(enemy.mark, SLAM_RADIUS * (0.2 + 0.8 * left), color.with_alpha(0.9));
     }
 
     for enemy in &world.enemies {
@@ -1094,47 +799,16 @@ fn draw_asteroid_trail(canvas: &mut Canvas, art: &Art, asteroid: &Asteroid, time
 /// Draws the glow around elites and bosses.
 fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.elite || e.kind.is_boss()) {
-        let color: Color = opaque(enemy.kind.stats().color);
-        let beat: f32 = heartbeat(world.time * if enemy.kind.is_boss() { 1.1 } else { 1.6 } + enemy.id as f32 * 0.37);
-        if !enemy.kind.is_boss() {
-            draw_glow(canvas, art, enemy.pos, 1.0 + 0.15 * beat, color.with_alpha(0.18 + 0.14 * beat));
-            continue;
-        }
-        let fury: f32 = (enemy.phase.max(1) as f32 / enemy.kind.phases().max(1) as f32).min(1.0);
-        let size: f32 = enemy.kind.stats().size;
+        let pulse: f32 = 0.22 + 0.08 * (world.time * 5.0 + enemy.id as f32).sin();
+        let scale: f32 = if enemy.kind.is_boss() { 2.0 } else { 1.0 };
         draw_glow(
             canvas,
             art,
             enemy.pos,
-            2.0 + 0.4 * beat + 0.6 * fury,
-            color.with_alpha(0.16 + 0.12 * beat + 0.1 * fury),
+            scale,
+            opaque(enemy.kind.stats().color).with_alpha(pulse),
         );
-        let rays: usize = 8 + (fury * 10.0) as usize;
-        for i in 0..rays {
-            let own: f32 = i as f32 * 0.618;
-            let out: f32 = (world.time * (0.6 + 0.6 * fury) + own).fract();
-            let angle: f32 = own * TAU * 3.0 + world.time * 0.25;
-            let pos: Vec2 = enemy.pos + from_angle(angle) * (size * (0.45 + 0.5 * out));
-            let fade: f32 = (1.0 - out) * out * 4.0;
-            let ray: &Sprite = art.jet((world.time * 14.0) as usize + i, angle);
-            canvas.image(
-                ray,
-                pos,
-                0.6 + 0.6 * fury,
-                color
-                    .lerp(Color::WHITE, 0.3)
-                    .with_alpha(0.4 * fade * (0.5 + 0.5 * fury)),
-            );
-        }
     }
-}
-
-/// A heartbeat: two quick pulses and a rest, once for each whole of `time`, from
-/// 0 to 1.
-fn heartbeat(time: f32) -> f32 {
-    let t: f32 = time.fract();
-    let pulse = |at: f32| -> f32 { (1.0 - ((t - at) / 0.08).powi(2)).max(0.0) };
-    pulse(0.1).max(pulse(0.3) * 0.7)
 }
 
 /// Draws what ties a boss to the pylons or eggs that protect it, and the bubble
@@ -1174,11 +848,11 @@ fn draw_wards(world: &World, canvas: &mut Canvas, boss: &Enemy) {
 }
 
 /// Draws a boss's armor, with its gap, and the beams it sweeps the map with.
-fn draw_armor(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
+fn draw_armor(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     const PLATES: usize = 56;
 
     if boss.mirrored() {
-        draw_mirror(canvas, art, boss, time);
+        draw_mirror(canvas, boss, time);
     }
     if !boss.armored() {
         return;
@@ -1257,16 +931,6 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         .filter(|c: &Cast| !c.active && !leaping)
         .map(|c: Cast| c.left);
     let shiver: Vec2 = match (enemy.mode, warning) {
-        _ if enemy.illusion => {
-            let glitch: f32 = (world.time * 23.0 + enemy.id as f32).floor();
-            let jump: bool = (glitch * 0.618).fract() < 0.25;
-            Vec2::X
-                * if jump {
-                    ((glitch * 1.7).fract() - 0.5) * 6.0 * PIXEL
-                } else {
-                    0.0
-                }
-        }
         (Mode::Windup(left), _) | (_, Some(left)) => Vec2::X * ((left * 60.0).sin() * PIXEL),
         _ => Vec2::ZERO,
     };
@@ -1297,13 +961,11 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         tint.with_alpha(0.25 + 0.1 * (world.time * 3.0).sin())
     } else if fading {
         tint.with_alpha(0.55)
-    } else if enemy.illusion {
-        tint.with_alpha(0.7 + 0.3 * ((world.time * 31.0 + enemy.id as f32).sin() > 0.6) as u8 as f32)
     } else {
         tint
     };
     match enemy.cast.filter(|_: &Cast| leaping) {
-        Some(cast) => draw_leap(canvas, art, enemy, (sprite, tint), cast),
+        Some(cast) => draw_leap(canvas, enemy, (sprite, tint), cast),
         None => canvas.image(sprite, enemy.pos + shiver, 1.0, tint),
     }
 
@@ -1329,52 +991,6 @@ fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     }
 }
 
-/// How many pieces of scrap orbit a shielded ship, and how far out.
-const SCRAP_PIECES: usize = 5;
-const SCRAP_ORBIT: f32 = 44.0;
-
-/// Draws what a ship's relics make of it as it flies: a comet's head while a
-/// vanguard boosts trailing fire, red ghosts while kills drive it on, and a ghost
-/// of itself while it can warp again for free.
-fn draw_boons(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
-    let player: &Player = &world.players[pilot];
-    let (ship, color): (Ship, Color) = (player.loadout.ship, opaque(world.ship_color(pilot)));
-    let dir: Vec2 = from_angle(player.facing);
-    canvas.blend(Blend::Additive);
-    if player.boosting && player.loadout.holds(Relic::CometTrail) {
-        let flicker: f32 = 0.85 + 0.15 * (world.time * 30.0).sin();
-        draw_glow(canvas, art, player.pos, 1.4, Color::rgba(0.7, 0.85, 1.0, 0.6 * flicker));
-        for k in 1..7 {
-            let pos: Vec2 = player.pos - dir * (k as f32 * 16.0);
-            let fire: Color = Color::rgb(1.0, 0.85, 0.5).lerp(Color::rgb(1.0, 0.35, 0.1), k as f32 / 7.0);
-            canvas.image(
-                art.anim(Anim::Streak, 0.0, player.facing),
-                pos,
-                1.0,
-                fire.with_alpha(1.0 - k as f32 / 8.0),
-            );
-        }
-    }
-    if player.rush > 0.0 {
-        let blood: Color = Color::rgb(1.0, 0.2, 0.25);
-        draw_glow(canvas, art, player.pos, 1.0, blood.with_alpha(0.4));
-        for k in 1..4 {
-            let pos: Vec2 = player.pos - player.vel * (0.035 * k as f32);
-            canvas.image(art.ship(ship, player.facing), pos, 1.0, blood.with_alpha(0.45 / k as f32));
-        }
-    }
-    if player.echo > 0.0 {
-        let pulse: f32 = 0.5 + 0.5 * (world.time * 12.0).sin();
-        canvas.image(
-            art.ship(ship, player.facing),
-            player.pos - dir * 14.0,
-            1.0,
-            color.with_alpha(0.25 + 0.3 * pulse),
-        );
-    }
-    canvas.blend(Blend::Alpha);
-}
-
 fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     let player: &Player = &world.players[pilot];
     if player.absent {
@@ -1397,21 +1013,12 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
         let pulse: f32 = 0.75 + 0.2 * (world.time * 18.0).sin();
         canvas.image(&art.shield, player.pos, 1.0, color.with_alpha(pulse));
         if player.loadout.holds(Relic::Bastion) {
-            let wide: f32 = GUARD_RADIUS * BASTION_REACH * 2.0 / art.looped(Loop::Dome, 0.0, 1.0, 0).size.x;
-            canvas.blend(Blend::Additive);
-            let dome: &Sprite = art.looped(Loop::Dome, world.time, 6.0, pilot);
-            canvas.image(dome, player.pos, wide, color.lerp(Color::WHITE, 0.2).with_alpha(0.5 * pulse));
-            canvas.blend(Blend::Alpha);
+            canvas.ring(player.pos, GUARD_RADIUS * BASTION_REACH, color.with_alpha(0.6 * pulse));
         }
     }
     if player.aegis {
-        for k in 0..SCRAP_PIECES {
-            let spin: f32 = world.time * 2.4 + k as f32 * TAU / SCRAP_PIECES as f32;
-            let orbit: Vec2 = player.pos + from_angle(spin) * SCRAP_ORBIT;
-            canvas.image(art.scrap(world.time, k), orbit, 1.0, Color::WHITE);
-        }
+        canvas.ring(player.pos, 39.0, color.with_alpha(0.7));
     }
-    draw_boons(world, canvas, art, pilot);
     if player.energy < 1.0 {
         let pos: Vec2 = snapped(player.pos + Vec2::new(-PLAYER_SIZE, PLAYER_SIZE + 12.0));
         canvas.bar(pos, Vec2::new(2.0 * PLAYER_SIZE, PIXEL), player.energy, color);
@@ -1439,62 +1046,43 @@ fn draw_wreck(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
 /// Draws the glow of a charged shot in store: steady while it builds up,
 /// pulsing with sparks around it once full.
 fn draw_charge(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
-    const INFLOW: usize = 24;
-    const RING: usize = 8;
     let player: &Player = &world.players[pilot];
     if player.charge <= 0.0 || !world.players[pilot].alive() {
         return;
     }
-    let charge: f32 = player.charge.min(1.0);
-    let full: bool = player.charge >= 1.0;
-    let color: Color = opaque(player.weapon().color());
-    let hot: Color = color.lerp(Color::WHITE, 0.4);
-    let time: f32 = world.time;
-    let shake: Vec2 = if full {
-        Vec2::new((time * 71.0).sin(), (time * 83.0).cos()) * (1.5 * PIXEL)
-    } else {
-        Vec2::ZERO
-    };
-    let nose: Vec2 = world.muzzle(pilot) + shake;
-    let beat: f32 = if full { 0.5 + 0.5 * (time * 14.0).sin() } else { 0.0 };
 
+    let full: bool = player.charge >= 1.0;
+    let pulse: f32 = if full {
+        0.5 + 0.5 * (world.time * 9.0).sin()
+    } else {
+        0.0
+    };
+    let color: Color = opaque(player.weapon().color());
+    let nose: Vec2 = world.muzzle(pilot);
+
+    let halo: f32 = 0.08 + 0.1 * player.charge + 0.14 * pulse;
     draw_glow(
         canvas,
         art,
         player.pos,
-        0.6 + charge * 0.8 + beat * 0.3,
-        color.with_alpha(0.08 + 0.16 * charge + 0.12 * beat),
+        0.6 + player.charge * 0.6 + pulse * 0.2,
+        color.with_alpha(halo),
     );
-    let drawn: usize = 6 + (charge * (INFLOW - 6) as f32) as usize;
-    let speed: f32 = 0.8 + 3.2 * charge;
-    for i in 0..drawn {
-        let own: f32 = i as f32 * 0.618;
-        let fallen: f32 = (time * speed + own).fract();
-        let angle: f32 = own * TAU * 7.0;
-        let away: f32 = (20.0 + 110.0 * (1.0 - fallen)) * (0.7 + 0.3 * charge);
-        let pos: Vec2 = nose + from_angle(angle) * away;
-        canvas.image(
-            art.anim(Anim::Streak, 0.0, angle + PI),
-            pos,
-            1.0,
-            hot.with_alpha(fallen * (0.4 + 0.6 * charge)),
-        );
+    draw_glow(
+        canvas,
+        art,
+        nose,
+        0.2 + player.charge * 0.3 + pulse * 0.1,
+        color.with_alpha(0.6),
+    );
+    canvas.square(nose, 3.0 + player.charge * 6.0 + pulse * 6.0, Color::rgba(1.0, 1.0, 1.0, 0.8));
+
+    if full {
+        for i in 0..3 {
+            let angle: f32 = world.time * 6.0 + TAU * i as f32 / 3.0;
+            canvas.square(player.pos + from_angle(angle) * 36.0, 2.0 * PIXEL, color);
+        }
     }
-    let spin: f32 = time * (3.0 + 14.0 * charge);
-    let reach: f32 = 46.0 - 26.0 * charge;
-    for i in 0..RING {
-        let angle: f32 = spin + TAU * i as f32 / RING as f32;
-        let pos: Vec2 = nose + from_angle(angle) * reach;
-        canvas.image(
-            art.anim(Anim::Streak, 0.0, angle + PI / 2.0),
-            pos,
-            1.0,
-            color.with_alpha(0.3 + 0.7 * charge),
-        );
-    }
-    draw_glow(canvas, art, nose, 0.3 + charge * 0.5 + beat * 0.2, color.with_alpha(0.7));
-    let star: &Sprite = art.looped(Loop::Splash, time, 6.0 + 18.0 * charge, pilot);
-    canvas.image(star, nose, if full { 2.0 } else { 1.0 }, hot.with_alpha(0.5 + 0.5 * charge));
 }
 
 /// Draws the flash of a shot just fired.
@@ -1529,25 +1117,11 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     let dir: Vec2 = bullet.vel.normalise();
     let pulse: f32 = (time * 14.0 + bullet.pos.x * 0.05).sin();
 
-    if bullet.seeks {
-        draw_wraith(canvas, art, bullet, time);
-        return;
-    }
     if !bullet.friendly {
         if speed > TRACER_SPEED {
             canvas.bolt(bullet.pos, dir, 66.0, 2.0 * PIXEL, color);
         } else {
             let scale: f32 = bullet.size / ENEMY_BULLET_SIZE;
-            for ghost in 1..3 {
-                let behind: Vec2 = bullet.pos - bullet.vel * (0.03 * ghost as f32);
-                draw_orb(
-                    canvas,
-                    art,
-                    behind,
-                    scale * (0.8 - 0.15 * ghost as f32),
-                    color.with_alpha(0.4 / ghost as f32),
-                );
-            }
             draw_orb(canvas, art, bullet.pos, scale * (0.9 + 0.15 * pulse), color);
         }
         return;

@@ -220,8 +220,6 @@ pub struct ShipState {
     pub boosting:       bool,
     pub charging:       bool,
     pub aegis:          bool,
-    pub rush:           f32,
-    pub echo:           f32,
     pub base:           WeaponType,
     pub special:        Option<WeaponType>,
     pub special_drawn:  bool,
@@ -403,8 +401,6 @@ impl World {
                     boosting:       p.boosting,
                     charging:       p.charging(),
                     aegis:          p.aegis,
-                    rush:           p.rush,
-                    echo:           p.echo,
                     base:           p.base,
                     special:        p.special,
                     special_drawn:  p.special_drawn,
@@ -526,8 +522,6 @@ impl World {
             player.charge_held = ship.charging;
             player.charge_spent = false;
             player.aegis = ship.aegis;
-            player.rush = ship.rush;
-            player.echo = ship.echo;
             player.base = ship.base;
             player.special = ship.special;
             player.special_drawn = ship.special_drawn;

@@ -5,7 +5,6 @@ use redixel::prelude::{Color, GameContext, TextureId, Vec2};
 use crate::{
     common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
     deck::Tuning,
-    effects::Anim,
     enemy::{Ailment, EnemyKind},
     font::Style,
     game::Action,
@@ -21,9 +20,6 @@ use crate::{
 
 /// How many directions the ship and its missiles are drawn in.
 const DIRECTIONS: usize = 16;
-
-/// How many frames a shockwave's front has.
-const CREST_FRAMES: usize = 4;
 
 /// How many different looks a sector's small and large rocks have.
 const SMALL_ROCKS: usize = 4;
@@ -343,344 +339,6 @@ const RULES: [&[u8]; Rule::ALL.len()] = [
     png!("rule_blackhole"),
 ];
 
-/// Pieces of a shockwave's front, a frame at a time, heading each of the ways a
-/// ship can.
-const CREST: [[&[u8]; DIRECTIONS]; CREST_FRAMES] = [
-    [
-        png!("fx_crest_0_00"),
-        png!("fx_crest_0_01"),
-        png!("fx_crest_0_02"),
-        png!("fx_crest_0_03"),
-        png!("fx_crest_0_04"),
-        png!("fx_crest_0_05"),
-        png!("fx_crest_0_06"),
-        png!("fx_crest_0_07"),
-        png!("fx_crest_0_08"),
-        png!("fx_crest_0_09"),
-        png!("fx_crest_0_10"),
-        png!("fx_crest_0_11"),
-        png!("fx_crest_0_12"),
-        png!("fx_crest_0_13"),
-        png!("fx_crest_0_14"),
-        png!("fx_crest_0_15"),
-    ],
-    [
-        png!("fx_crest_1_00"),
-        png!("fx_crest_1_01"),
-        png!("fx_crest_1_02"),
-        png!("fx_crest_1_03"),
-        png!("fx_crest_1_04"),
-        png!("fx_crest_1_05"),
-        png!("fx_crest_1_06"),
-        png!("fx_crest_1_07"),
-        png!("fx_crest_1_08"),
-        png!("fx_crest_1_09"),
-        png!("fx_crest_1_10"),
-        png!("fx_crest_1_11"),
-        png!("fx_crest_1_12"),
-        png!("fx_crest_1_13"),
-        png!("fx_crest_1_14"),
-        png!("fx_crest_1_15"),
-    ],
-    [
-        png!("fx_crest_2_00"),
-        png!("fx_crest_2_01"),
-        png!("fx_crest_2_02"),
-        png!("fx_crest_2_03"),
-        png!("fx_crest_2_04"),
-        png!("fx_crest_2_05"),
-        png!("fx_crest_2_06"),
-        png!("fx_crest_2_07"),
-        png!("fx_crest_2_08"),
-        png!("fx_crest_2_09"),
-        png!("fx_crest_2_10"),
-        png!("fx_crest_2_11"),
-        png!("fx_crest_2_12"),
-        png!("fx_crest_2_13"),
-        png!("fx_crest_2_14"),
-        png!("fx_crest_2_15"),
-    ],
-    [
-        png!("fx_crest_3_00"),
-        png!("fx_crest_3_01"),
-        png!("fx_crest_3_02"),
-        png!("fx_crest_3_03"),
-        png!("fx_crest_3_04"),
-        png!("fx_crest_3_05"),
-        png!("fx_crest_3_06"),
-        png!("fx_crest_3_07"),
-        png!("fx_crest_3_08"),
-        png!("fx_crest_3_09"),
-        png!("fx_crest_3_10"),
-        png!("fx_crest_3_11"),
-        png!("fx_crest_3_12"),
-        png!("fx_crest_3_13"),
-        png!("fx_crest_3_14"),
-        png!("fx_crest_3_15"),
-    ],
-];
-
-/// A streak of light, heading each of the ways a ship can.
-const STREAK: [&[u8]; DIRECTIONS] = [
-    png!("fx_streak_00"),
-    png!("fx_streak_01"),
-    png!("fx_streak_02"),
-    png!("fx_streak_03"),
-    png!("fx_streak_04"),
-    png!("fx_streak_05"),
-    png!("fx_streak_06"),
-    png!("fx_streak_07"),
-    png!("fx_streak_08"),
-    png!("fx_streak_09"),
-    png!("fx_streak_10"),
-    png!("fx_streak_11"),
-    png!("fx_streak_12"),
-    png!("fx_streak_13"),
-    png!("fx_streak_14"),
-    png!("fx_streak_15"),
-];
-
-/// The heart of a huge blast, from the flash to the last of its fire.
-const NOVA: [&[u8]; 7] = [
-    png!("fx_nova_0"),
-    png!("fx_nova_1"),
-    png!("fx_nova_2"),
-    png!("fx_nova_3"),
-    png!("fx_nova_4"),
-    png!("fx_nova_5"),
-    png!("fx_nova_6"),
-];
-
-/// A billow of smoke, swelling and coming apart.
-const PUFF: [&[u8]; 6] = [
-    png!("fx_puff_0"),
-    png!("fx_puff_1"),
-    png!("fx_puff_2"),
-    png!("fx_puff_3"),
-    png!("fx_puff_4"),
-    png!("fx_puff_5"),
-];
-
-/// Cracks running out from where something hit the ground.
-const CRACK: [&[u8]; 6] = [
-    png!("fx_crack_0"),
-    png!("fx_crack_1"),
-    png!("fx_crack_2"),
-    png!("fx_crack_3"),
-    png!("fx_crack_4"),
-    png!("fx_crack_5"),
-];
-
-/// A column of void energy erupting and falling apart.
-const VOID: [&[u8]; 6] = [
-    png!("fx_void_0"),
-    png!("fx_void_1"),
-    png!("fx_void_2"),
-    png!("fx_void_3"),
-    png!("fx_void_4"),
-    png!("fx_void_5"),
-];
-
-/// What keeps moving while it lasts, a frame at a time: the mark a leaping boss
-/// locks onto, a safe dome, the end of a jet, a disk of matter
-/// whirling into a black hole, and a canister of poison tumbling.
-const RETICLE: [&[u8]; 4] = [
-    png!("fx_reticle_0"),
-    png!("fx_reticle_1"),
-    png!("fx_reticle_2"),
-    png!("fx_reticle_3"),
-];
-const DOME: [&[u8]; 4] = [
-    png!("fx_dome_0"),
-    png!("fx_dome_1"),
-    png!("fx_dome_2"),
-    png!("fx_dome_3"),
-];
-const SPLASH: [&[u8]; 4] = [
-    png!("fx_splash_0"),
-    png!("fx_splash_1"),
-    png!("fx_splash_2"),
-    png!("fx_splash_3"),
-];
-const ACCRETION: [&[u8]; 8] = [
-    png!("fx_accretion_0"),
-    png!("fx_accretion_1"),
-    png!("fx_accretion_2"),
-    png!("fx_accretion_3"),
-    png!("fx_accretion_4"),
-    png!("fx_accretion_5"),
-    png!("fx_accretion_6"),
-    png!("fx_accretion_7"),
-];
-const CANISTER: [&[u8]; 4] = [
-    png!("fx_canister_0"),
-    png!("fx_canister_1"),
-    png!("fx_canister_2"),
-    png!("fx_canister_3"),
-];
-
-/// Cracks in the ground opening, a few of them, each a frame at a time.
-const FISSURE: [[&[u8]; 4]; 3] = [
-    [
-        png!("fx_fissure_0_0"),
-        png!("fx_fissure_0_1"),
-        png!("fx_fissure_0_2"),
-        png!("fx_fissure_0_3"),
-    ],
-    [
-        png!("fx_fissure_1_0"),
-        png!("fx_fissure_1_1"),
-        png!("fx_fissure_1_2"),
-        png!("fx_fissure_1_3"),
-    ],
-    [
-        png!("fx_fissure_2_0"),
-        png!("fx_fissure_2_1"),
-        png!("fx_fissure_2_2"),
-        png!("fx_fissure_2_3"),
-    ],
-];
-
-/// The same, torn open by a boss, void light pouring out.
-const RIFT: [[&[u8]; 4]; 3] = [
-    [
-        png!("fx_rift_0_0"),
-        png!("fx_rift_0_1"),
-        png!("fx_rift_0_2"),
-        png!("fx_rift_0_3"),
-    ],
-    [
-        png!("fx_rift_1_0"),
-        png!("fx_rift_1_1"),
-        png!("fx_rift_1_2"),
-        png!("fx_rift_1_3"),
-    ],
-    [
-        png!("fx_rift_2_0"),
-        png!("fx_rift_2_1"),
-        png!("fx_rift_2_2"),
-        png!("fx_rift_2_3"),
-    ],
-];
-
-/// A stretch of a plasma jet, a frame at a time, heading each of the ways a ship
-/// can.
-const JET: [[&[u8]; DIRECTIONS]; 4] = [
-    [
-        png!("fx_jet_0_00"),
-        png!("fx_jet_0_01"),
-        png!("fx_jet_0_02"),
-        png!("fx_jet_0_03"),
-        png!("fx_jet_0_04"),
-        png!("fx_jet_0_05"),
-        png!("fx_jet_0_06"),
-        png!("fx_jet_0_07"),
-        png!("fx_jet_0_08"),
-        png!("fx_jet_0_09"),
-        png!("fx_jet_0_10"),
-        png!("fx_jet_0_11"),
-        png!("fx_jet_0_12"),
-        png!("fx_jet_0_13"),
-        png!("fx_jet_0_14"),
-        png!("fx_jet_0_15"),
-    ],
-    [
-        png!("fx_jet_1_00"),
-        png!("fx_jet_1_01"),
-        png!("fx_jet_1_02"),
-        png!("fx_jet_1_03"),
-        png!("fx_jet_1_04"),
-        png!("fx_jet_1_05"),
-        png!("fx_jet_1_06"),
-        png!("fx_jet_1_07"),
-        png!("fx_jet_1_08"),
-        png!("fx_jet_1_09"),
-        png!("fx_jet_1_10"),
-        png!("fx_jet_1_11"),
-        png!("fx_jet_1_12"),
-        png!("fx_jet_1_13"),
-        png!("fx_jet_1_14"),
-        png!("fx_jet_1_15"),
-    ],
-    [
-        png!("fx_jet_2_00"),
-        png!("fx_jet_2_01"),
-        png!("fx_jet_2_02"),
-        png!("fx_jet_2_03"),
-        png!("fx_jet_2_04"),
-        png!("fx_jet_2_05"),
-        png!("fx_jet_2_06"),
-        png!("fx_jet_2_07"),
-        png!("fx_jet_2_08"),
-        png!("fx_jet_2_09"),
-        png!("fx_jet_2_10"),
-        png!("fx_jet_2_11"),
-        png!("fx_jet_2_12"),
-        png!("fx_jet_2_13"),
-        png!("fx_jet_2_14"),
-        png!("fx_jet_2_15"),
-    ],
-    [
-        png!("fx_jet_3_00"),
-        png!("fx_jet_3_01"),
-        png!("fx_jet_3_02"),
-        png!("fx_jet_3_03"),
-        png!("fx_jet_3_04"),
-        png!("fx_jet_3_05"),
-        png!("fx_jet_3_06"),
-        png!("fx_jet_3_07"),
-        png!("fx_jet_3_08"),
-        png!("fx_jet_3_09"),
-        png!("fx_jet_3_10"),
-        png!("fx_jet_3_11"),
-        png!("fx_jet_3_12"),
-        png!("fx_jet_3_13"),
-        png!("fx_jet_3_14"),
-        png!("fx_jet_3_15"),
-    ],
-];
-
-/// A wraith chasing the ships, a frame at a time, heading each of the ways a
-/// ship can.
-const SEEKER: [[&[u8]; DIRECTIONS]; 2] = [
-    [
-        png!("fx_seeker_0_00"),
-        png!("fx_seeker_0_01"),
-        png!("fx_seeker_0_02"),
-        png!("fx_seeker_0_03"),
-        png!("fx_seeker_0_04"),
-        png!("fx_seeker_0_05"),
-        png!("fx_seeker_0_06"),
-        png!("fx_seeker_0_07"),
-        png!("fx_seeker_0_08"),
-        png!("fx_seeker_0_09"),
-        png!("fx_seeker_0_10"),
-        png!("fx_seeker_0_11"),
-        png!("fx_seeker_0_12"),
-        png!("fx_seeker_0_13"),
-        png!("fx_seeker_0_14"),
-        png!("fx_seeker_0_15"),
-    ],
-    [
-        png!("fx_seeker_1_00"),
-        png!("fx_seeker_1_01"),
-        png!("fx_seeker_1_02"),
-        png!("fx_seeker_1_03"),
-        png!("fx_seeker_1_04"),
-        png!("fx_seeker_1_05"),
-        png!("fx_seeker_1_06"),
-        png!("fx_seeker_1_07"),
-        png!("fx_seeker_1_08"),
-        png!("fx_seeker_1_09"),
-        png!("fx_seeker_1_10"),
-        png!("fx_seeker_1_11"),
-        png!("fx_seeker_1_12"),
-        png!("fx_seeker_1_13"),
-        png!("fx_seeker_1_14"),
-        png!("fx_seeker_1_15"),
-    ],
-];
-
 /// The void serpent's head, its jaws shut, open and roaring, heading each of
 /// the ways a ship can.
 const SERPENT_HEAD: [[&[u8]; DIRECTIONS]; 3] = [
@@ -887,14 +545,6 @@ const RELICS: [[&[u8]; 4]; Relic::ALL.len()] = [
         png!("relic_tether_link_2"),
         png!("relic_tether_link_3"),
     ],
-];
-
-/// Scrap that orbits a shielded ship, tumbling.
-const SCRAP: [&[u8]; 4] = [
-    png!("fx_scrap_0"),
-    png!("fx_scrap_1"),
-    png!("fx_scrap_2"),
-    png!("fx_scrap_3"),
 ];
 
 /// A glow, at each of its sizes.
@@ -1122,16 +772,6 @@ impl Sprite {
     }
 }
 
-/// What keeps moving while it lasts, drawn a frame at a time round and round.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Loop {
-    Reticle,
-    Dome,
-    Splash,
-    Accretion,
-    Canister,
-}
-
 /// The letters of the game's two faces, each a pixel for each of its dots, and
 /// each row a letter of the larger face can have, by the bits lit in it.
 pub struct Font {
@@ -1260,20 +900,10 @@ pub struct Art {
     rules:          Vec<Sprite>,
     pub darkness:   Sprite,
     pub font:       Font,
-    crest:          Vec<Vec<Sprite>>,
-    loops:          Vec<Vec<Sprite>>,
-    fissure:        Vec<Vec<Sprite>>,
-    rift:           Vec<Vec<Sprite>>,
-    jet:            Vec<Vec<Sprite>>,
-    seeker:         Vec<Vec<Sprite>>,
     serpent:        Vec<Vec<Sprite>>,
     relics:         Vec<Vec<Sprite>>,
-    scrap:          Vec<Sprite>,
     pub pedestal:   Sprite,
     pub shaft:      Sprite,
-    pub shadow:     Vec<Sprite>,
-    pub eye:        Sprite,
-    anims:          Vec<Vec<Sprite>>,
     places:         Vec<Place>,
     beyond:         Option<(u64, Place)>,
 }
@@ -1303,26 +933,6 @@ impl Art {
                 tiny:  letters(&TINY_FONT, &mut one),
                 rows:  FONT_ROWS.map(&mut one).into(),
             },
-            crest: CREST.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
-            anims: vec![
-                NOVA.map(&mut one).into(),
-                PUFF.map(&mut one).into(),
-                STREAK.map(&mut one).into(),
-                CRACK.map(&mut one).into(),
-                VOID.map(&mut one).into(),
-                SPLASH.map(&mut one).into(),
-            ],
-            loops: vec![
-                RETICLE.map(&mut one).into(),
-                DOME.map(&mut one).into(),
-                SPLASH.map(&mut one).into(),
-                ACCRETION.map(&mut one).into(),
-                CANISTER.map(&mut one).into(),
-            ],
-            fissure: FISSURE.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
-            rift: RIFT.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
-            jet: JET.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
-            seeker: SEEKER.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             serpent: SERPENT_HEAD
                 .into_iter()
                 .chain(SERPENT_BODY)
@@ -1330,15 +940,8 @@ impl Art {
                 .map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into())
                 .collect(),
             relics: RELICS.map(|pngs: [&[u8]; 4]| pngs.map(&mut one).into()).into(),
-            scrap: SCRAP.map(&mut one).into(),
             pedestal: one(png!("relic_pedestal")),
             shaft: one(png!("relic_shaft")),
-            shadow: vec![
-                one(png!("fx_shadow_small")),
-                one(png!("fx_shadow_medium")),
-                one(png!("fx_shadow")),
-            ],
-            eye: one(png!("fx_eye")),
             places,
             beyond: None,
             stars_far: one(png!("stars_far")),
@@ -1383,46 +986,6 @@ impl Art {
         odd.unwrap_or(&self.enemies[kind as usize])
     }
 
-    /// A piece of a shockwave's front heading along `angle`, as it looks `frame`.
-    pub fn crest(&self, frame: usize, angle: f32) -> &Sprite {
-        &self.crest[frame % CREST_FRAMES][direction(angle)]
-    }
-
-    /// How `anim` looks with `spent` of it gone, from 0 to 1, heading along
-    /// `angle` if it heads anywhere.
-    pub fn anim(&self, anim: Anim, spent: f32, angle: f32) -> &Sprite {
-        let frames: &[Sprite] = &self.anims[anim as usize];
-        match anim {
-            Anim::Streak => &frames[direction(angle)],
-            _ => &frames[(spent.clamp(0.0, 0.99) * frames.len() as f32) as usize],
-        }
-    }
-
-    /// How `which` looks at `time`, going round `fps` frames a second, `seed`
-    /// putting it at a different point of the round from others like it.
-    pub fn looped(&self, which: Loop, time: f32, fps: f32, seed: usize) -> &Sprite {
-        let frames: &[Sprite] = &self.loops[which as usize];
-        &frames[((time.max(0.0) * fps) as usize + seed) % frames.len()]
-    }
-
-    /// The `variant` of a crack in the ground, `open` of the way open, from 0 to 1:
-    /// glowing with fire, or with void light if `void`.
-    pub fn fissure(&self, void: bool, variant: usize, open: f32) -> &Sprite {
-        let shapes: &[Vec<Sprite>] = if void { &self.rift } else { &self.fissure };
-        let frames: &[Sprite] = &shapes[variant % shapes.len()];
-        &frames[(open.clamp(0.0, 0.99) * frames.len() as f32) as usize]
-    }
-
-    /// A stretch of a plasma jet heading along `angle`, as it looks `frame`.
-    pub fn jet(&self, frame: usize, angle: f32) -> &Sprite {
-        &self.jet[frame % self.jet.len()][direction(angle)]
-    }
-
-    /// A wraith heading along `angle`, as it looks `frame`.
-    pub fn seeker(&self, frame: usize, angle: f32) -> &Sprite {
-        &self.seeker[frame % self.seeker.len()][direction(angle)]
-    }
-
     /// The void serpent's head heading along `angle`, its jaws `gaping` from
     /// shut at 0 to roaring at 2.
     pub fn serpent_head(&self, gaping: usize, angle: f32) -> &Sprite {
@@ -1444,11 +1007,6 @@ impl Art {
             0
         };
         &frames[frame]
-    }
-
-    /// A piece of scrap tumbling, as it looks at `time`.
-    pub fn scrap(&self, time: f32, seed: usize) -> &Sprite {
-        &self.scrap[((time * 10.0) as usize + seed) % self.scrap.len()]
     }
 
     /// A black hole, as it spins with `time`.

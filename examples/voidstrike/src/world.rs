@@ -4490,8 +4490,20 @@ pub mod tests {
     fn relics_for_any_ship_do_what_they_say() {
         let mut world: World = holding(Ship::Vanguard, Relic::Graviton);
         world.players[0].charge = 1.0;
+        let start: Vec2 = world.players[0].pos;
         world.release_charge(0);
-        assert!(world.bullets.iter().any(|b: &Bullet| b.well && b.vel == Vec2::ZERO));
+        let mixed: Rgb = (255 / 2 + 235 / 2, 255 / 2 + 110 / 2, 120 / 2 + 255 / 2);
+        assert!(
+            world
+                .bullets
+                .iter()
+                .any(|b: &Bullet| b.charged && b.tint == Some(mixed))
+        );
+        for _ in 0..90 {
+            world.step(DT, &PlayerInput::default());
+        }
+        let well: &Bullet = world.bullets.iter().find(|b: &&Bullet| b.well).unwrap();
+        assert!(((well.pos - start).length() - GRAVITON_AHEAD).abs() < 30.0 && well.vel.length() < 20.0);
 
         let mut world: World = holding(Ship::Vanguard, Relic::ScrapShield);
         let pickup: Pickup = Pickup {

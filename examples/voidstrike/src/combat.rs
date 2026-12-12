@@ -392,9 +392,10 @@ impl World {
         let power: f32 = each * charge;
         let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };
         let (pos, facing): (Vec2, f32) = (self.muzzle(pilot), self.players[pilot].facing);
-        if self.players[pilot].loadout.holds(Relic::Graviton) {
+        let graviton: bool = self.players[pilot].loadout.holds(Relic::Graviton);
+        if graviton {
             self.bullets.push(Bullet {
-                vel: Vec2::ZERO,
+                vel: from_angle(facing) * (GRAVITON_AHEAD * WELL_DRAG),
                 size: 30.0,
                 well: true,
                 pull: WELL_PULL,
@@ -402,7 +403,7 @@ impl World {
                 max_life: GRAVITON_LIFE,
                 damage: 0.0,
                 charged: false,
-                ..Bullet::new(WeaponType::Plasma, pos + from_angle(facing) * GRAVITON_AHEAD, Vec2::ZERO)
+                ..Bullet::new(WeaponType::Plasma, pos, Vec2::ZERO)
             });
         }
         let has = |upgrade: Upgrade| -> bool { self.players[pilot].loadout.has(upgrade) };
@@ -411,10 +412,14 @@ impl World {
             (has(Upgrade::MassDriver), extra(Upgrade::Relay, 3), extra(Upgrade::Skewer, 2));
         let wider: f32 = if has(Upgrade::Gravity) { 1.5 } else { 1.0 };
         let fission: bool = has(Upgrade::Fission);
-        let plain: Bullet = Bullet {
+        let mut plain: Bullet = Bullet {
             charged: true,
             ..self.forge(pilot, pos, from_angle(facing))
         };
+        if graviton {
+            let ((r, g, b), (wr, wg, wb)): (Rgb, Rgb) = (plain.color(), WeaponType::Plasma.color());
+            plain.tint = Some((r / 2 + wr / 2, g / 2 + wg / 2, b / 2 + wb / 2));
+        }
         let towards = |angle: f32| -> Vec2 { from_angle(facing + angle) };
         let fanned = |i: u32, count: u32, spread: f32| -> f32 { (i as f32 - (count - 1) as f32 / 2.0) * spread };
 

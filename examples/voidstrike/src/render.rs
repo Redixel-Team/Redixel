@@ -4,8 +4,8 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 
 use crate::{
     arena::{self, CELL},
-    art::{Art, Place, Sprite},
-    boss::{Attack, Cast, Cloud, ZONE_RADIUS},
+    art::{Art, Loop, Place, Sprite},
+    boss::{Attack, Cast, Cloud, LEAP_HEIGHT, SLAM_CROUCH, SLAM_LOCK, ZONE_RADIUS},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -239,6 +239,31 @@ fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         };
         canvas.image(sprite, *piece, 1.0, Color::WHITE);
     }
+}
+
+/// Draws a boss leaping: squashed down as it crouches, then high up, bigger the
+/// closer it is to the eye, over its shadow on the ground.
+fn draw_leap(canvas: &mut Canvas, art: &Art, enemy: &Enemy, (sprite, tint): (&Sprite, Color), cast: Cast) {
+    let size: f32 = enemy.kind.stats().size;
+    let up: f32 = cast.height() / LEAP_HEIGHT;
+    let ground: Vec2 = enemy.pos + Vec2::Y * (size * 0.3);
+    let shadow: Vec2 = Vec2::new(size * 1.2, size * 0.55) * (1.0 - 0.45 * up);
+    canvas.image_at(
+        &art.shadow,
+        snapped(ground - shadow / 2.0),
+        shadow,
+        Color::rgba(1.0, 1.0, 1.0, 0.8 - 0.4 * up),
+    );
+
+    let squat: f32 = if cast.airborne() {
+        0.0
+    } else {
+        (cast.charge() / SLAM_CROUCH).min(1.0)
+    };
+    let grown: Vec2 = sprite.size * (1.0 + 0.9 * up);
+    let drawn: Vec2 = Vec2::new(grown.x * (1.0 + 0.2 * squat), grown.y * (1.0 - 0.25 * squat));
+    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height());
+    canvas.image_at(sprite, snapped(feet - Vec2::new(drawn.x / 2.0, drawn.y)), drawn, tint);
 }
 
 /// Draws twins bound to each other, and where one that went down is coming back.
@@ -591,6 +616,26 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
         canvas.ring(hazard.pos, hazard.radius * left, color.with_alpha(0.9));
     }
 
+    for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
+        let Some(cast) = enemy.cast.filter(|c: &Cast| c.attack == Attack::Slam) else {
+            continue;
+        };
+        let locked: bool = cast.charge() >= SLAM_LOCK;
+        let blink: f32 = if locked {
+            0.85
+        } else {
+            0.35 + 0.35 * (world.time * 16.0).sin().abs()
+        };
+        let color: Color = if locked { opaque(RED) } else { Color::WHITE };
+        let spin: f32 = if locked { 0.0 } else { world.time };
+        canvas.image(
+            art.looped(Loop::Reticle, spin, 10.0, 0),
+            enemy.mark,
+            2.0,
+            color.with_alpha(blink),
+        );
+    }
+
     for enemy in &world.enemies {
         if let Mode::Windup(left) = enemy.mode {
             let reach: f32 = if enemy.kind == EnemyKind::Gazer { 900.0 } else { 320.0 };
@@ -768,7 +813,11 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     let fuse_blink: bool = enemy
         .fuse
         .is_some_and(|fuse: f32| fuse < 1.5 && (fuse * 12.0).fract() < 0.5);
-    let warning: Option<f32> = enemy.cast.filter(|c: &Cast| !c.active).map(|c: Cast| c.left);
+    let leaping: bool = enemy.cast.is_some_and(|c: Cast| c.attack == Attack::Slam);
+    let warning: Option<f32> = enemy
+        .cast
+        .filter(|c: &Cast| !c.active && !leaping)
+        .map(|c: Cast| c.left);
     let shiver: Vec2 = match (enemy.mode, warning) {
         (Mode::Windup(left), _) | (_, Some(left)) => Vec2::X * ((left * 60.0).sin() * PIXEL),
         _ => Vec2::ZERO,
@@ -799,7 +848,10 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     } else {
         tint
     };
-    canvas.image(sprite, enemy.pos + shiver, 1.0, tint);
+    match enemy.cast.filter(|_: &Cast| leaping) {
+        Some(cast) => draw_leap(canvas, art, enemy, (sprite, tint), cast),
+        None => canvas.image(sprite, enemy.pos + shiver, 1.0, tint),
+    }
 
     if enemy.health < enemy.max_health && !enemy.kind.is_boss() {
         let pos: Vec2 = snapped(enemy.pos - Vec2::new(stats.size / 2.0, stats.size / 2.0 + 15.0));

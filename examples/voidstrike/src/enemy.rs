@@ -860,6 +860,11 @@ impl Enemy {
         self.phase_cycle().is_some_and(|t: f32| t >= PHASE_SOLID)
     }
 
+    /// Whether it is up in the air, leaping, out of reach of shots and ships.
+    pub fn airborne(&self) -> bool {
+        self.cast.is_some_and(|c: Cast| c.airborne())
+    }
+
     /// Whether it is about to fade out of reach.
     pub fn flickering(&self) -> bool {
         self.phase_cycle()
@@ -869,7 +874,7 @@ impl Enemy {
     /// The share of the damage coming from `from` that gets through.
     fn exposure(&self, from: Vec2) -> f32 {
         match self.guard {
-            _ if self.shifting > 0.0 || self.deflects(from) || self.phased() || self.barrier => 0.0,
+            _ if self.shifting > 0.0 || self.deflects(from) || self.phased() || self.airborne() || self.barrier => 0.0,
             _ if self.needs_pylons() && self.wards > 0 => 0.0,
             Some(Guard::Eggs) => (1.0 - EGG_COVER * self.wards as f32).max(EGG_LIMIT),
             Some(Guard::Ram) if self.dizzy > 0.0 => REAPER_EXPOSURE.1,
@@ -1152,6 +1157,16 @@ impl Enemy {
         };
 
         cast.left -= dt;
+        if cast.attack == Attack::Slam {
+            if cast.charge() < crate::boss::SLAM_LOCK {
+                self.mark = target;
+            }
+            if cast.airborne() {
+                let margin: Vec2 = Vec2::splat(self.kind.stats().size / 2.0);
+                let toward: Vec2 = (self.mark - self.pos) * (dt * 5.0).min(1.0);
+                self.pos = (self.pos + toward).max(margin).min(ARENA_SIZE - margin);
+            }
+        }
         if cast.attack == Attack::Spiral && cast.active {
             self.fire_timer -= dt;
             if self.fire_timer <= 0.0 {

@@ -822,7 +822,7 @@ impl World {
     fn hit_enemies(&mut self, index: usize) {
         let bullet: &mut Bullet = &mut self.bullets[index];
         let touched: Option<usize> = self.enemies.iter().position(|e: &Enemy| {
-            let solid: bool = !e.phased();
+            let solid: bool = !e.phased() && !e.airborne();
             solid
                 && squares_overlap(bullet.pos, bullet.size, e.pos, e.kind.stats().size)
                 && !bullet.struck.contains(&e.id)

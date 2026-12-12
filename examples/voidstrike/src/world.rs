@@ -2615,7 +2615,7 @@ impl World {
             if enemy.detonated() {
                 enemy.health = 0.0;
             }
-            let solid: bool = !enemy.phased() && !enemy.illusion;
+            let solid: bool = !enemy.phased() && !enemy.airborne() && !enemy.illusion;
             for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| solid) {
                 let body: bool = enemy
                     .trail
@@ -2799,14 +2799,6 @@ impl World {
                 self.zones = boss::safe_spots(&ships, lead, &self.arena, &mut self.rng);
                 self.cue(Cue::Warning);
             }
-            Attack::Slam => self.hazards.push(Hazard {
-                pos: mark,
-                timer: lead,
-                lead,
-                radius: SLAM_RADIUS,
-                damage: (SLAM_DAMAGE, 0.0),
-                bolt: false,
-            }),
             Attack::Rifts => {
                 let turn: f32 = self.rng.unit() * TAU;
                 for i in 0..RIFTS {
@@ -2871,7 +2863,19 @@ impl World {
                 });
             }
             Attack::Slam => {
-                self.fx.add_shake(14.0);
+                for pilot in 0..self.players.len() {
+                    if (self.players[pilot].pos - pos).length() < SLAM_RADIUS {
+                        self.hurt_player(pilot, SLAM_DAMAGE);
+                    }
+                }
+                self.fx.spawn_flip(Anim::Crack, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+                self.fx.spawn_wave(pos, SLAM_RADIUS * 2.6, 0.7, DUST);
+                self.blow_up(pos, Size::Large, Burn::Dust, DUST);
+                for i in 0..6 {
+                    let dir: Vec2 = from_angle(i as f32 / 6.0 * TAU + self.rng.unit());
+                    self.fx.spawn_flip(Anim::Puff, pos + dir * 50.0, dir * 160.0, 2.0, DUST);
+                }
+                self.fx.add_shake(24.0);
                 self.cue(Cue::Crash);
             }
             _ => {}
@@ -3889,6 +3893,34 @@ pub mod tests {
             assert!(warned && ended, "{attack:?} warned {warned} ended {ended}");
             assert!(most > 0 || attack == Attack::Pull, "{attack:?} did nothing");
         }
+    }
+
+    #[test]
+    fn a_leaping_boss_is_out_of_reach_in_the_air_and_lands_on_the_ship() {
+        let mut world: World = facing(EnemyKind::Warden, Attack::Slam);
+        let ship: Vec2 = world.players[0].pos;
+        let mut aloft: bool = false;
+        for _ in 0..(12.0 / DT) as usize {
+            world.players[0].pos = ship;
+            world.players[0].invulnerable = 0.0;
+            world.step(DT, &PlayerInput::default());
+            if world.enemies[0].airborne() && !aloft {
+                aloft = true;
+                let before: f32 = world.enemies[0].health;
+                world.bullets.push(Bullet {
+                    damage: 50.0,
+                    ..Bullet::new(WeaponType::Pulse, world.enemies[0].pos, Vec2::ZERO)
+                });
+                world.step_combat(DT, false);
+                assert_eq!(world.enemies[0].health, before, "hit in the air");
+            }
+            if aloft && world.enemies[0].cast.is_none() {
+                break;
+            }
+        }
+        assert!(aloft, "never leapt");
+        assert!((world.enemies[0].pos - ship).length() < SLAM_RADIUS, "landed far off");
+        assert!(world.players[0].stats.taken > 0.0, "the landing hurt nobody");
     }
 
     #[test]

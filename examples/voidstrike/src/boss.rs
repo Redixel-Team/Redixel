@@ -46,6 +46,14 @@ pub enum Attack {
 pub const ATTACK_REST: f32 = 6.0;
 pub const FIRST_ATTACK: f32 = 3.5;
 
+/// How far into a slam a boss crouches before it leaps, stops following the
+/// ship it is after, and starts to fall, as shares of the warning; and how high
+/// it goes.
+pub const SLAM_CROUCH: f32 = 0.18;
+pub const SLAM_LOCK: f32 = 0.66;
+pub const SLAM_FALL: f32 = 0.86;
+pub const LEAP_HEIGHT: f32 = 520.0;
+
 /// How big a safe spot is, and how far into its charge a ship has to be able
 /// to reach one, as a share of the charge.
 pub const ZONE_RADIUS: f32 = 100.0;
@@ -93,7 +101,7 @@ impl Attack {
             Attack::Spiral => (0.6, 3.0),
             Attack::Barrage => (0.8, 0.0),
             Attack::Seekers => (0.7, 0.0),
-            Attack::Slam => (0.9, 0.0),
+            Attack::Slam => (1.7, 0.0),
             Attack::Rifts => (1.2, 0.0),
             Attack::Minefield => (0.8, 0.0),
             Attack::Clones => (1.0, 0.0),
@@ -152,6 +160,27 @@ impl Cast {
             attack,
             left: attack.timing().0,
             active: false,
+        }
+    }
+
+    /// Whether the boss making it is up in the air, out of reach, leaping.
+    pub fn airborne(&self) -> bool {
+        self.attack == Attack::Slam && !self.active && self.charge() >= SLAM_CROUCH
+    }
+
+    /// How high a leaping boss is: going up fast, hanging, then dropping like a
+    /// stone.
+    pub fn height(&self) -> f32 {
+        if !self.airborne() {
+            return 0.0;
+        }
+        let charge: f32 = self.charge();
+        if charge < SLAM_FALL {
+            let up: f32 = ((charge - SLAM_CROUCH) / 0.2).min(1.0);
+            LEAP_HEIGHT * (1.0 - (1.0 - up) * (1.0 - up))
+        } else {
+            let down: f32 = (charge - SLAM_FALL) / (1.0 - SLAM_FALL);
+            LEAP_HEIGHT * (1.0 - down * down)
         }
     }
 

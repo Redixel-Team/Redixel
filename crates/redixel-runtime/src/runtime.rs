@@ -337,7 +337,7 @@ impl<G: Game> Runtime<G> {
     fn abort(&mut self, event_loop: &dyn ActiveEventLoop, error: RedixelError) {
         log::error!("Fatal engine error: {error}");
         #[cfg(target_arch = "wasm32")]
-        announce_fatal(&error);
+        announce_fatal(&error.to_string());
         self.fatal_error = Some(error);
         event_loop.exit();
     }
@@ -668,11 +668,12 @@ impl<G: Game> Runtime<G> {
 ///
 /// `binary` is the executable's name. It is what tells two games apart: `app` comes from
 /// `config.json`'s `app.name`, which every example run from the repository root shares.
-/// Tells the page a browser game runs in that the engine stopped over `error`.
+/// Tells the page a browser game runs in that the engine stopped, over the
+/// error `message`, through a [`FATAL_EVENT`] on its window.
 #[cfg(target_arch = "wasm32")]
-fn announce_fatal(error: &RedixelError) {
+pub fn announce_fatal(message: &str) {
     let init: web_sys::CustomEventInit = web_sys::CustomEventInit::new();
-    init.set_detail(&wasm_bindgen::JsValue::from_str(&error.to_string()));
+    init.set_detail(&wasm_bindgen::JsValue::from_str(message));
     let event: Option<web_sys::CustomEvent> = web_sys::CustomEvent::new_with_event_init_dict(FATAL_EVENT, &init).ok();
     if let (Some(window), Some(event)) = (web_sys::window(), event) {
         let _ = window.dispatch_event(&event);

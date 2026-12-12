@@ -44,9 +44,16 @@ pub mod __private {
         app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
 
+    /// Also has a panic, which stops the engine as surely as any error, logged
+    /// to the console and sent to the page as a fatal error.
     #[cfg(target_arch = "wasm32")]
     pub fn init_web_logger() -> Result<(), RedixelError> {
         console_error_panic_hook::set_once();
+        let logged: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info: &std::panic::PanicHookInfo<'_>| {
+            logged(info);
+            redixel_runtime::announce_fatal(&info.to_string());
+        }));
         console_log::init_with_level(Level::Info)?;
 
         Ok(())
@@ -98,7 +105,7 @@ pub mod __private {
 /// Every entry logs an error that stops the engine, through the logger it
 /// installed. In a browser the page also hears of it: an error before the
 /// engine's loop is up rejects the module's initialisation, and any later one,
-/// such as no GPU adapter being found, dispatches a [`FATAL_EVENT`](redixel_runtime::FATAL_EVENT) on the window,
+/// such as no GPU adapter being found, or a panic, dispatches a [`FATAL_EVENT`](redixel_runtime::FATAL_EVENT) on the window,
 /// its `detail` the message, so a page can tell a fatal error from any other
 /// line in the console.
 ///

@@ -62,16 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.
 - **Runtime:** an error that stops the engine is logged on every platform; the browser and iOS used to lose it without a trace. In a browser the page is also told, of a panic too, through a `redixel-fatal` event on the window carrying the message (`FATAL_EVENT`), so it can tell a fatal error from any other line in the console.
 - **Redixel:** the `ios_main` that `entry_point!` generates installs a logger, writing to standard error, which Xcode's console shows; the engine's log lines went nowhere on iOS.
+- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
+- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
+- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ### Removed
 
 - **Platform:** `WindowManager::process_window_event`, which nothing read. Breaking for direct `redixel-platform` consumers.
-
-### Fixed
-
-- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
-- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
-- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ## [0.6.0]
 

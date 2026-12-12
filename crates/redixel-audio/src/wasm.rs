@@ -3,6 +3,8 @@
 //! Clips decode through `decodeAudioData`, which is asynchronous by
 //! construction, and play through one graph built up front:
 //! `source -> per-play gain -> channel gain -> master gain -> destination`.
+//! A music track adds a gain per layer before its own: each layer's source
+//! starts at the same instant of the context's clock, so they stay in step.
 //! Fades are scheduled on the `AudioContext`'s own clock, so they are
 //! sample-accurate without being driven per frame.
 //!
@@ -31,7 +33,7 @@ use web_sys::{
 
 use crate::{
     MIN_FADE_SECS,
-    pending::{PendingPlays, ReadyPlay},
+    pending::{PendingPlays, ReadyPlay, music_state},
     registry::{ClipRegistry, ClipState},
 };
 
@@ -44,10 +46,13 @@ const GESTURE_EVENTS: [&str; 4] = ["keydown", "mousedown", "pointerup", "touchen
 /// `redixel-net`'s web backend.
 type Mailbox = Rc<RefCell<VecDeque<(SoundId, Option<AudioBuffer>)>>>;
 
-/// The track playing on the music channel and the gain node its fades run on.
+/// The track playing on the music channel: a source and a gain for each layer
+/// that decoded, and the gain node the track's own fades run on. `layers`
+/// keeps a gain for every layer, so that they are counted as they were given.
 struct MusicVoice {
-    source: AudioBufferSourceNode,
-    gain:   GainNode,
+    sources: Vec<AudioBufferSourceNode>,
+    layers:  Vec<GainNode>,
+    gain:    GainNode,
 }
 
 /// Window listeners that resume the `AudioContext` on a user gesture unless
@@ -143,18 +148,19 @@ impl WasmAudioManager {
         }
     }
 
-    fn start_music(&mut self, clip: SoundId, options: MusicOptions) {
-        let Some(buffer) = self.clips.get(clip) else {
-            return;
-        };
+    fn start_music(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
+        let layers: Vec<(Option<&AudioBuffer>, f32)> = layers
+            .iter()
+            .map(|&(clip, volume): &(SoundId, f32)| (self.clips.get(clip), volume))
+            .collect();
 
-        match loop_buffer(&self.ctx, buffer, options, &self.music_gain) {
+        match loop_layers(&self.ctx, &layers, options, &self.music_gain) {
             Ok(voice) => {
                 if let Some(outgoing) = self.music.replace(voice) {
                     fade_out_voice(&self.ctx, &outgoing, options.fade_out_previous);
                 }
             }
-            Err(e) => log::warn!("Failed to start music {}: {e:?}", clip.index()),
+            Err(e) => log::warn!("Failed to start music: {e:?}"),
         }
     }
 }
@@ -189,14 +195,36 @@ impl AudioManager for WasmAudioManager {
         }
     }
 
-    fn play_music(&mut self, clip: SoundId, options: MusicOptions) {
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
         let options: MusicOptions = options.clamped();
+        let layers: Vec<(SoundId, f32)> = layers
+            .iter()
+            .map(|&(clip, volume): &(SoundId, f32)| (clip, clamp_volume(volume)))
+            .collect();
         self.pending.cancel_music();
 
-        match self.clips.state(clip) {
-            ClipState::Ready => self.start_music(clip, options),
-            ClipState::Pending => self.pending.wait_music(clip, options),
+        match music_state(&layers, |clip: SoundId| self.clips.state(clip)) {
+            ClipState::Ready => self.start_music(&layers, options),
+            ClipState::Pending => self.pending.wait_music(&layers, options),
             ClipState::Failed => {}
+        }
+    }
+
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade: f32) {
+        let volume: f32 = clamp_volume(volume);
+        if self.pending.set_music_layer_volume(layer, volume) {
+            return;
+        }
+        let Some(gain) = self
+            .music
+            .as_ref()
+            .and_then(|voice: &MusicVoice| voice.layers.get(layer))
+        else {
+            return;
+        };
+        let seconds: f32 = clamp_fade(fade).max(MIN_FADE_SECS);
+        if let Err(e) = ramp(&self.ctx, &gain.gain(), volume, seconds) {
+            log::warn!("Failed to change the volume of music layer {layer}: {e:?}");
         }
     }
 
@@ -242,7 +270,7 @@ impl AudioManager for WasmAudioManager {
         for play in ready {
             match play {
                 ReadyPlay::Sound { clip, volume, pitch } => self.start_sound(clip, volume, pitch),
-                ReadyPlay::Music { clip, options } => self.start_music(clip, options),
+                ReadyPlay::Music { layers, options } => self.start_music(&layers, options),
             }
         }
     }
@@ -271,27 +299,44 @@ fn play_buffer(
     source.start()
 }
 
-fn loop_buffer(
+/// Builds a track out of `layers`, each a buffer, if it decoded, and its
+/// volume, and starts every source at the same instant.
+fn loop_layers(
     ctx: &AudioContext,
-    buffer: &AudioBuffer,
+    layers: &[(Option<&AudioBuffer>, f32)],
     options: MusicOptions,
     bus: &GainNode,
 ) -> Result<MusicVoice, JsValue> {
-    let source: AudioBufferSourceNode = ctx.create_buffer_source()?;
-    source.set_buffer(Some(buffer));
-    source.set_loop(options.looped);
-
     let gain: GainNode = connected_gain(ctx, options.volume, bus)?;
+    let now: f64 = ctx.current_time();
     if options.fade_in > 0.0 {
-        let now: f64 = ctx.current_time();
         gain.gain().set_value_at_time(0.0, now)?;
         gain.gain()
             .linear_ramp_to_value_at_time(options.volume, now + f64::from(options.fade_in))?;
     }
 
-    source.connect_with_audio_node(&gain)?;
-    source.start()?;
-    Ok(MusicVoice { source, gain })
+    let mut sources: Vec<AudioBufferSourceNode> = Vec::with_capacity(layers.len());
+    let mut gains: Vec<GainNode> = Vec::with_capacity(layers.len());
+    for &(buffer, volume) in layers {
+        let layer: GainNode = connected_gain(ctx, volume, &gain)?;
+        if let Some(buffer) = buffer {
+            let source: AudioBufferSourceNode = ctx.create_buffer_source()?;
+            source.set_buffer(Some(buffer));
+            source.set_loop(options.looped);
+            source.connect_with_audio_node(&layer)?;
+            sources.push(source);
+        }
+        gains.push(layer);
+    }
+    for source in &sources {
+        source.start_with_when(now)?;
+    }
+
+    Ok(MusicVoice {
+        sources,
+        layers: gains,
+        gain,
+    })
 }
 
 /// Fades `voice` out over `seconds` and stops it once silent, stopping it at
@@ -300,7 +345,9 @@ fn loop_buffer(
 fn fade_out_voice(ctx: &AudioContext, voice: &MusicVoice, seconds: f32) {
     if let Err(e) = schedule_fade_out(ctx, voice, seconds) {
         log::warn!("Failed to fade out the music track: {e:?}");
-        AudioScheduledSourceNode::stop(&voice.source).ok();
+        for source in &voice.sources {
+            AudioScheduledSourceNode::stop(source).ok();
+        }
     }
 }
 
@@ -308,15 +355,25 @@ fn fade_out_voice(ctx: &AudioContext, voice: &MusicVoice, seconds: f32) {
 /// running on it first — a fade-in left scheduled would otherwise pull the
 /// gain back up partway through the fade-out.
 fn schedule_fade_out(ctx: &AudioContext, voice: &MusicVoice, seconds: f32) -> Result<(), JsValue> {
-    let now: f64 = ctx.current_time();
-    let end: f64 = now + f64::from(seconds.max(MIN_FADE_SECS));
-    let gain: AudioParam = voice.gain.gain();
-    let current: f32 = gain.value();
+    let seconds: f32 = seconds.max(MIN_FADE_SECS);
+    let end: f64 = ramp(ctx, &voice.gain.gain(), 0.0, seconds)?;
+    for source in &voice.sources {
+        AudioScheduledSourceNode::stop_with_when(source, end)?;
+    }
+    Ok(())
+}
 
-    gain.cancel_scheduled_values(now)?;
-    gain.set_value_at_time(current, now)?;
-    gain.linear_ramp_to_value_at_time(0.0, end)?;
-    AudioScheduledSourceNode::stop_with_when(&voice.source, end)
+/// Ramps `param` from its current value to `to` over `seconds`, cancelling
+/// any ramp still running on it first, and returns when it arrives.
+fn ramp(ctx: &AudioContext, param: &AudioParam, to: f32, seconds: f32) -> Result<f64, JsValue> {
+    let now: f64 = ctx.current_time();
+    let end: f64 = now + f64::from(seconds);
+    let current: f32 = param.value();
+
+    param.cancel_scheduled_values(now)?;
+    param.set_value_at_time(current, now)?;
+    param.linear_ramp_to_value_at_time(to, end)?;
+    Ok(end)
 }
 
 async fn decode(ctx: &AudioContext, bytes: &[u8]) -> Result<AudioBuffer, JsValue> {

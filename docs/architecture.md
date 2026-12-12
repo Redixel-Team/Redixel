@@ -48,6 +48,7 @@ Implements the `NetworkManager` trait defined in `redixel-core`.
 Implements the `AudioManager` trait defined in `redixel-core`.
 
 - **Backends:** natively, `cpal` drives the output device and `symphonia` decodes WAV and OGG Vorbis, mixed by the engine's own multi-voice mixer; in the browser, the Web Audio API via `web-sys`. Both degrade to a silent no-op when output cannot start.
+- **Layered music:** a music track may be several clips of the same length played as layers. Natively they are one voice whose layers share its playhead, each with its own gain ramp; in the browser each layer is a source with its own gain, all started at the same instant of the context's clock. Either way they cannot drift apart, and stopping or switching the music ends every layer.
 
 ## 7\. Core Layer (`redixel-core`)
 

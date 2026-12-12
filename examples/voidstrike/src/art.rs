@@ -7,6 +7,7 @@ use crate::{
     deck::Tuning,
     effects::Anim,
     enemy::{Ailment, EnemyKind},
+    font::Style,
     game::Action,
     genesis::{Picture, Scene, Weather},
     quirk::Perk,
@@ -32,6 +33,152 @@ macro_rules! png {
         include_bytes!(concat!("../assets/sprites/", $name, ".png"))
     };
 }
+
+macro_rules! font {
+    ($name:literal) => {
+        include_bytes!(concat!("../assets/font/", $name, ".png"))
+    };
+}
+
+/// Each letter of the larger face, a pixel for each of its dots.
+const LARGE_FONT: [(char, &[u8]); 48] = [
+    ('!', font!("large_21")),
+    ('%', font!("large_25")),
+    ('(', font!("large_28")),
+    (')', font!("large_29")),
+    ('+', font!("large_2b")),
+    (',', font!("large_2c")),
+    ('-', font!("large_2d")),
+    ('.', font!("large_2e")),
+    ('/', font!("large_2f")),
+    ('0', font!("large_30")),
+    ('1', font!("large_31")),
+    ('2', font!("large_32")),
+    ('3', font!("large_33")),
+    ('4', font!("large_34")),
+    ('5', font!("large_35")),
+    ('6', font!("large_36")),
+    ('7', font!("large_37")),
+    ('8', font!("large_38")),
+    ('9', font!("large_39")),
+    (':', font!("large_3a")),
+    ('<', font!("large_3c")),
+    ('>', font!("large_3e")),
+    ('A', font!("large_41")),
+    ('B', font!("large_42")),
+    ('C', font!("large_43")),
+    ('D', font!("large_44")),
+    ('E', font!("large_45")),
+    ('F', font!("large_46")),
+    ('G', font!("large_47")),
+    ('H', font!("large_48")),
+    ('I', font!("large_49")),
+    ('J', font!("large_4a")),
+    ('K', font!("large_4b")),
+    ('L', font!("large_4c")),
+    ('M', font!("large_4d")),
+    ('N', font!("large_4e")),
+    ('O', font!("large_4f")),
+    ('P', font!("large_50")),
+    ('Q', font!("large_51")),
+    ('R', font!("large_52")),
+    ('S', font!("large_53")),
+    ('T', font!("large_54")),
+    ('U', font!("large_55")),
+    ('V', font!("large_56")),
+    ('W', font!("large_57")),
+    ('X', font!("large_58")),
+    ('Y', font!("large_59")),
+    ('Z', font!("large_5a")),
+];
+
+/// Each letter of the smaller face.
+const TINY_FONT: [(char, &[u8]); 48] = [
+    ('!', font!("tiny_21")),
+    ('%', font!("tiny_25")),
+    ('(', font!("tiny_28")),
+    (')', font!("tiny_29")),
+    ('+', font!("tiny_2b")),
+    (',', font!("tiny_2c")),
+    ('-', font!("tiny_2d")),
+    ('.', font!("tiny_2e")),
+    ('/', font!("tiny_2f")),
+    ('0', font!("tiny_30")),
+    ('1', font!("tiny_31")),
+    ('2', font!("tiny_32")),
+    ('3', font!("tiny_33")),
+    ('4', font!("tiny_34")),
+    ('5', font!("tiny_35")),
+    ('6', font!("tiny_36")),
+    ('7', font!("tiny_37")),
+    ('8', font!("tiny_38")),
+    ('9', font!("tiny_39")),
+    (':', font!("tiny_3a")),
+    ('<', font!("tiny_3c")),
+    ('>', font!("tiny_3e")),
+    ('A', font!("tiny_41")),
+    ('B', font!("tiny_42")),
+    ('C', font!("tiny_43")),
+    ('D', font!("tiny_44")),
+    ('E', font!("tiny_45")),
+    ('F', font!("tiny_46")),
+    ('G', font!("tiny_47")),
+    ('H', font!("tiny_48")),
+    ('I', font!("tiny_49")),
+    ('J', font!("tiny_4a")),
+    ('K', font!("tiny_4b")),
+    ('L', font!("tiny_4c")),
+    ('M', font!("tiny_4d")),
+    ('N', font!("tiny_4e")),
+    ('O', font!("tiny_4f")),
+    ('P', font!("tiny_50")),
+    ('Q', font!("tiny_51")),
+    ('R', font!("tiny_52")),
+    ('S', font!("tiny_53")),
+    ('T', font!("tiny_54")),
+    ('U', font!("tiny_55")),
+    ('V', font!("tiny_56")),
+    ('W', font!("tiny_57")),
+    ('X', font!("tiny_58")),
+    ('Y', font!("tiny_59")),
+    ('Z', font!("tiny_5a")),
+];
+
+/// Each row a letter of the larger face can have, but an empty one: lit as the
+/// bits of its place in the list, plus one, say.
+const FONT_ROWS: [&[u8]; 31] = [
+    font!("row_01"),
+    font!("row_02"),
+    font!("row_03"),
+    font!("row_04"),
+    font!("row_05"),
+    font!("row_06"),
+    font!("row_07"),
+    font!("row_08"),
+    font!("row_09"),
+    font!("row_10"),
+    font!("row_11"),
+    font!("row_12"),
+    font!("row_13"),
+    font!("row_14"),
+    font!("row_15"),
+    font!("row_16"),
+    font!("row_17"),
+    font!("row_18"),
+    font!("row_19"),
+    font!("row_20"),
+    font!("row_21"),
+    font!("row_22"),
+    font!("row_23"),
+    font!("row_24"),
+    font!("row_25"),
+    font!("row_26"),
+    font!("row_27"),
+    font!("row_28"),
+    font!("row_29"),
+    font!("row_30"),
+    font!("row_31"),
+];
 
 /// Each [`Ship`], turning clockwise from facing right.
 const SHIPS: [[&[u8]; DIRECTIONS]; Ship::ALL.len()] = [
@@ -548,6 +695,37 @@ impl Sprite {
     }
 }
 
+/// The letters of the game's two faces, each a pixel for each of its dots, and
+/// each row a letter of the larger face can have, by the bits lit in it.
+pub struct Font {
+    large: Vec<Option<Sprite>>,
+    tiny:  Vec<Option<Sprite>>,
+    rows:  Vec<Sprite>,
+}
+
+impl Font {
+    /// The picture of `c` in the face of `style`, if it has one with any dots.
+    pub fn letter(&self, style: Style, c: char) -> Option<&Sprite> {
+        let face: &[Option<Sprite>] = if style == Style::Tiny { &self.tiny } else { &self.large };
+        face.get(c.to_ascii_uppercase() as usize)?.as_ref()
+    }
+
+    /// The picture of a row of a letter of the larger face, lit as `bits` say,
+    /// the leftmost dot in the highest of five. None if none are.
+    pub fn row(&self, bits: u8) -> Option<&Sprite> {
+        self.rows.get(usize::from(bits).checked_sub(1)?)
+    }
+}
+
+/// The pictures of a face's letters, by their codes.
+fn letters(files: &[(char, &[u8])], one: &mut impl FnMut(&[u8]) -> Sprite) -> Vec<Option<Sprite>> {
+    let mut face: Vec<Option<Sprite>> = (0..128).map(|_: usize| None).collect();
+    for &(c, png) in files {
+        face[c as usize] = Some(one(png));
+    }
+    face
+}
+
 /// The width and height a PNG's header gives.
 fn png_size(png: &[u8]) -> Vec2 {
     let field = |at: usize| -> f32 { u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]) as f32 };
@@ -647,6 +825,7 @@ pub struct Art {
     mine:           Vec<Sprite>,
     rules:          Vec<Sprite>,
     pub darkness:   Sprite,
+    pub font:       Font,
     crest:          Vec<Vec<Sprite>>,
     anims:          Vec<Vec<Sprite>>,
     places:         Vec<Place>,
@@ -673,6 +852,11 @@ impl Art {
             mine: MINE.map(&mut one).into(),
             rules: RULES.map(&mut one).into(),
             darkness: one(png!("darkness")),
+            font: Font {
+                large: letters(&LARGE_FONT, &mut one),
+                tiny:  letters(&TINY_FONT, &mut one),
+                rows:  FONT_ROWS.map(&mut one).into(),
+            },
             crest: CREST.map(|pngs: [&[u8]; DIRECTIONS]| pngs.map(&mut one).into()).into(),
             anims: vec![
                 NOVA.map(&mut one).into(),

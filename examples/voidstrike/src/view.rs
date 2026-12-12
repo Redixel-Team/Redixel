@@ -4,7 +4,7 @@ use redixel::prelude::{Blend, Camera2d, Color, GameContext, InternalResolution, 
 
 use crate::{
     arena,
-    art::Sprite,
+    art::{Font, Sprite},
     common::{ARENA_SIZE, PIXEL, RESOLUTION, VIEW_SIZE, from_angle},
     font::Style,
     game::Action,
@@ -228,13 +228,14 @@ fn pixels(corners: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> {
 /// The shapes, sprites and text the game draws with, on whichever layer is
 /// selected.
 pub struct Canvas<'a> {
-    ctx: &'a mut dyn GameContext<Action>,
+    ctx:  &'a mut dyn GameContext<Action>,
+    font: &'a Font,
 }
 
 impl<'a> Canvas<'a> {
-    /// Draws through `ctx`.
-    pub fn new(ctx: &'a mut dyn GameContext<Action>) -> Self {
-        Self { ctx }
+    /// Draws through `ctx`, writing in `font`.
+    pub fn new(ctx: &'a mut dyn GameContext<Action>, font: &'a Font) -> Self {
+        Self { ctx, font }
     }
 
     /// Selects the layer drawn to.
@@ -382,10 +383,25 @@ impl<'a> Canvas<'a> {
         let start: Vec2 = snapped(pos - Vec2::X * (style.width(text) * anchor)) + Vec2::splat(NUDGE);
 
         for (index, c) in text.chars().enumerate() {
-            let corner: Vec2 = start + Vec2::X * (index as f32 * style.advance());
-            for cell in style.dots(c) {
-                self.rect(corner + cell, Vec2::splat(style.dot()), color);
-            }
+            self.letter(style, c, start + Vec2::X * (index as f32 * style.advance()), color);
+        }
+    }
+
+    /// Draws the letter `c` from its top-left corner.
+    pub fn letter(&mut self, style: Style, c: char, corner: Vec2, color: Color) {
+        let font: &Font = self.font;
+        if let Some(letter) = font.letter(style, c) {
+            let size: Vec2 = Vec2::new(style.columns() as f32, style.rows() as f32) * style.dot();
+            self.ctx.draw_sprite_tinted(corner, size, letter.texture, color);
+        }
+    }
+
+    /// Draws a row of a letter of the larger face, lit as `bits` say, from its
+    /// top-left corner, each dot `size.x` / 5 wide and `size.y` tall.
+    pub fn letter_row(&mut self, bits: u8, corner: Vec2, size: Vec2, color: Color) {
+        let font: &Font = self.font;
+        if let Some(row) = font.row(bits) {
+            self.ctx.draw_sprite_tinted(corner, size, row.texture, color);
         }
     }
 }

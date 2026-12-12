@@ -73,15 +73,16 @@ impl<'a> Headline<'a> {
                 canvas.rect(pos, size, outline);
             }
         }
+        let wide: f32 = self.style.columns() as f32 * dot;
         for &(c, corner) in &letters {
-            for cell in self.style.dots(c) {
-                let pos: Vec2 = corner + cell + Vec2::Y * dot;
-                canvas.rect(pos, Vec2::new(dot, depth), dark);
+            for (y, bits) in rows(self.style, c) {
+                let pos: Vec2 = corner + Vec2::Y * ((y + 1) as f32 * dot);
+                canvas.letter_row(bits, pos, Vec2::new(wide, depth), dark);
             }
         }
         for &(c, corner) in &letters {
-            for cell in self.style.dots(c) {
-                self.draw_dot(canvas, corner + cell, cell.y, time);
+            for (y, bits) in rows(self.style, c) {
+                self.draw_row(canvas, corner, (y, bits), time);
             }
         }
         canvas.layer(Layer::UI);
@@ -104,22 +105,22 @@ impl<'a> Headline<'a> {
             .collect()
     }
 
-    /// Draws a dot of a letter one row at a time, `top` units below
-    /// the top of the letter.
-    fn draw_dot(&self, canvas: &mut Canvas, pos: Vec2, top: f32, time: f32) {
-        let rows: usize = (self.style.dot() / ROW) as usize;
+    /// Draws the row `y` of the letter at `corner`, lit as `bits` say, a strip
+    /// at a time, with the gleam on the dots it is crossing.
+    fn draw_row(&self, canvas: &mut Canvas, corner: Vec2, (y, bits): (usize, u8), time: f32) {
+        let (dot, columns): (f32, usize) = (self.style.dot(), self.style.columns());
+        let sweep: f32 = (time * GLEAM_SPEED) % GLEAM_PERIOD;
 
-        for row in 0..rows {
-            let below: f32 = row as f32 * ROW;
-            let corner: Vec2 = pos + Vec2::Y * below;
-            let sweep: f32 = (time * GLEAM_SPEED) % GLEAM_PERIOD;
-            let gleams: bool = (corner.x + corner.y * 0.6 - sweep).abs() < GLEAM_WIDTH;
-            let color: Color = if gleams {
-                Color::WHITE
-            } else {
-                chrome(opaque(self.color), (top + below) / self.style.height())
-            };
-            canvas.rect(corner, Vec2::new(self.style.dot(), ROW), color.with_alpha(self.alpha));
+        for strip in 0..(dot / ROW) as usize {
+            let top: f32 = y as f32 * dot + strip as f32 * ROW;
+            let pos: Vec2 = corner + Vec2::Y * top;
+            let gleam: u8 = (0..columns)
+                .filter(|&x: &usize| (pos.x + x as f32 * dot + pos.y * 0.6 - sweep).abs() < GLEAM_WIDTH)
+                .fold(0, |lit: u8, x: usize| lit | (1 << (columns - 1 - x)));
+            let size: Vec2 = Vec2::new(columns as f32 * dot, ROW);
+            let shade: Color = chrome(opaque(self.color), top / self.style.height());
+            canvas.letter_row(bits & !gleam, pos, size, shade.with_alpha(self.alpha));
+            canvas.letter_row(bits & gleam, pos, size, Color::WHITE.with_alpha(self.alpha));
         }
     }
 }
@@ -129,19 +130,30 @@ pub fn draw_shiny(canvas: &mut Canvas, text: &str, pos: Vec2, style: Style, colo
     let dot: f32 = style.dot();
     let start: Vec2 = snapped(pos) + Vec2::splat(NUDGE);
 
+    let wide: f32 = style.columns() as f32 * dot;
     for (i, c) in text.chars().enumerate() {
         let corner: Vec2 = start + Vec2::X * (i as f32 * style.advance());
-        for cell in style.dots(c) {
-            canvas.rect(corner + cell + Vec2::splat(ROW), Vec2::splat(dot), Color::BLACK);
-        }
-        for cell in style.dots(c) {
-            for row in 0..(dot / ROW) as usize {
-                let below: f32 = cell.y + row as f32 * ROW;
-                let shade: Color = chrome(opaque(color), below / style.height());
-                canvas.rect(corner + Vec2::new(cell.x, below), Vec2::new(dot, ROW), shade);
+        canvas.letter(style, c, corner + Vec2::splat(ROW), Color::BLACK);
+        for (y, bits) in rows(style, c) {
+            for strip in 0..(dot / ROW) as usize {
+                let top: f32 = y as f32 * dot + strip as f32 * ROW;
+                let shade: Color = chrome(opaque(color), top / style.height());
+                canvas.letter_row(bits, corner + Vec2::Y * top, Vec2::new(wide, ROW), shade);
             }
         }
     }
+}
+
+/// Each row of `c` with any dots lit, from the top, and which are, in the face
+/// of `style`: the larger one, as rows are only drawn of it.
+fn rows(style: Style, c: char) -> impl Iterator<Item = (usize, u8)> {
+    debug_assert!(style != Style::Tiny, "only the larger face is drawn a row at a time");
+    style
+        .glyph(c)
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, bits): &(usize, u8)| bits != 0)
 }
 
 /// The shade of polished metal of the given color, from the top of a letter at

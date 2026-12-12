@@ -1,6 +1,6 @@
 use redixel::prelude::Vec2;
 
-use crate::common::PIXEL;
+use crate::{common::PIXEL, genesis::Picture};
 
 /// Rows in a letter of the larger face; the smaller one leaves the last blank.
 const ROWS: usize = 7;
@@ -76,6 +76,27 @@ impl Style {
             .map(move |i: usize| (i % columns, i / columns))
             .filter(move |&(x, y): &(usize, usize)| rows[y] & (1 << (columns - 1 - x)) != 0)
             .map(move |(x, y): (usize, usize)| Vec2::new(x as f32, y as f32) * dot)
+    }
+
+    /// The bitmap of `c` as a picture, a pixel for each dot, as tall as the
+    /// face's letters are: `None` if the face lacks it or it has no dots.
+    pub fn picture(self, c: char) -> Option<Picture> {
+        let rows: [u8; ROWS] = self
+            .glyph(c)
+            .filter(|rows: &[u8; ROWS]| rows.iter().any(|r: &u8| *r != 0))?;
+        let (width, height): (usize, usize) = (self.columns(), self.rows());
+        let pixels: Vec<[u8; 4]> = (0..width * height)
+            .map(|i: usize| {
+                let lit: bool = rows[i / width] & (1 << (width - 1 - i % width)) != 0;
+                if lit { [255; 4] } else { [0; 4] }
+            })
+            .collect();
+        Some(Picture { width, height, pixels })
+    }
+
+    /// How many rows its letters take up.
+    pub fn rows(self) -> usize {
+        if self == Style::Tiny { 5 } else { ROWS }
     }
 
     /// The bitmap of `c`, one byte per row, or `None` if the face lacks it.
@@ -244,6 +265,66 @@ mod tests {
         for c in text.chars() {
             assert!(Style::Tiny.glyph(c).is_some(), "no tiny glyph for {c:?}");
             assert!(Style::Small.glyph(c).is_some(), "no large glyph for {c:?}");
+        }
+    }
+
+    /// Where the picture of `c` in the face of `style` is kept.
+    fn letter_file(style: Style, c: char) -> String {
+        let face: &str = if style == Style::Tiny { "tiny" } else { "large" };
+        format!("{}/assets/font/{face}_{:02x}.png", env!("CARGO_MANIFEST_DIR"), c as u32)
+    }
+
+    /// Where the picture of a row of a letter of the larger face, lit as `bits`
+    /// says, is kept.
+    fn row_file(bits: u8) -> String {
+        format!("{}/assets/font/row_{bits:02}.png", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A row of `bits`, the leftmost dot in the highest of five.
+    fn row_picture(bits: u8) -> Picture {
+        let pixels: Vec<[u8; 4]> = (0..5)
+            .map(|x: u8| if bits & (16 >> x) != 0 { [255; 4] } else { [0; 4] })
+            .collect();
+        Picture {
+            width: 5,
+            height: 1,
+            pixels,
+        }
+    }
+
+    /// Every letter there is a picture of, in each face.
+    fn letters() -> Vec<(Style, char, Picture)> {
+        [Style::Small, Style::Tiny]
+            .into_iter()
+            .flat_map(|style: Style| {
+                (' '..='~').filter_map(move |c: char| style.picture(c).map(|p: Picture| (style, c, p)))
+            })
+            .filter(|&(_, c, _): &(Style, char, Picture)| !c.is_ascii_lowercase())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "writes the font's files out anew from its bitmaps"]
+    fn write_the_font_files() {
+        for (style, c, picture) in letters() {
+            std::fs::write(letter_file(style, c), picture.png()).unwrap();
+        }
+        for bits in 1..32 {
+            std::fs::write(row_file(bits), row_picture(bits).png()).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_font_files_are_its_letters_dot_for_dot() {
+        for (style, c, picture) in letters() {
+            let file: Vec<u8> = std::fs::read(letter_file(style, c)).unwrap_or_default();
+            assert!(file == picture.png(), "{style:?} {c:?}");
+        }
+        for bits in 1..32 {
+            assert!(
+                std::fs::read(row_file(bits)).unwrap_or_default() == row_picture(bits).png(),
+                "{bits}"
+            );
         }
     }
 

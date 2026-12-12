@@ -1200,7 +1200,7 @@ impl Game for Voidstrike {
         ctx.clear_color(Color::BLACK);
         let aim: Option<Vec2> = self.read_input(ctx).aim;
         let on_target: bool = aim.is_some_and(|pos: Vec2| world.enemy_at(pos));
-        let mut canvas: Canvas = Canvas::new(ctx);
+        let mut canvas: Canvas = Canvas::new(ctx, &art.font);
         render::draw_world(world, &mut canvas, art, view, visible_size(surface), self.me);
 
         hud::set_up_layers(&mut canvas, ui_camera(surface));

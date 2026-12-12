@@ -5,11 +5,12 @@ use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 use crate::{
     arena::{self, CELL},
     art::{Art, Loop, Place, Sprite},
-    boss::{Attack, Cast, Cloud, LEAP_HEIGHT, SLAM_CROUCH, SLAM_LOCK, ZONE_RADIUS},
+    boss::{Attack, Cast, Cloud, LEAP_HEIGHT, SLAM_CROUCH, SLAM_LOCK},
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
+    effects::Anim,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
@@ -86,10 +87,12 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     draw_rocks(world, canvas, place, view, visible);
     draw_beyond(canvas, world.players[me].pos, view, visible);
     draw_fence(world, canvas, place, me);
-    draw_cataclysm(world, canvas, view, visible);
+    draw_cataclysm(world, canvas, art, view, visible);
     for asteroid in &world.asteroids {
         let near: f32 = 1.0 - (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
-        canvas.disc(asteroid.pos, 6.0 + 22.0 * near, Color::rgba(0.0, 0.0, 0.0, 0.15 + 0.3 * near));
+        let shadow: Vec2 = Vec2::new(30.0, 15.0) + Vec2::new(90.0, 45.0) * near;
+        let tint: Color = Color::rgba(1.0, 1.0, 1.0, 0.3 + 0.6 * near);
+        canvas.image_at(&art.shadow, snapped(asteroid.pos - shadow / 2.0), shadow, tint);
     }
     for pickup in &world.pickups {
         draw_pickup(world, canvas, art, pickup);
@@ -170,33 +173,115 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         }
         draw_bullet(canvas, art, bullet, world.time);
     }
+    draw_sweeps(world, canvas, art, view, visible);
     draw_weather(canvas, place.weather, view, visible, world.time);
+    if world.fx.glare() > 0.0 {
+        let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
+        canvas.rect(view.position - reach / 2.0, reach, Color::WHITE.with_alpha(world.fx.glare()));
+    }
     canvas.blend(Blend::Alpha);
     world.fx.draw_popups(canvas);
 }
 
-/// Draws a cataclysm coming: the map going red but for the safe spots, the more
-/// the closer it is.
-fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: Vec2) {
-    let charge: Option<f32> = world
-        .enemies
-        .iter()
-        .filter_map(|e: &Enemy| e.cast)
-        .find(|c: &Cast| c.attack == Attack::Cataclysm)
-        .map(|c: Cast| c.charge());
-    let Some(charge) = charge else { return };
+/// Draws a cataclysm coming: the map darkening and going red as cracks spread
+/// out from the boss across it, and the safe domes counting down; then, once it
+/// is let go, the domes holding as the fire goes by.
+fn draw_cataclysm(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
+    let charging: Option<(Vec2, f32, f32)> = world.enemies.iter().find_map(|e: &Enemy| {
+        e.cast
+            .filter(|c: &Cast| c.attack == Attack::Cataclysm)
+            .map(|c: Cast| (e.pos, c.charge(), c.left))
+    });
+    if let Some((boss, charge, _)) = charging {
+        let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
+        let blink: f32 = 0.8 + 0.2 * (world.time * (5.0 + 12.0 * charge)).sin();
+        canvas.rect(view.position - reach / 2.0, reach, Color::rgba(0.0, 0.0, 0.02, 0.45 * charge));
+        canvas.rect(
+            view.position - reach / 2.0,
+            reach,
+            Color::rgba(0.5, 0.04, 0.02, 0.22 * charge * blink),
+        );
+        canvas.blend(Blend::Additive);
+        for (pos, opened, variant) in fissures(boss, charge) {
+            let glow: Color = Color::WHITE.with_alpha(0.55 + 0.45 * blink);
+            canvas.image(art.fissure(variant, opened), pos, 1.0, glow);
+        }
+        canvas.blend(Blend::Alpha);
+    }
+    if world.zones.is_empty() {
+        return;
+    }
+    let left: f32 = charging.map_or(0.0, |(_, _, left): (Vec2, f32, f32)| left);
+    let urgency: f32 = charging.map_or(1.0, |(_, charge, _): (Vec2, f32, f32)| charge);
+    canvas.blend(Blend::Additive);
+    for (i, zone) in world.zones.iter().enumerate() {
+        let held: f32 = world
+            .sweeps
+            .iter()
+            .map(|&(from, front): &(Vec2, f32)| 1.0 - ((*zone - from).length() - front).abs() / 120.0)
+            .fold(0.0, f32::max)
+            .max(0.0);
+        let pulse: f32 = 0.5 + 0.5 * (world.time * (4.0 + 14.0 * urgency)).sin();
+        let shield: Color = opaque(GREEN)
+            .lerp(Color::WHITE, held)
+            .with_alpha(0.55 + 0.35 * pulse + held);
+        canvas.image(art.looped(Loop::Dome, world.time, 6.0, i), *zone, 3.0, shield);
+    }
+    canvas.blend(Blend::Alpha);
+    if left > 0.0 {
+        let count: String = format!("{}", left.ceil() as u32);
+        for zone in &world.zones {
+            canvas.text_centered(&count, zone.x, zone.y - 15.0, Style::Large, opaque(GREEN).with_alpha(0.9));
+        }
+    }
+}
 
-    let reach: Vec2 = visible + Vec2::splat(4.0 * CELL);
-    let blink: f32 = 0.85 + 0.15 * (world.time * (6.0 + 10.0 * charge)).sin();
-    canvas.rect(
-        view.position - reach / 2.0,
-        reach,
-        Color::rgba(0.6, 0.05, 0.02, 0.35 * charge * blink),
-    );
-    for zone in &world.zones {
-        canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22));
-        canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
-        canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
+/// The cracks spreading out from a boss charging a cataclysm, `charge` of the
+/// way there: where each is, how far open, and which of the shapes it has.
+fn fissures(boss: Vec2, charge: f32) -> impl Iterator<Item = (Vec2, f32, usize)> {
+    const FISSURES: usize = 90;
+    (0..FISSURES).filter_map(move |i: usize| {
+        let along: f32 = i as f32 / FISSURES as f32;
+        let opened: f32 = ((charge - along * 0.8) * 3.0).min(1.0);
+        let angle: f32 = (i as f32 * 2.399).rem_euclid(TAU);
+        let away: f32 = 90.0 + along.sqrt() * 1500.0;
+        (opened > 0.0).then(|| (boss + from_angle(angle) * away, opened, i))
+    })
+}
+
+/// Draws the walls of fire a cataclysm sends out: tongues of fire all along
+/// their front, columns of fire bursting out of the cracks as it goes over
+/// them, and a shockwave just ahead.
+fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2) {
+    const FLAME_STEP: f32 = 40.0;
+    let seen = |pos: Vec2| -> bool {
+        let gap: Vec2 = pos - view.position;
+        gap.x.abs() < visible.x / 2.0 + 120.0 && gap.y.abs() < visible.y / 2.0 + 160.0
+    };
+    for &(from, front) in &world.sweeps {
+        for (pos, _, _) in fissures(from, 1.0) {
+            let behind: f32 = (front - (pos - from).length()) / 500.0;
+            if (0.0..1.0).contains(&behind) && seen(pos) {
+                canvas.image(art.anim(Anim::Pillar, behind, 0.0), pos - Vec2::Y * 60.0, 2.0, Color::WHITE);
+            }
+        }
+        let flames: usize = ((TAU * front / FLAME_STEP) as usize).max(8);
+        for i in 0..flames {
+            let angle: f32 = i as f32 / flames as f32 * TAU;
+            for (row, (back, scale, alpha)) in [(70.0, 2.0, 0.55), (0.0, 2.0, 1.0)].into_iter().enumerate() {
+                let pos: Vec2 = from + from_angle(angle) * (front - back);
+                if !seen(pos) {
+                    continue;
+                }
+                let sprite: &Sprite = art.looped(Loop::Flame, world.time, 14.0, i * 3 + row);
+                canvas.image(sprite, pos - Vec2::Y * 30.0, scale, Color::WHITE.with_alpha(alpha));
+            }
+            let ahead: Vec2 = from + from_angle(angle) * (front + 40.0);
+            if seen(ahead) && i % 2 == 0 {
+                let crest: &Sprite = art.crest((world.time * 14.0) as usize + i, angle);
+                canvas.image(crest, ahead, 1.0, Color::rgba(1.0, 0.55, 0.25, 0.9));
+            }
+        }
     }
 }
 

@@ -258,6 +258,7 @@ pub enum Fx {
         facing: f32,
     },
     Shake(f32),
+    Glare(f32),
     Explosion {
         pos:   [f32; 2],
         size:  Size,
@@ -302,6 +303,7 @@ pub struct Effects {
     beams:       Vec<Beam>,
     popups:      Vec<Popup>,
     shake:       f32,
+    glare:       f32,
     recorded:    Option<Vec<Fx>>,
 }
 
@@ -355,6 +357,7 @@ impl Effects {
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
                 Fx::Shake(amount) => self.add_shake(amount),
+                Fx::Glare(amount) => self.spawn_glare(amount),
                 Fx::Explosion {
                     pos,
                     size,
@@ -699,6 +702,17 @@ impl Effects {
         self.shake = self.shake.max(amount);
     }
 
+    /// Has the whole screen flash white, `amount` of the way.
+    pub fn spawn_glare(&mut self, amount: f32) {
+        self.note(Fx::Glare(amount));
+        self.glare = self.glare.max(amount);
+    }
+
+    /// How white the whole screen is flashing, from 0 to 1.
+    pub fn glare(&self) -> f32 {
+        self.glare
+    }
+
     /// Raises the current screen-shake magnitude to at least `amount`.
     pub fn add_shake(&mut self, amount: f32) {
         self.note(Fx::Shake(amount));
@@ -708,6 +722,7 @@ impl Effects {
     /// Advances and expires every effect, and decays screen shake, by `dt`.
     pub fn update(&mut self, dt: f32) {
         self.shake = (self.shake - dt * 25.0).max(0.0);
+        self.glare = (self.glare - dt * 2.5).max(0.0);
 
         for p in &mut self.particles {
             p.pos += p.vel * dt;

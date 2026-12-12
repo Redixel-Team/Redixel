@@ -190,6 +190,7 @@ pub struct Snapshot {
     pub husks:       Vec<EnemyState>,
     pub clouds:      Vec<(Point, f32, f32, u32)>,
     pub zones:       Vec<Point>,
+    pub sweeps:      Vec<(Point, f32)>,
     pub revivals:    Vec<(Point, f32)>,
     pub beacon:      Option<(Point, f32, f32)>,
     pub hunt_timer:  f32,
@@ -414,6 +415,7 @@ impl World {
                 .map(|c: &crate::boss::Cloud| (point(c.pos), c.radius, c.life, c.anchor))
                 .collect(),
             zones:       self.zones.iter().copied().map(point).collect(),
+            sweeps:      self.sweeps.iter().map(|&(p, r): &(Vec2, f32)| (point(p), r)).collect(),
             beacon:      self
                 .beacon
                 .as_ref()
@@ -537,6 +539,11 @@ impl World {
             })
             .collect();
         self.zones = snapshot.zones.iter().copied().map(vec).collect();
+        self.sweeps = snapshot
+            .sweeps
+            .iter()
+            .map(|&(p, r): &(Point, f32)| (vec(p), r))
+            .collect();
         self.beacon = snapshot
             .beacon
             .map(|(pos, health, max): (Point, f32, f32)| crate::world::Beacon {

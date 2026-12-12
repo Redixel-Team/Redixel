@@ -121,6 +121,8 @@ const PULL_BLAST: f32 = 170.0;
 const PULL_DAMAGE: f32 = 22.0;
 /// How hard a cataclysm hits a ship caught outside the safe spots.
 const CATACLYSM_DAMAGE: f32 = 55.0;
+/// How fast the wall of fire from a cataclysm sweeps out.
+pub const SWEEP_SPEED: f32 = 1800.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
 const SEEKER_COLOR: Rgb = (200, 120, 255);
 const SMOG_COLOR: Rgb = (120, 150, 100);
@@ -585,7 +587,8 @@ impl RunMode {
 /// leaves known space. A `risky` way brings a boss into the next wave, the
 /// `risk_wave`, which pays a relic, as `relic_due` says one is.
 /// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
-/// and the safe spots from a cataclysm. `husks` are bosses dealt their last
+/// and the safe spots from a cataclysm; `sweeps` are the walls of fire a
+/// cataclysm sends out, where from and how far they reached. `husks` are bosses dealt their last
 /// blow, blowing up on their way out.
 pub struct World {
     pub arena:              Arena,
@@ -605,6 +608,7 @@ pub struct World {
     pub husks:              Vec<Enemy>,
     pub clouds:             Vec<Cloud>,
     pub zones:              Vec<Vec2>,
+    pub sweeps:             Vec<(Vec2, f32)>,
     pub revivals:           Vec<Revival>,
     pub beacon:             Option<Beacon>,
     pub embers:             Vec<(Vec2, f32, usize)>,
@@ -698,6 +702,7 @@ impl World {
             husks: Vec::new(),
             clouds: Vec::new(),
             zones: Vec::new(),
+            sweeps: Vec::new(),
             revivals: Vec::new(),
             beacon: None,
             hunt_timer: 0.0,
@@ -2836,17 +2841,9 @@ impl World {
                 self.cue(Cue::Explosion);
             }
             Attack::Cataclysm => {
-                for pilot in 0..self.players.len() {
-                    let ship: Vec2 = self.players[pilot].pos;
-                    let safe: bool = self.zones.iter().any(|z: &Vec2| (*z - ship).length() < ZONE_RADIUS);
-                    if !safe {
-                        self.hurt_player(pilot, CATACLYSM_DAMAGE);
-                    }
-                }
-                self.zones.clear();
-                for radius in [400.0, 900.0, 1500.0] {
-                    self.fx.spawn_ring(pos, radius, (255, 90, 60));
-                }
+                self.sweeps.push((pos, 0.0));
+                self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 2.0, (255, 255, 255));
+                self.fx.spawn_glare(0.7);
                 self.fx.add_shake(30.0);
                 self.cue(Cue::BossBreak);
             }
@@ -2950,14 +2947,50 @@ impl World {
             }
         }
 
+        self.step_sweeps(dt);
+        let gathering: Vec<(Vec2, EnemyStats, f32)> = self
+            .enemies
+            .iter()
+            .filter_map(|e: &Enemy| {
+                e.cast
+                    .filter(|c: &Cast| c.attack == Attack::Cataclysm)
+                    .map(|c: Cast| (e.pos, e.kind.stats(), c.charge()))
+            })
+            .collect();
+        for (pos, stats, charge) in gathering {
+            if self.rng.unit() < 0.5 {
+                self.draw_in(pos, stats, charge);
+            }
+        }
         let charging: bool = self
             .enemies
             .iter()
             .any(|e: &Enemy| e.cast.is_some_and(|c: Cast| c.attack == Attack::Cataclysm));
-        if !charging {
+        if !charging && self.sweeps.is_empty() {
             self.zones.clear();
         }
         self.step_revivals(dt);
+    }
+
+    /// Drives the walls of fire from cataclysms out across the map, burning each
+    /// ship they pass over but for those in a safe spot.
+    fn step_sweeps(&mut self, dt: f32) {
+        let mut sweeps: Vec<(Vec2, f32)> = std::mem::take(&mut self.sweeps);
+        for (from, reach) in &mut sweeps {
+            let next: f32 = *reach + SWEEP_SPEED * dt;
+            for pilot in 0..self.players.len() {
+                let ship: Vec2 = self.players[pilot].pos;
+                let passing: bool = (*reach..next).contains(&(ship - *from).length());
+                let safe: bool = self.zones.iter().any(|z: &Vec2| (*z - ship).length() < ZONE_RADIUS);
+                if passing && !safe {
+                    self.hurt_player(pilot, CATACLYSM_DAMAGE);
+                    self.blow_up(ship, Size::Medium, Burn::Fire, (255, 120, 40));
+                }
+            }
+            *reach = next;
+        }
+        sweeps.retain(|&(_, reach): &(Vec2, f32)| reach < crate::common::ARENA_SIZE.length());
+        self.sweeps = sweeps;
     }
 
     /// Brings back a twin that went down alone, once the other has stood long
@@ -3896,6 +3929,34 @@ pub mod tests {
     }
 
     #[test]
+    fn a_wall_of_fire_burns_a_ship_only_as_it_goes_over_it_and_never_in_a_dome() {
+        for sheltered in [false, true] {
+            let mut world: World = World::sandbox(4, Ship::Vanguard);
+            world.demo = false;
+            world.summon(EnemyKind::Behemoth, (None, None));
+            world.enemies[0].pos = Vec2::splat(CELL);
+            let ship: Vec2 = world.players[0].pos;
+            if sheltered {
+                world.zones.push(ship);
+            }
+            world.sweeps.push((ship + Vec2::X * 600.0, 0.0));
+            let mut burnt_at: Option<f32> = None;
+            for _ in 0..(2.0 / DT) as usize {
+                world.players[0].pos = ship;
+                world.step(DT, &PlayerInput::default());
+                if burnt_at.is_none() && world.players[0].stats.taken > 0.0 {
+                    burnt_at = world.sweeps.first().map(|&(_, reach): &(Vec2, f32)| reach);
+                }
+            }
+            match burnt_at {
+                Some(reach) => assert!(!sheltered && (600.0..700.0).contains(&reach), "{reach}"),
+                None => assert!(sheltered, "the fire went by"),
+            }
+            assert!(world.sweeps.is_empty() || world.sweeps[0].1 > 600.0);
+        }
+    }
+
+    #[test]
     fn a_leaping_boss_is_out_of_reach_in_the_air_and_lands_on_the_ship() {
         let mut world: World = facing(EnemyKind::Warden, Attack::Slam);
         let ship: Vec2 = world.players[0].pos;
@@ -4262,7 +4323,7 @@ pub mod tests {
     }
 
     #[test]
-    fn a_pull_draws_ships_in_and_a_cataclysm_spares_the_safe() {
+    fn a_pull_draws_ships_in_and_a_cataclysm_sends_fire_out_past_its_safe_spots() {
         let mut world: World = facing(EnemyKind::Warden, Attack::Pull);
         let start: f32 = (world.enemies[0].pos - world.players[0].pos).length();
         let mut closest: f32 = start;
@@ -4273,27 +4334,16 @@ pub mod tests {
         }
         assert!(closest < start - 150.0, "{start} {closest}");
 
-        for safe in [true, false] {
-            let mut world: World = facing(EnemyKind::Warden, Attack::Cataclysm);
-            let mut taken: f32 = 0.0;
-            for _ in 0..(16.0 / DT) as usize {
-                if safe && let Some(zone) = world.zones.first() {
-                    world.players[0].pos = *zone;
-                }
-                world.players[0].invulnerable = 0.0;
-                world.players[0].health = world.players[0].loadout.max_health();
-                world.bullets.retain(|b: &Bullet| b.friendly);
-                world.enemies.truncate(1);
-                world.portals.clear();
-                let before: f32 = world.players[0].stats.taken;
-                world.step(DT, &PlayerInput::default());
-                if world.enemies[0].cast.is_none() && world.enemies[0].casts > 0 {
-                    taken = world.players[0].stats.taken - before;
-                    break;
-                }
+        let mut world: World = facing(EnemyKind::Warden, Attack::Cataclysm);
+        for _ in 0..(16.0 / DT) as usize {
+            world.players[0].health = world.players[0].loadout.max_health();
+            world.step(DT, &PlayerInput::default());
+            if world.enemies[0].cast.is_none() && world.enemies[0].casts > 0 {
+                break;
             }
-            assert_eq!(taken > 0.0, !safe, "safe {safe}: took {taken}");
         }
+        assert_eq!(world.sweeps.len(), 1, "no wall of fire went out");
+        assert!(!world.zones.is_empty(), "the safe spots went before the fire did");
     }
 
     #[test]

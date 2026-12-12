@@ -36,4 +36,5 @@ android_logger = { workspace = true }
 redixel-core = { workspace = true, features = ["wgpu"] }
 console_error_panic_hook = { workspace = true }
 console_log = { workspace = true }
+js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }

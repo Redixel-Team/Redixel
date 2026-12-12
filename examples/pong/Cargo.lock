@@ -1448,6 +1448,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "env_logger",
+ "js-sys",
  "log",
  "redixel-core",
  "redixel-math",
@@ -1527,6 +1528,7 @@ name = "redixel-runtime"
 version = "0.6.0"
 dependencies = [
  "ab_glyph",
+ "js-sys",
  "log",
  "pollster",
  "redixel-core",

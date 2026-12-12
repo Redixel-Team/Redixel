@@ -1147,7 +1147,7 @@ impl Enemy {
                     }
                     _ if ram => {
                         if self.rushes == 0 {
-                            self.rushes = self.phase.max(1);
+                            self.rushes = self.phase.saturating_sub(1).max(1);
                             self.volley += 1;
                         }
                         self.rushes -= 1;
@@ -1674,9 +1674,9 @@ mod tests {
 
     #[test]
     fn a_reaper_rams_quickly_and_more_times_in_a_row_as_it_grows_fiercer() {
-        for phase in 1..=2 {
+        for (phase, times) in [(1, 1), (2, 1), (3, 2)] {
             let (rams, first): (u32, u32) = rams(phase);
-            assert_eq!(rams, phase, "phase {phase}");
+            assert_eq!(rams, times, "phase {phase}");
             assert!((first as f32) < 0.7 * 60.0, "{first} steps");
         }
     }

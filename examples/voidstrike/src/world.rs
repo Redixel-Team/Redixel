@@ -2880,6 +2880,8 @@ impl World {
                 self.cue(Cue::BossBreak);
             }
             Attack::Pull => {
+                self.fx.spawn_flip(Anim::Nova, pos, Vec2::ZERO, 1.0, (255, 255, 255));
+                self.fx.spawn_glare(0.3);
                 self.blasts.push(Blast {
                     pos,
                     radius: PULL_BLAST,

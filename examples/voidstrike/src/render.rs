@@ -478,18 +478,36 @@ fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
     canvas.ring(cloud.pos, cloud.radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
 }
 
-/// Draws a boss drawing everything in: rings closing on it, slowly as it gives
-/// warning, fast as it pulls.
-fn draw_pull(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+/// Draws a boss drawing everything in: a black hole opening behind it, a disk
+/// of matter whirling into it, and light from all around spiralling down, slowly
+/// while it gives warning, fast as it pulls.
+fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
+    const STREAKS: usize = 40;
     let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
         return;
     };
-    let color: Color = opaque(boss.kind.stats().color);
-    let speed: f32 = if cast.active { 2.5 } else { 0.8 };
-    for i in 0..4 {
-        let phase: f32 = (time * speed + i as f32 / 4.0).fract();
-        let radius: f32 = 120.0 + 700.0 * (1.0 - phase);
-        canvas.ring(boss.pos, radius, color.with_alpha(phase * if cast.active { 0.9 } else { 0.45 }));
+    let grown: f32 = if cast.active { 1.0 } else { cast.charge() };
+    let spin: f32 = if cast.active { 24.0 } else { 10.0 };
+    canvas.image(
+        art.looped(Loop::Accretion, time, spin, 0),
+        boss.pos,
+        1.0 + 1.4 * grown,
+        Color::WHITE,
+    );
+    canvas.blend(Blend::Alpha);
+    canvas.image(art.hole(time), boss.pos, 0.6 + 1.2 * grown, Color::WHITE.with_alpha(grown));
+    canvas.blend(Blend::Additive);
+
+    let glow: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.5);
+    let speed: f32 = if cast.active { 1.6 } else { 0.5 };
+    for i in 0..STREAKS {
+        let own: f32 = i as f32 * 0.618;
+        let fallen: f32 = (time * speed + own).fract();
+        let away: f32 = 120.0 + 760.0 * (1.0 - fallen) * (0.6 + 0.4 * grown);
+        let angle: f32 = own * TAU * 3.0 + fallen * 2.6;
+        let heading: f32 = angle + PI * 0.72;
+        let pos: Vec2 = boss.pos + from_angle(angle) * away;
+        canvas.image(art.anim(Anim::Streak, 0.0, heading), pos, 1.0, glow.with_alpha(fallen * grown));
     }
 }
 
@@ -506,7 +524,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
-        draw_pull(canvas, boss, world.time);
+        draw_pull(canvas, art, boss, world.time);
     }
     draw_twins(world, canvas);
     for &(pos, life, _) in &world.embers {

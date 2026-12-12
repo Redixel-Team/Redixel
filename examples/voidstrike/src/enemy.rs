@@ -1079,7 +1079,7 @@ impl Enemy {
         self.shift(arena, self.vel * dt);
         self.follow();
 
-        if self.mode == Mode::Roam && !self.quarry && !self.illusion {
+        if self.mode == Mode::Roam && !self.quarry {
             self.fire(dt, target, arena, &stats, &mut intent);
         }
         self.summon(dt, &mut intent);

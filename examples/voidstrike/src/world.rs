@@ -2637,10 +2637,11 @@ impl World {
             for _ in 0..intent.clones {
                 copies.push((enemy.kind, enemy.pos));
             }
+            let damage: f32 = if enemy.illusion { 0.0 } else { stats.shot_damage };
             for vel in intent.shots {
                 self.bullets.push(Bullet {
                     forks: if enemy.kind.is_boss() { 0 } else { forks },
-                    ..Bullet::hostile(enemy.pos, vel, stats.shot_damage)
+                    ..Bullet::hostile(enemy.pos, vel, damage)
                 });
             }
 
@@ -4371,6 +4372,10 @@ pub mod tests {
             .map(|e: &Enemy| e.id)
             .collect();
         assert_eq!(copies.len(), 2);
+        while !world.bullets.iter().any(|b: &Bullet| !b.friendly && b.damage == 0.0) {
+            world.step(DT, &PlayerInput::default());
+            assert!(world.wave_time < 30.0, "the copies never fired");
+        }
         let score: u32 = world.score;
         world
             .enemies

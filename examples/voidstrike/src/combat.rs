@@ -1064,7 +1064,7 @@ mod tests {
         ship::Ship,
         upgrade::Loadout,
         world::{
-            DPS_SPAN, Stats,
+            Stats,
             tests::{DT, add_enemy, empty_world},
         },
     };
@@ -1137,8 +1137,6 @@ mod tests {
         assert!((stats.damage[WeaponType::Railgun as usize] - dealt).abs() < 0.01, "{stats:?}");
         assert_eq!(stats.dealt(), stats.damage[WeaponType::Railgun as usize]);
         assert_eq!(world.players[0].stats.dealt(), 0.0);
-        assert!((world.dps(1) - dealt / DPS_SPAN).abs() < 0.01);
-        assert!(world.dps(0).is_sign_positive());
     }
 
     #[test]

@@ -278,7 +278,6 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
     draw_plate(canvas, Vec2::new(MID - SIZE.x / 2.0, top), SIZE, opaque(color));
 
     let title: String = match () {
-        _ if world.training => "TRAINING".into(),
         _ if world.rush => format!("BOSS {}", world.wave / BOSS_EVERY),
         _ => format!("WAVE {}", world.wave),
     };
@@ -317,10 +316,6 @@ fn draw_wave(canvas: &mut Canvas, art: &Art, world: &World, top: f32, me: usize)
             _ => event.to_string(),
         };
         canvas.text_centered(&words, MID, below + line, Style::Fine, gold);
-    }
-    if world.training {
-        let dps: String = format!("DPS {}", short_number(world.dps(me)));
-        canvas.text_centered(&dps, MID, below + line, Style::Fine, gold);
     }
 }
 
@@ -462,10 +457,6 @@ fn draw_boss(canvas: &mut Canvas, boss: &Enemy, bounds: Bounds, time: f32) {
 /// Announces the wave as it starts, and celebrates its end.
 fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
     let age: f32 = world.wave_time;
-    if world.training {
-        return;
-    }
-
     if world.clear_time() > 0.0 {
         let age: f32 = world.clear_time();
         let alpha: f32 = ((WAVE_CLEAR_DELAY - age) / CLEAR_FADE).clamp(0.0, 1.0);

@@ -565,8 +565,6 @@ impl Ailment {
 /// - `attacks`: the moves a boss takes turns making, one more for each phase, and
 ///   `cast` the one it is making; `mark` is where it aimed that.
 /// - `slayer`: which ship last hurt it, of those in [`World::players`](crate::world::World::players).
-/// - `dummy`: something to practise on, which stays put, does no harm, and
-///   never runs out of health.
 #[derive(Clone)]
 pub struct Enemy {
     pub id:                u32,
@@ -605,7 +603,6 @@ pub struct Enemy {
     volley:                u32,
     summoned:              bool,
     pub slayer:            usize,
-    pub dummy:             bool,
     pub attacks:           Vec<Attack>,
     pub trail:             Vec<Vec2>,
     pub quarry:            bool,
@@ -644,7 +641,6 @@ impl Enemy {
             fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
             slayer: 0,
-            dummy: false,
             mode: Mode::Roam,
             aim: Vec2::X,
             phase: 1,

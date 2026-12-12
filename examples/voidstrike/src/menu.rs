@@ -200,15 +200,7 @@ fn draw_list_but(canvas: &mut Canvas, items: &[&str], top: f32, selected: usize,
     }
 }
 
-pub const TITLE_ITEMS: [&str; 7] = [
-    "START",
-    "AETERNUM",
-    "BOSS RUSH",
-    "TRAINING",
-    "MULTIPLAYER",
-    "OPTIONS",
-    "QUIT",
-];
+pub const TITLE_ITEMS: [&str; 6] = ["START", "AETERNUM", "BOSS RUSH", "MULTIPLAYER", "OPTIONS", "QUIT"];
 pub const TITLE_TOP: f32 = 324.0;
 
 /// Draws the title screen, with `notice` under the name if something went wrong.
@@ -512,18 +504,6 @@ pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
 pub const WIN_ITEMS: [&str; 2] = ["ENTER AETERNUM", "TITLE"];
 pub const END_TOP: f32 = 468.0;
 
-pub const BENCH_TOP: f32 = 96.0;
-
-/// Draws what there is to call in and try out on a training ground, over it.
-pub fn draw_bench(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, labels: &[String], time: f32) {
-    draw_overlay(canvas, bounds, MENU_SHADE);
-    Headline::new("TRAINING", 36.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
-    let items: Vec<&str> = labels.iter().map(String::as_str).collect();
-    draw_list(canvas, &items, BENCH_TOP, menu.selected);
-    let hint: &str = "A AND D, OR THE SIDES, TO CHOOSE   ENTER, OR THE MIDDLE, TO USE";
-    canvas.text_centered(hint, MID, 690.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
-}
-
 /// Where what each ship did over a run starts, and how wide it is for each.
 const STATS_TOP: f32 = 570.0;
 const STATS_WIDTH: f32 = 300.0;
@@ -719,7 +699,6 @@ mod tests {
             (PAUSE_TOP, PAUSE_ITEMS.len()),
             (OPTIONS_TOP, OPTIONS_COUNT),
             (END_TOP, END_ITEMS.len()),
-            (BENCH_TOP, crate::game::training::ITEMS),
         ] {
             assert!(top + count as f32 * ITEM_SPACING < VIEW_SIZE.y);
         }

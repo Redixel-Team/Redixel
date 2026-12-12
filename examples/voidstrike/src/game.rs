@@ -3,7 +3,6 @@ use redixel::prelude::{
 };
 
 pub mod online;
-pub mod training;
 
 use crate::{
     art::Art,
@@ -100,7 +99,6 @@ pub enum Action {
 /// - `Upgrades`: `age` is how long it has been open, and `between_waves` whether
 ///   leaving it starts the next wave.
 /// - `Ended`: the run is over, or the final wave `won`. `age` is how long ago.
-/// - `Bench`: what there is to call in and try out on a training ground.
 /// - `Relics`: what a boss left behind, to keep one of.
 enum Phase {
     Title(Menu),
@@ -150,9 +148,6 @@ enum Phase {
         record: bool,
         age:    f32,
     },
-    Bench {
-        menu: Menu,
-    },
     Relics {
         menu:   Menu,
         relics: Vec<crate::relic::Relic>,
@@ -160,13 +155,11 @@ enum Phase {
     },
 }
 
-/// What a run flown alone is: the campaign, AETERNUM beyond it, a boss rush, or
-/// practice.
+/// What a run flown alone is: the campaign, AETERNUM beyond it, or a boss rush.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
     Campaign,
     Aeternum,
-    Training,
     Rush,
 }
 
@@ -248,7 +241,6 @@ pub struct Voidstrike {
     invite:     Option<online::Invite>,
     tick:       u64,
     heard:      Vec<Cue>,
-    bench:      training::Bench,
 }
 
 impl Voidstrike {
@@ -274,7 +266,6 @@ impl Voidstrike {
             invite:     None,
             tick:       0,
             heard:      Vec::new(),
-            bench:      training::Bench::default(),
         }
     }
 
@@ -417,7 +408,6 @@ impl Voidstrike {
             Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
             Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
-            Phase::Bench { menu } => self.run_bench(menu, ctx, dt, back),
             Phase::Relics { menu, relics, age } => self.run_relics(menu, (relics, age), ctx, dt, back),
         }
     }
@@ -461,9 +451,8 @@ impl Voidstrike {
             Some(0) => Phase::hangar(Run::Campaign),
             Some(1) => Phase::hangar(Run::Aeternum),
             Some(2) => Phase::hangar(Run::Rush),
-            Some(3) => Phase::hangar(Run::Training),
-            Some(4) => Phase::Multiplayer(Menu::new(0.0)),
-            Some(5) => Phase::options(Phase::Title(menu)),
+            Some(3) => Phase::Multiplayer(Menu::new(0.0)),
+            Some(4) => Phase::options(Phase::Title(menu)),
             picked => {
                 if back || picked.is_some() {
                     ctx.exit();
@@ -581,7 +570,6 @@ impl Voidstrike {
     }
 
     fn run_battle(&mut self, ctx: &mut dyn GameContext<Action>, dt: f32, back: bool) -> Phase {
-        self.keep_training();
         let input: PlayerInput = self.read_input(ctx);
         let clearing: bool = self.world.clear_time() > 0.0;
         if self.guesting() {
@@ -608,11 +596,7 @@ impl Voidstrike {
         }
 
         if back || ctx.input().just_pressed(Action::Pause) || self.pad.tapped(Button::Pause) {
-            if self.world.training {
-                Phase::Bench { menu: Menu::new(0.0) }
-            } else {
-                Phase::paused(Phase::Playing)
-            }
+            Phase::paused(Phase::Playing)
         } else {
             Phase::Playing
         }
@@ -621,9 +605,6 @@ impl Voidstrike {
     /// Where a step of the run led, on the game running it: the end of the run,
     /// or of the wave.
     fn after_step(&mut self, ctx: &mut dyn GameContext<Action>) -> Option<Phase> {
-        if self.world.training {
-            return None;
-        }
         if self.world.all_down() {
             self.sound(ctx, Sfx::GameOver, 0.8);
             return Some(self.end_run(false));
@@ -790,7 +771,6 @@ impl Voidstrike {
         if between_waves || self.link.is_none() {
             self.world.settle(dt);
         }
-        self.keep_training();
         let age: f32 = age + dt;
         let stay: Phase = Phase::Upgrades { age, between_waves };
         if between_waves && self.waiting() {
@@ -1013,10 +993,6 @@ impl Voidstrike {
                 self.world = World::beyond(seed, ship);
                 Phase::Overture { age: 0.0 }
             }
-            Run::Training => {
-                self.world = World::training(seed, ship);
-                Phase::Playing
-            }
             Run::Rush => {
                 self.world = World::rush(seed, &[ship]);
                 Phase::Playing
@@ -1051,7 +1027,6 @@ impl Voidstrike {
                 }
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
-            Phase::Bench { menu } => menu::draw_bench(canvas, bounds, menu, &self.bench_labels(), time),
             Phase::Relics { menu, relics, age } => menu::draw_relics(canvas, bounds, menu, relics, (*age, time)),
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
@@ -1068,7 +1043,7 @@ impl Voidstrike {
             Phase::Playing => {
                 hud::draw_jump(canvas, world);
                 hud::draw_markers(canvas, world, bounds, self.camera.view(frame.surface), frame.surface);
-                let paused: bool = matches!(self.phase, Phase::Paused { .. } | Phase::Bench { .. });
+                let paused: bool = matches!(self.phase, Phase::Paused { .. });
                 hud::draw_hud(canvas, art, world, bounds, (!paused, !self.pad.active), self.me);
             }
             Phase::Cards { table, .. } => {

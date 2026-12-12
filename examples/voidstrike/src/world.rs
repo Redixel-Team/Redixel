@@ -43,9 +43,6 @@ const CHAIN_DAMAGE: f32 = 45.0;
 /// How often trails leave something behind, in seconds.
 const TRAIL_INTERVAL: f32 = 0.04;
 
-/// How far back the damage a ship is dealing right now is reckoned, in seconds.
-pub const DPS_SPAN: f32 = 5.0;
-
 /// How far from a ship an ambush springs, how long a bounty takes to get away,
 /// and what it is worth in score.
 const AMBUSH_RING: f32 = 330.0;
@@ -139,10 +136,9 @@ fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
 /// it aimed, and the move.
 type Move = (u32, Vec2, Vec2, Option<Attack>, Option<Attack>);
 
-/// How far ahead of the ship what is called in to practise on shows up, and how
-/// much health something to practise on has, all of it back every moment.
+/// How far ahead of the ship what a test calls in shows up.
+#[cfg(test)]
 const SUMMON_DISTANCE: f32 = 360.0;
-const DUMMY_HEALTH: f32 = 1e7;
 
 /// How long a boss takes to die once dealt its last blow, in seconds, and how
 /// often it blows up on the way.
@@ -289,8 +285,7 @@ pub enum Cue {
 /// - `absent`: its pilot left the run, which goes on without the ship.
 /// - `rush`: how much longer kills keep it faster, and `echo` how much longer it
 ///   can warp again for free.
-/// - `stats`: what it has done so far in the run, and `recent` when it dealt how
-///   much damage lately, for how hard it is hitting right now.
+/// - `stats`: what it has done so far in the run.
 pub struct Player {
     pub pos:            Vec2,
     pub vel:            Vec2,
@@ -328,7 +323,6 @@ pub struct Player {
     pub rush:           f32,
     pub echo:           f32,
     pub stats:          Stats,
-    pub recent:         Vec<(f32, f32)>,
 }
 
 /// What a ship did over a run: the damage each weapon dealt, and `other` what
@@ -389,7 +383,6 @@ impl Player {
             rush:           0.0,
             echo:           0.0,
             stats:          Stats::default(),
-            recent:         Vec::new(),
         }
     }
 
@@ -589,8 +582,7 @@ impl RunMode {
 /// `risk_wave`, which pays a relic, as `relic_due` says one is.
 /// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
 /// and the safe spots from a cataclysm. `husks` are bosses dealt their last
-/// blow, blowing up on their way out. A
-/// `training` run has no waves: whatever is fought there is called in.
+/// blow, blowing up on their way out.
 pub struct World {
     pub arena:              Arena,
     pub players:            Vec<Player>,
@@ -627,7 +619,6 @@ pub struct World {
     pub time:               f32,
     pub wave_time:          f32,
     pub demo:               bool,
-    pub training:           bool,
     pub rush:               bool,
     pub(crate) flow:        FlowField,
     queue:                  Vec<EnemyKind>,
@@ -742,7 +733,6 @@ impl World {
             time: 0.0,
             wave_time: 0.0,
             demo: false,
-            training: false,
             rush: false,
             flow,
             queue: Vec::new(),
@@ -762,11 +752,11 @@ impl World {
         }
     }
 
-    /// Sets up a place to practise in `ship`, beyond known space so that its rules
-    /// can be tried, with nothing to fight until it is called in.
-    pub fn training(seed: u64, ship: Ship) -> Self {
+    /// Sets up somewhere beyond known space for `ship` to try things in, with
+    /// nothing to fight until it is called in.
+    #[cfg(test)]
+    pub fn sandbox(seed: u64, ship: Ship) -> Self {
         let mut world: Self = Self::blank(seed, &[ship]);
-        world.training = true;
         world.voyage = Some(Voyage::new(Sector {
             seed,
             number: 1,
@@ -778,6 +768,9 @@ impl World {
             stopover: false,
         }));
         world.start_wave(1);
+        world.event = WaveEvent::None;
+        world.queue.clear();
+        world.guard = None;
         world
     }
 
@@ -803,6 +796,7 @@ impl World {
     /// Calls in an enemy of that `kind` a little ahead of the first ship, guarded
     /// another way than its own if it is a boss and `guard` says so, and making no
     /// other move than `attack` if there is one.
+    #[cfg(test)]
     pub fn summon(&mut self, kind: EnemyKind, (guard, attack): (Option<Guard>, Option<Attack>)) {
         self.guard = guard.filter(|g: &Guard| kind.guard() != Some(*g));
         let player: &Player = &self.players[0];
@@ -818,18 +812,8 @@ impl World {
         }
     }
 
-    /// Puts something to practise on a little ahead of the first ship.
-    pub fn add_dummy(&mut self) {
-        self.summon(EnemyKind::Behemoth, (None, None));
-        if let Some(dummy) = self.enemies.last_mut() {
-            dummy.dummy = true;
-            dummy.max_health = DUMMY_HEALTH;
-            dummy.health = DUMMY_HEALTH;
-            dummy.elite = false;
-        }
-    }
-
     /// Gets rid of every enemy and of everything that is out to hurt the ships.
+    #[cfg(test)]
     pub fn clear_arena(&mut self) {
         self.enemies.clear();
         self.husks.clear();
@@ -839,31 +823,6 @@ impl World {
         self.asteroids.clear();
         self.blasts.clear();
         self.bullets.retain(|b: &Bullet| b.friendly);
-    }
-
-    /// Turns `rule` on or off in the sector being practised in, laying the map
-    /// out again for it.
-    pub fn toggle_rule(&mut self, rule: Rule) {
-        let Some(voyage) = &mut self.voyage else { return };
-        let rules: &mut Vec<Rule> = &mut voyage.sector.rules;
-        match rules.iter().position(|r: &Rule| *r == rule) {
-            Some(index) => {
-                rules.remove(index);
-            }
-            None => rules.push(rule),
-        }
-        self.start_wave(self.wave);
-    }
-
-    /// Has enemies mutated a certain way once more, or not at all once as far as
-    /// it goes.
-    pub fn cycle_mutation(&mut self, mutation: Mutation) {
-        let Some(voyage) = &mut self.voyage else { return };
-        if voyage.level(mutation) >= MUTATION_LIMIT {
-            voyage.mutations.retain(|m: &Mutation| *m != mutation);
-        } else {
-            voyage.mutations.push(mutation);
-        }
     }
 
     /// Sets course for a sector beyond known space.
@@ -876,7 +835,7 @@ impl World {
 
     /// Whether there is a way to choose, now that the boss of a sector is down.
     pub fn at_crossroads(&self) -> bool {
-        self.event == WaveEvent::Boss && self.crossing.is_none() && !self.training && !self.rush
+        self.event == WaveEvent::Boss && self.crossing.is_none() && !self.rush
     }
 
     /// The ways on from there.
@@ -1003,11 +962,6 @@ impl World {
         self.event = event;
         self.queue = roster;
         self.crossing = None;
-        if self.training {
-            self.event = WaveEvent::None;
-            self.queue.clear();
-            self.guard = None;
-        }
 
         self.arena_seed = self.rng.state();
         self.arena = Self::lay_arena(self.voyage.as_ref(), &mut self.rng);
@@ -1090,7 +1044,7 @@ impl World {
         }
 
         let Some(beacon) = &mut self.beacon else { return };
-        for enemy in self.enemies.iter().filter(|e: &&Enemy| !e.dummy) {
+        for enemy in self.enemies.iter() {
             let stats: EnemyStats = enemy.kind.stats();
             if squares_overlap(enemy.pos, stats.size, beacon.pos, BEACON_SIZE) {
                 beacon.health -= stats.contact * 2.0 * dt;
@@ -1405,8 +1359,7 @@ impl World {
         self.resolve_deaths();
         self.step_husks(dt);
 
-        let done: bool = !self.training
-            && self.queue.is_empty()
+        let done: bool = self.queue.is_empty()
             && self.portals.is_empty()
             && self.enemies.is_empty()
             && self.husks.is_empty()
@@ -2629,13 +2582,7 @@ impl World {
                 .chain(beacon)
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
-            let intent: Intent = if enemy.dummy {
-                enemy.vel = Vec2::ZERO;
-                enemy.health = enemy.max_health;
-                Intent::default()
-            } else {
-                enemy.step(dt, target, &self.arena, &self.flow)
-            };
+            let intent: Intent = enemy.step(dt, target, &self.arena, &self.flow);
             summons.extend(intent.summons);
             sniped |= enemy.kind == EnemyKind::Gazer && !intent.shots.is_empty();
             shot |= !intent.shots.is_empty();
@@ -2699,7 +2646,7 @@ impl World {
             if enemy.detonated() {
                 enemy.health = 0.0;
             }
-            let solid: bool = !enemy.dummy && !enemy.phased() && !enemy.illusion;
+            let solid: bool = !enemy.phased() && !enemy.illusion;
             for (pilot, &(pos, exposed)) in ships.iter().enumerate().filter(|_| solid) {
                 let body: bool = enemy
                     .trail
@@ -2858,7 +2805,6 @@ impl World {
 
     /// Counts `dealt` damage to the ship `pilot`, done with `weapon` if it was.
     pub(crate) fn credit(&mut self, pilot: usize, weapon: Option<WeaponType>, dealt: f32) {
-        let time: f32 = self.time;
         let Some(player) = self.players.get_mut(pilot).filter(|_: &&mut Player| dealt > 0.0) else {
             return;
         };
@@ -2866,19 +2812,6 @@ impl World {
             Some(weapon) => player.stats.damage[weapon as usize] += dealt,
             None => player.stats.other += dealt,
         }
-        player.recent.retain(|&(when, _): &(f32, f32)| time - when < DPS_SPAN);
-        player.recent.push((time, dealt));
-    }
-
-    /// How much damage the ship `pilot` dealt each second over the last
-    /// [`DPS_SPAN`] seconds.
-    pub fn dps(&self, pilot: usize) -> f32 {
-        let recent: f32 = self.players[pilot]
-            .recent
-            .iter()
-            .filter(|&&(when, _): &&(f32, f32)| self.time - when < DPS_SPAN)
-            .fold(0.0, |sum: f32, &(_, dealt): &(f32, f32)| sum + dealt);
-        recent / DPS_SPAN
     }
 
     /// Sets off an explosion at `pos`, made up anew each time.
@@ -3955,51 +3888,10 @@ pub mod tests {
         assert!(world.all_down());
     }
 
-    #[test]
-    fn nothing_comes_to_a_training_ground_but_what_is_called_in() {
-        let mut world: World = World::training(4, Ship::Bulwark);
-        for _ in 0..600 {
-            world.step(DT, &PlayerInput::default());
-        }
-        assert!(world.enemies.is_empty() && world.portals.is_empty());
-        assert!(!world.wave_cleared());
-
-        world.summon(EnemyKind::Warden, (Some(Guard::Eggs), Some(Attack::Rifts)));
-        let warden: &Enemy = world
-            .enemies
-            .iter()
-            .find(|e: &&Enemy| e.kind.is_boss())
-            .expect("no warden");
-        assert_eq!((warden.kind, warden.guard), (EnemyKind::Warden, Some(Guard::Eggs)));
-        assert_eq!(warden.attacks, vec![Attack::Rifts; 3]);
-
-        world.clear_arena();
-        world.summon(EnemyKind::Skitter, (None, None));
-        assert_eq!(world.enemies.len(), 1);
-        assert_eq!(world.enemies[0].kind, EnemyKind::Skitter);
-    }
-
-    #[test]
-    fn a_dummy_stays_put_harms_nobody_and_never_dies() {
-        let mut world: World = World::training(4, Ship::Vanguard);
-        world.add_dummy();
-        let spot: Vec2 = world.enemies[0].pos;
-        world.players[0].pos = spot;
-        world.players[0].invulnerable = 0.0;
-        world.enemies[0].health = -5.0;
-        for _ in 0..120 {
-            world.step(DT, &PlayerInput::default());
-        }
-        assert_eq!(world.enemies.len(), 1);
-        assert_eq!(world.enemies[0].pos, spot);
-        assert_eq!(world.players[0].stats.taken, 0.0);
-        assert!(world.enemies[0].health > 0.0);
-    }
-
-    /// A training ground with a boss of that `kind` making `attack` only and not
+    /// A sandbox with a boss of that `kind` making `attack` only and not
     /// guarding itself, the ship some way off.
     fn facing(kind: EnemyKind, attack: Attack) -> World {
-        let mut world: World = World::training(4, Ship::Vanguard);
+        let mut world: World = World::sandbox(4, Ship::Vanguard);
         world.arena = Arena::open();
         world.players[0].pos = center();
         world.demo = false;
@@ -4044,7 +3936,7 @@ pub mod tests {
 
     #[test]
     fn a_twin_down_alone_comes_back_but_not_if_both_go_down_together() {
-        let mut world: World = World::training(4, Ship::Vanguard);
+        let mut world: World = World::sandbox(4, Ship::Vanguard);
         world.demo = true;
         world.summon(EnemyKind::Twin, (None, None));
         let twins = |w: &World| -> usize { w.enemies.iter().filter(|e: &&Enemy| e.kind == EnemyKind::Twin).count() };
@@ -4074,7 +3966,7 @@ pub mod tests {
 
     #[test]
     fn a_leviathan_is_hurt_only_in_its_head_and_its_tail() {
-        let mut world: World = World::training(4, Ship::Vanguard);
+        let mut world: World = World::sandbox(4, Ship::Vanguard);
         world.demo = true;
         world.summon(EnemyKind::Leviathan, (None, None));
         world.step(DT, &PlayerInput::default());
@@ -4235,7 +4127,7 @@ pub mod tests {
 
     /// A quiet open map for `ship` holding `relic`, with nothing else in it.
     fn holding(ship: Ship, relic: Relic) -> World {
-        let mut world: World = World::training(6, ship);
+        let mut world: World = World::sandbox(6, ship);
         world.arena = Arena::open();
         world.players[0].pos = center();
         world.players[0].energy = 1.0;
@@ -4356,7 +4248,7 @@ pub mod tests {
 
     #[test]
     fn a_relic_is_kept_once_and_only_by_its_ship() {
-        let mut world: World = World::training(6, Ship::Vanguard);
+        let mut world: World = World::sandbox(6, Ship::Vanguard);
         assert!(world.take_relic(0, Relic::Bloodlust));
         assert!(!world.take_relic(0, Relic::Bloodlust));
         assert!(!world.take_relic(0, Relic::Echo));
@@ -4413,22 +4305,6 @@ pub mod tests {
             }
             assert_eq!(taken > 0.0, !safe, "safe {safe}: took {taken}");
         }
-    }
-
-    #[test]
-    fn training_rules_and_mutations_come_and_go() {
-        let mut world: World = World::training(4, Ship::Vanguard);
-        world.toggle_rule(Rule::Storm);
-        assert!(world.ruled_by(Rule::Storm));
-        world.toggle_rule(Rule::Storm);
-        assert!(!world.ruled_by(Rule::Storm));
-
-        for level in 1..=MUTATION_LIMIT {
-            world.cycle_mutation(Mutation::Frenzy);
-            assert_eq!(world.mutated(Mutation::Frenzy), level as f32);
-        }
-        world.cycle_mutation(Mutation::Frenzy);
-        assert_eq!(world.mutated(Mutation::Frenzy), 0.0);
     }
 
     #[test]

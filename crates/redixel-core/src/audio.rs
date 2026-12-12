@@ -194,7 +194,31 @@ pub trait AudioManager {
     /// waiting on its clip to decode so an older request can never start
     /// after a newer one. A play made while `clip` is still decoding waits
     /// for it however long that takes.
-    fn play_music(&mut self, clip: SoundId, options: MusicOptions);
+    ///
+    /// A track of one layer, played at full volume through
+    /// [`play_music_layers`](Self::play_music_layers).
+    fn play_music(&mut self, clip: SoundId, options: MusicOptions) {
+        self.play_music_layers(&[(clip, 1.0)], options);
+    }
+
+    /// Plays `layers`, each a clip and the volume it starts at, as the layers
+    /// of one track on the [`Music`](AudioChannel::Music) channel, replacing
+    /// whatever is playing there as [`play_music`](Self::play_music) does.
+    ///
+    /// The layers start on the same sample and share one playhead, so they
+    /// never drift apart, however long they loop; they should be the same
+    /// length. Nothing starts until every layer has decoded, and a layer that
+    /// fails to decode stays silent. `options.volume` and its fades apply to
+    /// the whole track, on top of each layer's own volume.
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions);
+
+    /// Moves the volume of the track's layer number `layer`, counted in the
+    /// order [`play_music_layers`](Self::play_music_layers) was given them, to
+    /// `volume` over `fade` seconds, from wherever it is. Even with no fade
+    /// it ramps over a few milliseconds, so the change never clicks. A track
+    /// still waiting to decode starts at that volume instead; a layer it does
+    /// not have is ignored.
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade: f32);
 
     /// Fades the current music track to silence over `fade_out` seconds and
     /// stops it, cancelling any `play_music` still waiting on its clip.
@@ -239,7 +263,10 @@ impl AudioManager for NoOpAudio {
     fn play_sound(&mut self, _clip: SoundId, _volume: f32, _pitch: f32) {}
 
     #[inline]
-    fn play_music(&mut self, _clip: SoundId, _options: MusicOptions) {}
+    fn play_music_layers(&mut self, _layers: &[(SoundId, f32)], _options: MusicOptions) {}
+
+    #[inline]
+    fn set_music_layer_volume(&mut self, _layer: usize, _volume: f32, _fade: f32) {}
 
     #[inline]
     fn stop_music(&mut self, _fade_out: f32) {}

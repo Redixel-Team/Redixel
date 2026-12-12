@@ -38,7 +38,7 @@ use symphonia::core::{
 
 use crate::{
     MIN_FADE_SECS,
-    pending::{PendingPlays, ReadyPlay},
+    pending::{PendingPlays, ReadyPlay, music_state},
     registry::{ClipRegistry, ClipState},
 };
 
@@ -52,7 +52,7 @@ const COMMAND_QUEUE_CAPACITY: usize = 256;
 const MAX_SFX_VOICES: usize = 32;
 
 /// Music voices mixed at once: the current track and, during a crossfade, the
-/// one fading out.
+/// one fading out, each with every layer it has.
 const MAX_MUSIC_VOICES: usize = 2;
 
 /// Frames of mixing scratch reserved per output channel before the stream
@@ -72,6 +72,15 @@ struct DecodedClip {
 impl DecodedClip {
     fn frames(&self) -> usize {
         self.samples.len() / self.channels
+    }
+
+    /// A clip with nothing in it, standing in for a layer whose own clip
+    /// failed to decode.
+    fn silent() -> Self {
+        Self {
+            samples:  Box::new([]),
+            channels: 1,
+        }
     }
 }
 
@@ -294,13 +303,79 @@ impl Fade {
     }
 }
 
-/// One playing clip.
+/// One clip of a voice and its own gain: the only one a sound effect has, or
+/// one of the layers of a music track. `volume` is its gain whenever no `fade`
+/// is running.
+struct Layer {
+    clip:   Arc<DecodedClip>,
+    volume: f32,
+    fade:   Option<Fade>,
+}
+
+impl Layer {
+    fn new(clip: Arc<DecodedClip>, volume: f32) -> Self {
+        Self {
+            clip,
+            volume,
+            fade: None,
+        }
+    }
+
+    fn gain(&self) -> f32 {
+        self.fade.as_ref().map_or(self.volume, Fade::gain)
+    }
+
+    /// Moves its fade one output frame along, settling at the end of it.
+    fn step(&mut self) {
+        if let Some(fade) = &mut self.fade
+            && fade.advance()
+        {
+            self.volume = fade.to;
+            self.fade = None;
+        }
+    }
+
+    /// Adds its sample at frame `index`, `t` of the way to the next, scaled by
+    /// `gain`, into the output `frame`. A layer shorter than its voice is
+    /// silent past its end.
+    fn mix(&self, (index, t): (usize, f32), looped: bool, gain: f32, frame: &mut [f32]) {
+        let frames: usize = self.clip.frames();
+        if index >= frames {
+            return;
+        }
+        let next: usize = if index + 1 < frames {
+            index + 1
+        } else if looped {
+            0
+        } else {
+            index
+        };
+
+        let clip_channels: usize = self.clip.channels;
+        for (channel, sample) in frame.iter_mut().enumerate() {
+            let source: usize = if clip_channels == 1 {
+                0
+            } else if channel < clip_channels {
+                channel
+            } else {
+                continue;
+            };
+
+            let a: f32 = self.clip.samples[index * clip_channels + source];
+            let b: f32 = self.clip.samples[next * clip_channels + source];
+            *sample += (a + (b - a) * t) * gain;
+        }
+    }
+}
+
+/// One playing sound, or one music track with all its layers, which share
+/// its playhead and so can never drift apart.
 ///
 /// `position` is a fractional frame index, so a pitch other than `1.0` steps
-/// through the clip between frames. `volume` is the voice's gain whenever no
-/// `fade` is running.
+/// through the clips between frames. `volume` is the voice's gain whenever no
+/// `fade` is running, on top of each layer's own.
 struct Voice {
-    clip:     Arc<DecodedClip>,
+    layers:   Vec<Layer>,
     channel:  AudioChannel,
     position: f64,
     pitch:    f64,
@@ -312,6 +387,15 @@ struct Voice {
 impl Voice {
     fn gain(&self) -> f32 {
         self.fade.as_ref().map_or(self.volume, Fade::gain)
+    }
+
+    /// How long it plays before ending or looping: its longest layer.
+    fn frames(&self) -> usize {
+        self.layers
+            .iter()
+            .map(|layer: &Layer| layer.clip.frames())
+            .max()
+            .unwrap_or(0)
     }
 
     fn is_stopping(&self) -> bool {
@@ -330,9 +414,9 @@ impl Voice {
         ));
     }
 
-    /// Advances one output frame, returning `false` once the voice has
-    /// finished.
-    fn step(&mut self) -> bool {
+    /// Advances one output frame of `frames`, returning `false` once the
+    /// voice has finished.
+    fn step(&mut self, frames: usize) -> bool {
         let arrived: Option<(FadeEnd, f32)> = self
             .fade
             .as_mut()
@@ -346,8 +430,11 @@ impl Voice {
             }
             None => {}
         }
+        for layer in &mut self.layers {
+            layer.step();
+        }
 
-        let frames: f64 = self.clip.frames() as f64;
+        let frames: f64 = frames as f64;
         self.position += self.pitch;
 
         if self.position >= frames {
@@ -371,8 +458,13 @@ enum MixerCommand {
         pitch:  f32,
     },
     PlayMusic {
-        clip:    Arc<DecodedClip>,
+        layers:  Vec<Layer>,
         options: MusicOptions,
+    },
+    SetLayerVolume {
+        layer:  usize,
+        volume: f32,
+        fade:   f32,
     },
     StopMusic {
         fade_out: f32,
@@ -389,7 +481,7 @@ fn apply_command(voices: &mut Vec<Voice>, command: MixerCommand, sample_rate: u3
 
             if playing < MAX_SFX_VOICES {
                 voices.push(Voice {
-                    clip,
+                    layers: vec![Layer::new(clip, 1.0)],
                     channel: AudioChannel::Sfx,
                     position: 0.0,
                     pitch: f64::from(pitch),
@@ -399,14 +491,14 @@ fn apply_command(voices: &mut Vec<Voice>, command: MixerCommand, sample_rate: u3
                 });
             }
         }
-        MixerCommand::PlayMusic { clip, options } => {
+        MixerCommand::PlayMusic { layers, options } => {
             stop_music_voices(voices, options.fade_out_previous, sample_rate);
 
             let fade: Option<Fade> = (options.fade_in > 0.0)
                 .then(|| Fade::new(0.0, options.volume, options.fade_in, sample_rate, FadeEnd::Settle));
 
             voices.push(Voice {
-                clip,
+                layers,
                 channel: AudioChannel::Music,
                 position: 0.0,
                 pitch: 1.0,
@@ -414,6 +506,17 @@ fn apply_command(voices: &mut Vec<Voice>, command: MixerCommand, sample_rate: u3
                 looped: options.looped,
                 fade,
             });
+        }
+        MixerCommand::SetLayerVolume { layer, volume, fade } => {
+            let playing: Option<&mut Layer> = voices
+                .iter_mut()
+                .filter(|voice: &&mut Voice| voice.channel == AudioChannel::Music && !voice.is_stopping())
+                .last()
+                .and_then(|voice: &mut Voice| voice.layers.get_mut(layer));
+            if let Some(layer) = playing {
+                let seconds: f32 = fade.max(MIN_FADE_SECS);
+                layer.fade = Some(Fade::new(layer.gain(), volume, seconds, sample_rate, FadeEnd::Settle));
+            }
         }
         MixerCommand::StopMusic { fade_out } => stop_music_voices(voices, fade_out, sample_rate),
     }
@@ -446,41 +549,23 @@ fn mix_into(voices: &mut Vec<Voice>, volumes: AudioConfig, out_channels: usize, 
     }
 
     voices.retain_mut(|voice: &mut Voice| {
-        let frames: usize = voice.clip.frames();
+        let frames: usize = voice.frames();
         if frames == 0 {
             return false;
         }
 
-        let clip_channels: usize = voice.clip.channels;
         let bus: f32 = volumes.master_volume * volumes.channel(voice.channel);
 
         for frame in out.chunks_exact_mut(out_channels) {
             let index: usize = voice.position as usize;
-            let next: usize = if index + 1 < frames {
-                index + 1
-            } else if voice.looped {
-                0
-            } else {
-                index
-            };
             let t: f32 = (voice.position - index as f64) as f32;
             let gain: f32 = voice.gain() * bus;
 
-            for (channel, sample) in frame.iter_mut().enumerate() {
-                let source: usize = if clip_channels == 1 {
-                    0
-                } else if channel < clip_channels {
-                    channel
-                } else {
-                    continue;
-                };
-
-                let a: f32 = voice.clip.samples[index * clip_channels + source];
-                let b: f32 = voice.clip.samples[next * clip_channels + source];
-                *sample += (a + (b - a) * t) * gain;
+            for layer in &voice.layers {
+                layer.mix((index, t), voice.looped, gain * layer.gain(), frame);
             }
 
-            if !voice.step() {
+            if !voice.step(frames) {
                 return false;
             }
         }
@@ -631,14 +716,19 @@ impl NativeAudioManager {
         }
     }
 
-    fn start_music(&mut self, clip: SoundId, options: MusicOptions) {
-        if let Some(decoded) = self.clips.get(clip) {
-            let command: MixerCommand = MixerCommand::PlayMusic {
-                clip: Arc::clone(decoded),
-                options,
-            };
-            self.send(command);
-        }
+    /// Starts a track of `layers`, those whose clip failed to decode silent.
+    fn start_music(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
+        let layers: Vec<Layer> = layers
+            .iter()
+            .map(|&(clip, volume): &(SoundId, f32)| {
+                let decoded: Arc<DecodedClip> = self
+                    .clips
+                    .get(clip)
+                    .map_or_else(|| Arc::new(DecodedClip::silent()), Arc::clone);
+                Layer::new(decoded, volume)
+            })
+            .collect();
+        self.send(MixerCommand::PlayMusic { layers, options });
     }
 }
 
@@ -663,14 +753,29 @@ impl AudioManager for NativeAudioManager {
         }
     }
 
-    fn play_music(&mut self, clip: SoundId, options: MusicOptions) {
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
         let options: MusicOptions = options.clamped();
+        let layers: Vec<(SoundId, f32)> = layers
+            .iter()
+            .map(|&(clip, volume): &(SoundId, f32)| (clip, clamp_volume(volume)))
+            .collect();
         self.pending.cancel_music();
 
-        match self.clips.state(clip) {
-            ClipState::Ready => self.start_music(clip, options),
-            ClipState::Pending => self.pending.wait_music(clip, options),
+        match music_state(&layers, |clip: SoundId| self.clips.state(clip)) {
+            ClipState::Ready => self.start_music(&layers, options),
+            ClipState::Pending => self.pending.wait_music(&layers, options),
             ClipState::Failed => {}
+        }
+    }
+
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade: f32) {
+        let volume: f32 = clamp_volume(volume);
+        if !self.pending.set_music_layer_volume(layer, volume) {
+            self.send(MixerCommand::SetLayerVolume {
+                layer,
+                volume,
+                fade: clamp_fade(fade),
+            });
         }
     }
 
@@ -719,7 +824,7 @@ impl AudioManager for NativeAudioManager {
         for play in ready {
             match play {
                 ReadyPlay::Sound { clip, volume, pitch } => self.start_sound(clip, volume, pitch),
-                ReadyPlay::Music { clip, options } => self.start_music(clip, options),
+                ReadyPlay::Music { layers, options } => self.start_music(&layers, options),
             }
         }
     }
@@ -772,12 +877,26 @@ mod tests {
 
     fn music(clip: Arc<DecodedClip>, fade_out_previous: f32) -> MixerCommand {
         MixerCommand::PlayMusic {
-            clip,
+            layers:  vec![Layer::new(clip, 1.0)],
             options: MusicOptions {
                 fade_out_previous,
                 ..MusicOptions::default()
             },
         }
+    }
+
+    fn layered(layers: &[(Arc<DecodedClip>, f32)]) -> MixerCommand {
+        MixerCommand::PlayMusic {
+            layers:  layers
+                .iter()
+                .map(|(clip, volume): &(Arc<DecodedClip>, f32)| Layer::new(Arc::clone(clip), *volume))
+                .collect(),
+            options: MusicOptions::default(),
+        }
+    }
+
+    fn layer_volume(layer: usize, volume: f32, fade: f32) -> MixerCommand {
+        MixerCommand::SetLayerVolume { layer, volume, fade }
     }
 
     fn music_voices(voices: &[Voice]) -> usize {
@@ -929,6 +1048,146 @@ mod tests {
         assert!(out[fade_frames - 1] < 0.01, "the fade must end near silence, not cut");
         assert_eq!(out[fade_frames], 0.0);
         assert!(voices.is_empty());
+    }
+
+    #[test]
+    fn layers_play_on_one_playhead_through_every_loop() {
+        let (base, drums): (Arc<DecodedClip>, Arc<DecodedClip>) =
+            (clip(1, &[0.1, 0.2, 0.3]), clip(1, &[0.01, 0.02, 0.03]));
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(&mut voices, layered(&[(base, 1.0), (drums, 1.0)]), SAMPLE_RATE);
+
+        let mut out: Vec<f32> = vec![0.0; 7];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+
+        let expected: [f32; 7] = [0.11, 0.22, 0.33, 0.11, 0.22, 0.33, 0.11];
+        assert!(
+            out.iter().zip(expected).all(|(a, b): (&f32, f32)| (a - b).abs() < 1e-6),
+            "{out:?}"
+        );
+        assert_eq!(voices.len(), 1, "one voice carries every layer");
+    }
+
+    #[test]
+    fn layers_stay_in_step_over_many_buffers_and_loops() {
+        const FRAMES: usize = 997;
+        let ramp: Vec<f32> = (0..FRAMES).map(|i: usize| i as f32 / FRAMES as f32).collect();
+        let negated: Vec<f32> = ramp.iter().map(|v: &f32| -v).collect();
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(
+            &mut voices,
+            layered(&[(clip(1, &ramp), 1.0), (clip(1, &negated), 1.0)]),
+            SAMPLE_RATE,
+        );
+
+        let mut out: Vec<f32> = vec![0.0; 512];
+        for _ in 0..2000 {
+            mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+            assert!(out.iter().all(|sample: &f32| sample.abs() < 1e-6), "the layers drifted apart");
+        }
+    }
+
+    #[test]
+    fn a_layer_starts_at_its_own_volume_and_ramps_to_a_new_one_without_a_jump() {
+        let fade_frames: usize = (0.01 * SAMPLE_RATE as f32) as usize;
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(&mut voices, layered(&[(clip(1, &[1.0; 64]), 0.0)]), SAMPLE_RATE);
+        apply_command(&mut voices, layer_volume(0, 1.0, 0.01), SAMPLE_RATE);
+
+        let mut out: Vec<f32> = vec![0.0; fade_frames + 10];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+
+        assert_eq!(out[0], 0.0);
+        let steepest: f32 = out.windows(2).map(|w: &[f32]| w[1] - w[0]).fold(0.0, f32::max);
+        assert!(steepest <= 1.01 / fade_frames as f32, "jumped by {steepest}");
+        assert!((out[fade_frames] - 1.0).abs() < 1e-6);
+        assert_eq!(*out.last().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn even_an_instant_layer_change_ramps_over_a_few_milliseconds() {
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(&mut voices, layered(&[(clip(1, &[1.0; 8]), 1.0)]), SAMPLE_RATE);
+        apply_command(&mut voices, layer_volume(0, 0.0, 0.0), SAMPLE_RATE);
+
+        let mut out: Vec<f32> = vec![0.0; 4];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+
+        assert!(out.iter().all(|sample: &f32| *sample > 0.9), "{out:?}");
+    }
+
+    #[test]
+    fn a_layer_volume_reaches_only_the_track_playing_and_its_layers() {
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(&mut voices, layer_volume(0, 0.0, 0.0), SAMPLE_RATE);
+        apply_command(&mut voices, layered(&[(clip(1, &[1.0; 4]), 1.0)]), SAMPLE_RATE);
+        apply_command(&mut voices, layer_volume(5, 0.0, 0.0), SAMPLE_RATE);
+        apply_command(&mut voices, sound(clip(1, &[0.5; 4]), 1.0), SAMPLE_RATE);
+        apply_command(&mut voices, layer_volume(0, 0.5, 1.0), SAMPLE_RATE);
+
+        assert!(voices[0].layers[0].fade.is_some());
+        assert!(voices[1].layers[0].fade.is_none(), "a sound effect is not a layer of the music");
+    }
+
+    #[test]
+    fn stopping_or_switching_music_ends_every_layer() {
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(
+            &mut voices,
+            layered(&[(clip(1, &[1.0; 8]), 1.0), (clip(1, &[1.0; 8]), 1.0)]),
+            SAMPLE_RATE,
+        );
+        apply_command(&mut voices, MixerCommand::StopMusic { fade_out: 0.0 }, SAMPLE_RATE);
+
+        let fade_frames: usize = (MIN_FADE_SECS * SAMPLE_RATE as f32).round() as usize;
+        let mut out: Vec<f32> = vec![0.0; fade_frames + 1];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+        assert!(voices.is_empty());
+
+        apply_command(
+            &mut voices,
+            layered(&[(clip(1, &[1.0; 8]), 1.0), (clip(1, &[1.0; 8]), 1.0)]),
+            SAMPLE_RATE,
+        );
+        apply_command(&mut voices, music(clip(1, &[0.1; 8]), 0.0), SAMPLE_RATE);
+        assert!(voices[0].is_stopping() && voices[0].layers.len() == 2);
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+        assert_eq!(voices.len(), 1);
+        assert_eq!(voices[0].layers.len(), 1);
+    }
+
+    #[test]
+    fn master_and_music_volume_scale_every_layer() {
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(
+            &mut voices,
+            layered(&[(clip(1, &[1.0; 2]), 0.5), (clip(1, &[1.0; 2]), 1.0)]),
+            SAMPLE_RATE,
+        );
+
+        let volumes: AudioConfig = AudioConfig {
+            master_volume: 0.5,
+            sfx_volume:    1.0,
+            music_volume:  0.5,
+        };
+        let mut out: Vec<f32> = vec![0.0; 1];
+        mix_into(&mut voices, volumes, 1, &mut out);
+
+        assert_eq!(out, [0.375]);
+    }
+
+    #[test]
+    fn a_layer_that_failed_to_decode_is_silent_and_keeps_its_place() {
+        let mut voices: Vec<Voice> = Vec::new();
+        let silent: Arc<DecodedClip> = Arc::new(DecodedClip::silent());
+        apply_command(&mut voices, layered(&[(silent, 1.0), (clip(1, &[0.5; 4]), 1.0)]), SAMPLE_RATE);
+        apply_command(&mut voices, layer_volume(1, 0.0, 0.0), SAMPLE_RATE);
+
+        let mut out: Vec<f32> = vec![0.0; 1];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+
+        assert_eq!(out, [0.5]);
+        assert!(voices[0].layers[1].fade.is_some(), "layer 1 is still the second clip given");
     }
 
     #[test]

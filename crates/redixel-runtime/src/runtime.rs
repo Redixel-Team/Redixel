@@ -576,6 +576,12 @@ impl<G: Game> Runtime<G> {
                 AudioCommand::PlayMusic { clip, options } => {
                     state.audio.play_music(clip, options);
                 }
+                AudioCommand::PlayMusicLayers { layers, options } => {
+                    state.audio.play_music_layers(&layers, options);
+                }
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade } => {
+                    state.audio.set_music_layer_volume(layer, volume, fade);
+                }
                 AudioCommand::StopMusic { fade_out } => {
                     state.audio.stop_music(fade_out);
                 }
@@ -1036,6 +1042,27 @@ mod tests {
 
         let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
         assert!(matches!(drained.as_slice(), [AudioCommand::StopMusic { fade_out }] if *fade_out == 2.5));
+    }
+
+    #[test]
+    fn music_layers_queue_their_clips_and_volumes_clamped_in_order() {
+        let mut ctx: Context<()> = Context::new();
+        let (base, drums): (SoundId, SoundId) = (ctx.load_sound(&[1]), ctx.load_sound(&[2]));
+        ctx.play_music_layers(&[(base, 1.0), (drums, 3.0)], MusicOptions::default());
+        ctx.set_music_layer_volume(1, -1.0, -2.0);
+
+        let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
+        match drained.as_slice() {
+            [
+                AudioCommand::PlayMusicLayers { layers, options },
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade },
+            ] => {
+                assert_eq!(layers, &[(base, 1.0), (drums, 1.0)]);
+                assert_eq!(*options, MusicOptions::default());
+                assert_eq!((*layer, *volume, *fade), (1, 0.0, 0.0));
+            }
+            other => panic!("expected the layers then a layer volume, got {other:?}"),
+        }
     }
 
     #[test]

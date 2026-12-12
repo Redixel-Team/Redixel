@@ -22,7 +22,7 @@ The "Brain" of the engine. It implements the `winit::ApplicationHandler` trait.
 
 Abstracts the GPU hardware. Natively it is built directly on `wgpu-hal`, trying Vulkan, Metal, DX12 and GLES in that order (filtered by `renderer.backend`); on the web it runs on `wgpu`, over WebGPU or WebGL2.
 
-- **Shared CPU side:** `Batch2d` keeps rectangles and sprites as 32-byte GPU instances and triangles as indexed vertices, in submission order; 3D triangles accumulate in an indexed geometry queue. Each run of consecutive draws sharing a texture is one draw call. `GlobalUniforms` carries the `view`/`projection` matrices, resolution, and time to the shaders. None of this depends on a GPU API.
+- **Shared CPU side:** `Batch2d` keeps rectangles and sprites as 32-byte GPU instances and triangles as indexed vertices, in submission order; 3D triangles accumulate in an indexed geometry queue. Each run of consecutive draws sharing a texture is one draw call, so the regions of one atlas drawn in a row cost one; a quad's fragments sample at least half a texel inside its UVs, which keeps a region from showing its neighbours. `GlobalUniforms` carries the `view`/`projection` matrices, resolution, and time to the shaders. None of this depends on a GPU API.
 - **Layers:** `Layers` keeps one `Batch2d` and camera per 2D layer. A frame draws the layers below zero, the 3D scene, then the other layers.
 - **Pipelines:** a depth-tested 3D pipeline (`Depth32Float`), and painter-ordered 2D triangle and instanced-quad pipelines.
 - **Internal resolution:** with one set, the frame draws into a texture of that size, and a full-screen pass (`post.wgsl`) scales it to the window. Without one, or bloom, it draws straight to the surface.
@@ -83,7 +83,7 @@ redixel/
 │   ├── pong/                   # Classic 2D game demonstrating input and collision
 │   ├── shooter/                # 2D top-down shooter with AI, weapons, and particles
 │   ├── shooter_mp/             # Authoritative-server multiplayer shooter
-│   ├── sprite/                 # Textured 3D crate with tinted 2D sprites drawn over it
+│   ├── sprite/                 # Textured 3D crate with tinted 2D sprites drawn over it, one animated from a spritesheet
 │   ├── triangle/               # Basic 2D rendering example
 │   ├── triangle_3d/            # Rotating 3D tetrahedron with perspective and depth
 │   └── voidstrike/             # Roguelite space shooter with an arcade look and sound

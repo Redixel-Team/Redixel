@@ -803,8 +803,11 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
 #[cfg(test)]
 mod tests {
     use mpsc::TryRecvError;
-    use redixel_core::{AudioChannel, GameContext, MusicOptions, SoundId, TextureId, audio::MIN_PITCH};
+    use redixel_core::{
+        AudioChannel, GameContext, MusicOptions, Rect, SoundId, TextureId, TextureRegion, audio::MIN_PITCH,
+    };
     use redixel_math::{Color, Vec2};
+    use redixel_renderer::QuadInstance;
 
     use super::*;
     use crate::context::{SoundRequest, TextureRequest};
@@ -876,6 +879,60 @@ mod tests {
 
         ctx.reset_frame();
         assert!(ctx.layers.batch().is_empty(), "a headless tick must not let the 2D batch grow");
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes: Vec<u8> = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_region_draws_the_uvs_of_its_pixels_in_its_texture() {
+        let mut ctx: Context<()> = Context::new();
+        let sheet: TextureId = ctx.load_texture(&png(64, 32));
+        let frames: Vec<TextureRegion> = TextureRegion::grid(TextureRegion::new(0, 0, 16, 16), 4, 2);
+        ctx.draw_sprite_region(Vec2::ZERO, Vec2::splat(32.0), sheet, frames[5], Color::WHITE);
+
+        let quad: QuadInstance = ctx.layers.batch().quads()[0];
+        let expected: QuadInstance =
+            QuadInstance::new(Vec2::ZERO, Vec2::splat(32.0), Color::WHITE, [0.25, 0.5], [0.5, 1.0]);
+        assert_eq!(quad, expected);
+    }
+
+    #[test]
+    fn many_regions_queue_what_single_draws_would() {
+        let mut one_by_one: Context<()> = Context::new();
+        let mut at_once: Context<()> = Context::new();
+        let sheet: TextureId = one_by_one.load_texture(&png(30, 10));
+        at_once.load_texture(&png(30, 10));
+        let sprites: Vec<(Rect, TextureRegion)> = TextureRegion::grid(TextureRegion::new(0, 0, 10, 10), 3, 1)
+            .into_iter()
+            .enumerate()
+            .map(|(i, region): (usize, TextureRegion)| {
+                (
+                    Rect::new(Vec2::new(i as f32 * 12.0, 0.0), Vec2::splat(10.0), Color::RED),
+                    region,
+                )
+            })
+            .collect();
+        for (sprite, region) in &sprites {
+            one_by_one.draw_sprite_region(sprite.position, sprite.size, sheet, *region, sprite.color);
+        }
+        at_once.draw_sprite_regions(&sprites, sheet);
+        assert_eq!(one_by_one.layers.batch().quads(), at_once.layers.batch().quads());
+        assert_eq!(at_once.layers.batch().quad_count(), 3);
+    }
+
+    #[test]
+    fn a_region_of_an_unreadable_texture_draws_the_whole_of_it() {
+        let mut ctx: Context<()> = Context::new();
+        let broken: TextureId = ctx.load_texture(b"not an image");
+        ctx.draw_sprite_region(Vec2::ZERO, Vec2::ONE, broken, TextureRegion::new(4, 4, 2, 2), Color::WHITE);
+        let quad: QuadInstance = ctx.layers.batch().quads()[0];
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [u16::MAX; 2]));
     }
 
     #[test]

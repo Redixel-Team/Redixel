@@ -3,7 +3,7 @@
 pub mod __private {
     #[cfg(target_os = "android")]
     use android_logger::{Config, init_once};
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     use env_logger::{Builder, Env};
     pub use log;
     #[cfg(target_arch = "wasm32")]
@@ -25,8 +25,9 @@ pub mod __private {
     use winit::platform::android::activity::WindowManagerFlags;
 
     /// `try_init`, since a logger already being installed is the host's
-    /// preference rather than a startup failure.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    /// preference rather than a startup failure. On iOS it writes to standard
+    /// error, which Xcode's console shows.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn init_desktop_logger() {
         let _ = Builder::from_env(Env::default().default_filter_or("info")).try_init();
     }
@@ -163,6 +164,8 @@ macro_rules! entry_point {
         #[cfg(target_os = "ios")]
         #[unsafe(no_mangle)]
         pub extern "C" fn ios_main() {
+            $crate::__private::init_desktop_logger();
+
             if let ::core::result::Result::Err(e) = $crate::run_ios_with($game, $config) {
                 $crate::__private::log::error!("Engine error: {e:?}");
             }

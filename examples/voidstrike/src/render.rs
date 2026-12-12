@@ -378,6 +378,21 @@ fn draw_body(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     }
 }
 
+/// Draws a wraith chasing the ships: its tail of fire streaming behind it, a
+/// trail of ghosts of itself, and its eye glaring where it is headed.
+fn draw_wraith(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
+    let heading: f32 = bullet.vel.y.atan2(bullet.vel.x);
+    let frame: usize = (time * 10.0) as usize + (bullet.pos.x as usize % 2);
+    for ghost in 1..4 {
+        let behind: Vec2 = bullet.pos - bullet.vel * (0.045 * ghost as f32);
+        let fade: f32 = 0.35 / ghost as f32;
+        canvas.image(art.seeker(frame + ghost, heading), behind, 1.0, Color::WHITE.with_alpha(fade));
+    }
+    draw_glow(canvas, art, bullet.pos, 0.7, Color::rgba(0.7, 0.4, 1.0, 0.35));
+    canvas.image(art.seeker(frame, heading), bullet.pos, 1.0, Color::WHITE);
+    canvas.image(&art.eye, bullet.pos + from_angle(heading) * (5.0 * PIXEL), 1.0, Color::WHITE);
+}
+
 /// Draws a rift tearing open: the ground cracking wider and void light pouring
 /// out of it, pulsing faster the closer it is to erupting.
 fn draw_rift(canvas: &mut Canvas, art: &Art, hazard: &Hazard, (index, time): (usize, f32)) {
@@ -1184,6 +1199,10 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     let dir: Vec2 = bullet.vel.normalise();
     let pulse: f32 = (time * 14.0 + bullet.pos.x * 0.05).sin();
 
+    if bullet.seeks {
+        draw_wraith(canvas, art, bullet, time);
+        return;
+    }
     if !bullet.friendly {
         if speed > TRACER_SPEED {
             canvas.bolt(bullet.pos, dir, 66.0, 2.0 * PIXEL, color);

@@ -288,6 +288,8 @@ pub struct Split {
 /// - `owner`: which ship fired it, of those in [`World::players`](crate::world::World::players).
 /// - `seeks`: chases the nearest ship, for an enemy's.
 /// - `shard`: a piece of a combo, which sets off none itself.
+/// - `toughness`: how many more shots it takes to bring down, for an enemy's that
+///   can take more than one.
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -322,6 +324,7 @@ pub struct Bullet {
     pub owner:        usize,
     pub seeks:        bool,
     pub shard:        bool,
+    pub toughness:    u32,
 }
 
 impl Bullet {
@@ -365,6 +368,7 @@ impl Bullet {
             owner: 0,
             seeks: false,
             shard: false,
+            toughness: 0,
         }
     }
 

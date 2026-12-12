@@ -28,8 +28,14 @@ const COMBO_FIRE: f32 = 2.2;
 const SHARDS: usize = 6;
 const SHARD_SHARE: f32 = 0.3;
 
-/// How hard an enemy orb that chases the ships turns towards them.
-const SEEK_TURN: f32 = 1.6;
+/// How fast an enemy wraith that chases the ships turns towards them, in
+/// radians a second; how fast it speeds up, and how fast it goes at most.
+const SEEK_TURN: f32 = 1.9;
+const SEEK_ACCEL: f32 = 240.0;
+const SEEK_TOP: f32 = 470.0;
+/// How far around a wraith that reaches a ship goes off, and its color.
+const SEEKER_BLAST: f32 = 80.0;
+pub const SEEKER_COLOR: Rgb = (200, 120, 255);
 
 /// How hard a pulse laser's bolts turn once they seek, and how often they bounce
 /// once they rebound.
@@ -615,11 +621,10 @@ impl World {
                     (*a - bullet.pos).length_sq().total_cmp(&(*b - bullet.pos).length_sq())
                 });
                 if let Some(ship) = nearest {
-                    let speed: f32 = bullet.vel.length();
-                    let turned: Vec2 = bullet
-                        .vel
-                        .lerp((ship - bullet.pos).normalise() * speed, (dt * SEEK_TURN).min(1.0));
-                    bullet.vel = turned.normalise() * speed;
+                    let speed: f32 = (bullet.vel.length() + SEEK_ACCEL * dt).min(SEEK_TOP);
+                    let (now, want): (f32, Vec2) = (bullet.vel.y.atan2(bullet.vel.x), ship - bullet.pos);
+                    let off: f32 = (want.y.atan2(want.x) - now + PI).rem_euclid(TAU) - PI;
+                    bullet.vel = from_angle(now + off.clamp(-SEEK_TURN * dt, SEEK_TURN * dt)) * speed;
                 }
             }
 
@@ -807,7 +812,21 @@ impl World {
             });
             if let Some(pilot) = struck {
                 bullet.destroyed = true;
-                damage_taken[pilot] = damage_taken[pilot].max(bullet.damage);
+                if bullet.seeks {
+                    let (pos, damage): (Vec2, f32) = (bullet.pos, bullet.damage);
+                    self.blasts.push(Blast {
+                        pos,
+                        radius: SEEKER_BLAST,
+                        enemy_damage: 0.0,
+                        player_damage: damage,
+                        color: SEEKER_COLOR,
+                        owner: None,
+                        burn: Burn::Goo,
+                        weapon: None,
+                    });
+                } else {
+                    damage_taken[pilot] = damage_taken[pilot].max(bullet.damage);
+                }
             }
         }
 
@@ -994,10 +1013,15 @@ impl World {
                     && !b.destroyed
                     && squares_overlap(a.pos, a.size, b.pos, b.size)
                 {
-                    let spent: (bool, bool) = (!a.charged, !b.charged);
+                    let spent: (bool, bool) = (!a.charged && a.toughness == 0, !b.charged && b.toughness == 0);
                     sparks.push(a.pos);
-                    self.bullets[i].destroyed = spent.0;
-                    self.bullets[j].destroyed = spent.1;
+                    for (k, gone) in [(i, spent.0), (j, spent.1)] {
+                        let bullet: &mut Bullet = &mut self.bullets[k];
+                        bullet.destroyed = gone;
+                        if !gone && !bullet.friendly {
+                            bullet.toughness = bullet.toughness.saturating_sub(1);
+                        }
+                    }
                 }
             }
         }
@@ -1049,6 +1073,9 @@ impl World {
             if let Some(split) = bullet.split {
                 self.burst_apart(&bullet, split);
             }
+            if bullet.seeks {
+                self.blow_up(bullet.pos, crate::effects::Size::Small, Burn::Goo, SEEKER_COLOR);
+            }
         }
     }
 }
@@ -1073,6 +1100,43 @@ mod tests {
         for _ in 0..steps {
             world.step_combat(DT, false);
             world.resolve_deaths();
+        }
+    }
+
+    /// A boss's wraith at `pos`, heading along `vel`.
+    fn wraith(pos: Vec2, vel: Vec2) -> Bullet {
+        Bullet {
+            seeks: true,
+            toughness: 2,
+            ..Bullet::hostile(pos, vel, 10.0)
+        }
+    }
+
+    #[test]
+    fn a_wraith_speeds_up_but_cannot_turn_on_the_spot() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(400.0, 400.0);
+        world
+            .bullets
+            .push(wraith(Vec2::new(400.0, 200.0), Vec2::new(300.0, 0.0)));
+        world.step_combat(DT, false);
+        let vel: Vec2 = world.bullets[0].vel;
+        assert!(vel.length() > 300.0);
+        assert!(vel.y.atan2(vel.x).abs() <= SEEK_TURN * DT + 1e-4, "{vel:?}");
+    }
+
+    #[test]
+    fn a_wraith_takes_three_shots_to_bring_down() {
+        let mut world: World = empty_world();
+        world.players[0].pos = Vec2::new(900.0, 900.0);
+        world.bullets.push(wraith(Vec2::new(300.0, 300.0), Vec2::ZERO));
+        for shot in 1..=3 {
+            world
+                .bullets
+                .push(Bullet::new(WeaponType::Pulse, world.bullets[0].pos, Vec2::ZERO));
+            world.step_combat(DT, false);
+            let standing: bool = world.bullets.iter().any(|b: &Bullet| b.seeks);
+            assert_eq!(standing, shot < 3, "shot {shot}");
         }
     }
 

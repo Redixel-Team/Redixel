@@ -276,6 +276,7 @@ pub struct BulletState {
     pub well:     bool,
     pub chills:   bool,
     pub tint:     Option<Rgb>,
+    pub seeks:    bool,
 }
 
 /// What there is to see of a pickup.
@@ -446,6 +447,7 @@ impl World {
                     well:     b.well,
                     chills:   b.chills,
                     tint:     b.tint,
+                    seeks:    b.seeks,
                 })
                 .collect(),
             pickups:     self
@@ -581,6 +583,7 @@ impl World {
                 well: b.well,
                 chills: b.chills,
                 tint: b.tint,
+                seeks: b.seeks,
                 ..Bullet::new(b.weapon, vec(b.pos), Vec2::ZERO)
             })
             .collect();

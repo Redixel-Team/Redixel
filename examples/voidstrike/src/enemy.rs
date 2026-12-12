@@ -1220,10 +1220,10 @@ impl Enemy {
             }
             Attack::Seekers => {
                 let heading: f32 = aim.y.atan2(aim.x);
-                for i in 0..4 {
-                    intent
-                        .seekers
-                        .push(from_angle(heading + (i as f32 - 1.5) * 0.6) * 170.0);
+                let count: u32 = 3 + self.phase.clamp(1, 3);
+                for i in 0..count {
+                    let out: f32 = heading + PI + TAU * (i as f32 + 0.5) / count as f32;
+                    intent.seekers.push(from_angle(out) * 150.0);
                 }
             }
             Attack::Slam => {

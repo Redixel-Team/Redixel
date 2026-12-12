@@ -132,7 +132,8 @@ const JET_HIT: f32 = 9.0;
 /// How fast the wall of fire from a cataclysm sweeps out.
 pub const SWEEP_SPEED: f32 = 1800.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
-const SEEKER_COLOR: Rgb = (200, 120, 255);
+/// How many shots past the first a wraith a boss lets go of can take.
+const SEEKER_TOUGHNESS: u32 = 2;
 const SMOG_COLOR: Rgb = (120, 150, 100);
 
 /// How far `pos` is from the segment between `from` and `to`.
@@ -2609,10 +2610,11 @@ impl World {
             for vel in intent.seekers {
                 self.bullets.push(Bullet {
                     seeks: true,
+                    toughness: SEEKER_TOUGHNESS,
                     size: ENEMY_BULLET_SIZE * 1.8,
                     life: 7.0,
                     max_life: 7.0,
-                    tint: Some(SEEKER_COLOR),
+                    tint: Some(crate::combat::SEEKER_COLOR),
                     ..Bullet::hostile(enemy.pos, vel, stats.shot_damage * 1.5)
                 });
             }

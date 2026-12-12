@@ -165,8 +165,8 @@ impl Sector {
     }
 
     /// Two stops to choose from between two sectors of the campaign.
-    pub fn stopovers(number: u32, rng: &mut Rng) -> [Self; 2] {
-        let stops: [Stop; 2] = stop::pair(false, rng);
+    pub fn stopovers(number: u32, without: Option<Stop>, rng: &mut Rng) -> [Self; 2] {
+        let stops: [Stop; 2] = stop::pair(false, without, rng);
         stops.map(|stop: Stop| Self {
             seed: 0,
             number,
@@ -179,9 +179,9 @@ impl Sector {
         })
     }
 
-    /// Two ways on to the sector of that `number`, nothing alike. The deadlier
-    /// pays better.
-    pub fn routes(number: u32, rng: &mut Rng) -> [Self; 2] {
+    /// Two ways on to the sector of that `number`, nothing alike, neither
+    /// stopping at the one `without`. The deadlier pays better.
+    pub fn routes(number: u32, without: Option<Stop>, rng: &mut Rng) -> [Self; 2] {
         let pair = |rng: &mut Rng, count: usize| -> [usize; 2] {
             let first: usize = rng.index(count);
             [first, (first + 1 + rng.index(count - 1)) % count]
@@ -193,7 +193,7 @@ impl Sector {
         };
         let mutations: [Mutation; 2] = pair(rng, Mutation::ALL.len()).map(|i: usize| Mutation::ALL[i]);
         let shapes: [Shape; 2] = pair(rng, Shape::ALL.len()).map(|i: usize| Shape::ALL[i]);
-        let stops: [Stop; 2] = stop::pair(true, rng);
+        let stops: [Stop; 2] = stop::pair(true, without, rng);
 
         std::array::from_fn(|i: usize| Self {
             seed: rng.seed(),
@@ -300,7 +300,7 @@ mod tests {
     fn the_two_routes_are_never_alike_and_the_deadlier_pays_better() {
         let mut rng: Rng = Rng::new(4);
         for number in 2..400 {
-            let [a, b]: [Sector; 2] = Sector::routes(number, &mut rng);
+            let [a, b]: [Sector; 2] = Sector::routes(number, None, &mut rng);
             assert!(a.rules.iter().all(|rule: &Rule| !b.rules.contains(rule)));
             assert_ne!(a.mutation, b.mutation);
             assert_ne!(a.shape, b.shape);
@@ -318,7 +318,7 @@ mod tests {
         let mut rng: Rng = Rng::new(6);
         let mut seen: Vec<Vec<Rule>> = Vec::new();
         for number in (1..9).cycle().take(4000) {
-            for sector in Sector::routes(number, &mut rng) {
+            for sector in Sector::routes(number, None, &mut rng) {
                 assert_eq!(sector.rules.len(), if number < 4 { 1 } else { 2 });
                 if sector.rules.len() == 2 && !seen.contains(&sector.rules) {
                     seen.push(sector.rules);
@@ -343,7 +343,7 @@ mod tests {
         assert!(voyage.mutations.is_empty());
 
         for number in 2..12 {
-            let [next, _]: [Sector; 2] = Sector::routes(number, &mut rng);
+            let [next, _]: [Sector; 2] = Sector::routes(number, None, &mut rng);
             let mutation: Mutation = next.mutation.unwrap();
             let before: u32 = voyage.level(mutation);
             voyage.enter(next);

@@ -26,6 +26,7 @@ use crate::{
     relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
+    stop::Stop,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
 };
@@ -256,6 +257,9 @@ const CREW_ENEMIES: f32 = 0.5;
 /// From which wave, and by how much, the bosses of the campaign's last sectors
 /// have more health, and those made up out in the wild with several moves less.
 const LATE_BOSS: (u32, f32) = (15, 1.2);
+
+/// The chance that a boss beaten pays a relic.
+const BOSS_RELIC: f32 = 0.5;
 const WILD_BOSS: (u32, f32) = (30, 0.8);
 const VOLATILE_FUSE: f32 = 0.7;
 
@@ -625,7 +629,9 @@ impl RunMode {
 /// `guard`, another boss's way of guarding itself for the boss of the wave.
 /// `crossing` is set once a way on is chosen, until the next wave: whether it
 /// leaves known space. A `risky` way brings a boss into the next wave, the
-/// `risk_wave`, which pays a relic, as `relic_due` says one is.
+/// `risk_wave`, which pays a relic, as `relic_due` says one is. A boss pays one
+/// only now and then; `boss_relic` says whether it did, until the next wave, so
+/// that the way on does not offer another at an altar.
 /// `clouds` and `zones` are what bosses' moves leave around: smog that hurts,
 /// and the safe spots from a cataclysm; `sweeps` are the walls of fire a
 /// cataclysm sends out, where from and how far they reached; `shells` the
@@ -660,6 +666,7 @@ pub struct World {
     pub risky:              bool,
     pub risk_wave:          bool,
     pub relic_due:          bool,
+    pub boss_relic:         bool,
     pub fx:                 Effects,
     pub cues:               Vec<Cue>,
     pub rng:                Rng,
@@ -753,6 +760,7 @@ impl World {
             risky: false,
             risk_wave: false,
             relic_due: false,
+            boss_relic: false,
             embers: Vec::new(),
             combos: Vec::new(),
             fx: Effects::new(),
@@ -877,10 +885,11 @@ impl World {
     /// The ways on from there.
     pub fn routes(&mut self) -> [Sector; 2] {
         let number: u32 = Sector::number_of(self.wave + 1);
+        let without: Option<Stop> = self.boss_relic.then_some(Stop::Altar);
         if self.voyage.is_none() && self.wave < FINAL_WAVE {
-            return Sector::stopovers(number, &mut self.rng);
+            return Sector::stopovers(number, without, &mut self.rng);
         }
-        Sector::routes(number, &mut self.rng)
+        Sector::routes(number, without, &mut self.rng)
     }
 
     /// Remakes the flaw of every weapon carried, at a workshop.
@@ -937,7 +946,14 @@ impl World {
 
     /// Jumps to a new map and begins wave `wave` there. What was left lying
     /// around comes along: health as if collected, and weapons to the ship's side.
+    /// Whether the boss just beaten pays a relic, as it does about half the time.
+    pub fn roll_boss_relic(&mut self) -> bool {
+        self.boss_relic = self.rng.unit() < BOSS_RELIC;
+        self.boss_relic
+    }
+
     pub fn start_wave(&mut self, wave: u32) {
+        self.boss_relic = false;
         let heals: usize = self
             .pickups
             .iter()
@@ -3874,6 +3890,21 @@ pub mod tests {
             .unwrap();
         let plain: Enemy = Enemy::new(0, EnemyKind::Reaper, center(), 15, &mut Rng::new(1));
         assert!((reaper.max_health / plain.max_health - LATE_BOSS.1).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_boss_pays_a_relic_about_half_the_time_and_then_no_altar_is_offered() {
+        let mut world: World = World::new(7, Ship::Vanguard, 5);
+        let paid: usize = (0..1000).filter(|_: &i32| world.roll_boss_relic()).count();
+        assert!((400..600).contains(&paid), "{paid} of 1000");
+
+        while !world.roll_boss_relic() {}
+        for _ in 0..40 {
+            let ways: [Sector; 2] = world.routes();
+            assert!(ways.iter().all(|s: &Sector| s.stop != Some(Stop::Altar)));
+        }
+        world.start_wave(6);
+        assert!(!world.boss_relic);
     }
 
     #[test]

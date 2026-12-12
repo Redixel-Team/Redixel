@@ -621,7 +621,8 @@ impl Voidstrike {
             return Phase::between_waves();
         }
 
-        self.world.relic_due = self.world.event == WaveEvent::Boss || self.world.risk_wave;
+        self.world.relic_due =
+            self.world.risk_wave || (self.world.event == WaveEvent::Boss && self.world.roll_boss_relic());
         self.deal_crew(ctx);
         self.sound(ctx, Sfx::Deal, 0.6);
         Phase::Cards {

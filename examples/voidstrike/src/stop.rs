@@ -45,11 +45,11 @@ impl Stop {
 }
 
 /// Two different stops for the two ways on, any of them beyond known space and
-/// only those that mean something in the campaign.
-pub fn pair(beyond: bool, rng: &mut Rng) -> [Stop; 2] {
+/// only those that mean something in the campaign, never the one `without`.
+pub fn pair(beyond: bool, without: Option<Stop>, rng: &mut Rng) -> [Stop; 2] {
     let pool: Vec<Stop> = Stop::ALL
         .into_iter()
-        .filter(|s: &Stop| beyond || s.in_campaign())
+        .filter(|s: &Stop| (beyond || s.in_campaign()) && Some(*s) != without)
         .collect();
     let first: usize = rng.index(pool.len());
     let second: usize = (first + 1 + rng.index(pool.len() - 1)) % pool.len();
@@ -65,13 +65,18 @@ mod tests {
         let mut rng: Rng = Rng::new(4);
         let mut seen: Vec<Stop> = Vec::new();
         for _ in 0..200 {
-            let [a, b]: [Stop; 2] = pair(false, &mut rng);
+            let [a, b]: [Stop; 2] = pair(false, None, &mut rng);
             assert_ne!(a, b);
             assert!(a != Stop::Workshop && b != Stop::Workshop);
-            let [c, d]: [Stop; 2] = pair(true, &mut rng);
+            let [c, d]: [Stop; 2] = pair(true, None, &mut rng);
             assert_ne!(c, d);
             seen.extend([c, d]);
         }
         assert!(Stop::ALL.iter().all(|s: &Stop| seen.contains(s)));
+        for beyond in [false, true] {
+            for _ in 0..50 {
+                assert!(!pair(beyond, Some(Stop::Altar), &mut rng).contains(&Stop::Altar));
+            }
+        }
     }
 }

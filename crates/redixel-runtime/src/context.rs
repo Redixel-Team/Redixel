@@ -1,5 +1,7 @@
+use std::{collections::HashMap, io::Cursor};
+
 use redixel_core::{
-    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureId,
+    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureId, TextureRegion,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -111,6 +113,7 @@ pub struct Context<A: InputAction> {
     surface_width: u32,
     surface_height: u32,
     next_texture_id: u32,
+    texture_sizes: HashMap<TextureId, (u32, u32)>,
     next_sound_id: u32,
     volumes: AudioConfig,
     pub(crate) internal_resolution: Option<InternalResolution>,
@@ -147,6 +150,7 @@ impl<A: InputAction> Context<A> {
             surface_width: 0,
             surface_height: 0,
             next_texture_id: 0,
+            texture_sizes: HashMap::new(),
             next_sound_id: 0,
             volumes: AudioConfig::default(),
             internal_resolution: None,
@@ -187,9 +191,22 @@ impl<A: InputAction> Context<A> {
         id
     }
 
+    /// Where `region` lies in `texture`, as UV coordinates. A texture whose size
+    /// is unknown, because it could not be read, draws whole: it shows as the
+    /// missing-texture checkerboard anyway.
+    fn region_uv(&self, texture: TextureId, region: TextureRegion) -> ([f32; 2], [f32; 2]) {
+        match self.texture_sizes.get(&texture) {
+            Some(&(width, height)) => region.uv(width, height),
+            None => ([0.0, 0.0], [1.0, 1.0]),
+        }
+    }
+
     /// Reserves the next handle and queues `bytes` for the runtime to upload.
     fn queue_texture(&mut self, bytes: Vec<u8>) -> TextureId {
         let id: TextureId = self.reserve_texture_id();
+        if let Some(size) = image_size(&bytes) {
+            self.texture_sizes.insert(id, size);
+        }
 
         self.texture_requests.push(TextureRequest { id, bytes });
         id
@@ -464,6 +481,29 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.layers.batch().push_sprites(sprites, texture);
     }
 
+    fn draw_sprite_region(
+        &mut self,
+        position: Vec2,
+        size: Vec2,
+        texture: TextureId,
+        region: TextureRegion,
+        tint: Color,
+    ) {
+        let (uv_min, uv_max): ([f32; 2], [f32; 2]) = self.region_uv(texture, region);
+        self.layers
+            .batch()
+            .push_sprite_region(position, size, texture, uv_min, uv_max, tint);
+    }
+
+    fn draw_sprite_regions(&mut self, sprites: &[(Rect, TextureRegion)], texture: TextureId) {
+        for (sprite, region) in sprites {
+            let (uv_min, uv_max): ([f32; 2], [f32; 2]) = self.region_uv(texture, *region);
+            self.layers
+                .batch()
+                .push_sprite_region(sprite.position, sprite.size, texture, uv_min, uv_max, sprite.color);
+        }
+    }
+
     fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color) {
         let text: Text<'_> = Text {
             font,
@@ -571,4 +611,14 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     fn take_error(&mut self) -> Option<RedixelError> {
         self.error.take()
     }
+}
+
+/// The width and height an image says it has in its header, read without
+/// decoding it.
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }

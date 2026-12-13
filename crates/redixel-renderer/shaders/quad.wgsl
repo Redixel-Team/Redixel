@@ -5,8 +5,11 @@
 // order 0 = top-left, 1 = top-right, 2 = bottom-left, 3 = bottom-right, which
 // matches the corner order `quad_vertices` builds for the indexed path.
 //
-// The bindings and the fragment stage are those of `shape.wgsl`, so both
-// pipelines share one layout and one bind group per texture.
+// The bindings are those of `shape.wgsl`, so both pipelines share one layout
+// and one bind group per texture. The fragment stage keeps every sample half a
+// texel inside the quad's UV rectangle, so that a region of an atlas never
+// picks up its neighbours' texels, whatever the scale; a whole texture samples
+// as it would anyway, its sampler clamping to the edge.
 struct GlobalUniforms {
     view: mat4x4<f32>,
     projection: mat4x4<f32>,
@@ -36,6 +39,8 @@ struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) color: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) uv_low: vec2<f32>,
+    @location(3) @interpolate(flat) uv_high: vec2<f32>,
 }
 
 @vertex
@@ -47,10 +52,16 @@ fn vs_quad(@builtin(vertex_index) corner_index: u32, quad: QuadIn) -> VertexOut 
     out.clip_pos = globals.projection * globals.view * vec4<f32>(position, 0.0, 1.0);
     out.color = quad.color;
     out.uv = mix(quad.uv_min, quad.uv_max, corner);
+    out.uv_low = min(quad.uv_min, quad.uv_max);
+    out.uv_high = max(quad.uv_min, quad.uv_max);
     return out;
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    return textureSample(sprite_texture, sprite_sampler, in.uv) * in.color;
+    let half_texel: vec2<f32> = 0.5 / vec2<f32>(textureDimensions(sprite_texture));
+    let low: vec2<f32> = in.uv_low + half_texel;
+    let high: vec2<f32> = max(in.uv_high - half_texel, low);
+    let uv: vec2<f32> = clamp(in.uv, low, high);
+    return textureSample(sprite_texture, sprite_sampler, uv) * in.color;
 }

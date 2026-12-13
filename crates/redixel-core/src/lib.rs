@@ -27,4 +27,4 @@ pub use layer::Layer;
 pub use net::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, SequenceBuffer};
 pub use rect::Rect;
 pub use resolution::{InternalResolution, ScaleFilter, ScaleMode, Viewport};
-pub use texture::TextureId;
+pub use texture::{TextureId, TextureRegion};

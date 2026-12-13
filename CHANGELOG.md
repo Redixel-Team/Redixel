@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `Bloom` and `GameContext::set_bloom`: makes the brightest parts of the image glow, on the layers the game chooses. Off by default, at no cost.
 - **Core:** `GameContext::draw_rects` and `draw_sprites`, with `Rect`: many rectangles, or many sprites sharing a texture, in one call.
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
+- **Core:** `TextureRegion`, `GameContext::draw_sprite_region` and `draw_sprite_regions`: draws part of a texture, given in its pixels, so that the images of an atlas or the frames of a spritesheet share one file and one batch. `TextureRegion::grid` cuts a sheet into equal frames, row by row. No texel from outside a region shows at its edges: `quad.wgsl` keeps every sample half a texel inside a quad's UVs.
 - **Renderer:** the native swapchain prefers `Bgra8UnormSrgb`, the byte order compositors use, and the depth buffer is discarded after each pass instead of stored.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
 - **Core:** multitouch, with `InputQuery::touches`: every finger on the screen, each with a `TouchId` that is never reused, its position in surface pixels like `mouse_position`, and a `TouchPhase` (started, held, ended or cancelled). A tap that starts and ends between two frames is still seen. One finger at a time acts as the left mouse button, which `InputBind::set_mouse_emulation` can turn off; losing focus cancels every touch.
@@ -39,11 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Redixel:** a browser game's module exports `shutdown`, which ends the engine's loop and its listeners and destroys its GPU device, returning a promise that settles once it has, and `restart`, which starts the engine again in the same module. A page can show one game after another with one engine running at a time, without loading any twice.
 - **Tooling:** `builder` gives each game in `games_manifest.json` a `version` that changes with its web build, for a page to load a new build past the cache.
 - **Core:** layered music, with `GameContext::play_music_layers` and `set_music_layer_volume`: clips of the same length start together as the layers of one track and loop in step, while each layer's volume rises or falls over the time asked, without clicks. `play_music` is a track of one layer; the music channel and master volumes, fades and crossfades apply to every layer. Native and web.
-- **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
+- **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom. Its last heart beats, drawn a frame at a time out of a spritesheet.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network`, `play_music_layers` and `set_music_layer_volume` as required methods. `AudioManager` gains `play_music_layers` and `set_music_layer_volume` as required methods, and `play_music` becomes a provided one. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network`, `play_music_layers`, `set_music_layer_volume` and `draw_sprite_region` as required methods. `AudioManager` gains `play_music_layers` and `set_music_layer_volume` as required methods, and `play_music` becomes a provided one. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.
@@ -63,16 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.
 - **Runtime:** an error that stops the engine is logged on every platform; the browser and iOS used to lose it without a trace. In a browser the page is also told, of a panic too, through a `redixel-fatal` event on the window carrying the message (`FATAL_EVENT`), so it can tell a fatal error from any other line in the console.
 - **Redixel:** the `ios_main` that `entry_point!` generates installs a logger, writing to standard error, which Xcode's console shows; the engine's log lines went nowhere on iOS.
+- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
+- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
+- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ### Removed
 
 - **Platform:** `WindowManager::process_window_event`, which nothing read. Breaking for direct `redixel-platform` consumers.
-
-### Fixed
-
-- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
-- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
-- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ## [0.6.0]
 

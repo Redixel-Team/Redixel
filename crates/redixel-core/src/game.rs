@@ -12,7 +12,7 @@ use crate::{
     net::NetworkManager,
     rect::Rect,
     resolution::InternalResolution,
-    texture::TextureId,
+    texture::{TextureId, TextureRegion},
 };
 
 /// The entry point for user game logic.
@@ -342,6 +342,34 @@ pub trait GameContext<A: InputAction> {
     fn draw_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
         for sprite in sprites {
             self.draw_sprite_tinted(sprite.position, sprite.size, texture, sprite.color);
+        }
+    }
+
+    /// Draws `region` of `texture` stretched over the rectangle at `position`
+    /// of `size`, multiplying every sampled texel by `tint`, as
+    /// [`draw_sprite_tinted`](Self::draw_sprite_tinted) draws the whole
+    /// texture: how one image of an atlas or a frame of a spritesheet is drawn.
+    ///
+    /// No texel from outside the region shows at its edges, at any scale.
+    /// Regions of one texture drawn one after another stay in one batch.
+    fn draw_sprite_region(
+        &mut self,
+        position: Vec2,
+        size: Vec2,
+        texture: TextureId,
+        region: TextureRegion,
+        tint: Color,
+    );
+
+    /// Draws a region of `texture` over each rectangle in `sprites`, in order,
+    /// as [`draw_sprite_region`](Self::draw_sprite_region) would one by one,
+    /// each tinted by its rectangle's colour.
+    ///
+    /// The fast path for many images of one atlas, such as the letters of a
+    /// bitmap font or the tiles of a map.
+    fn draw_sprite_regions(&mut self, sprites: &[(Rect, TextureRegion)], texture: TextureId) {
+        for (sprite, region) in sprites {
+            self.draw_sprite_region(sprite.position, sprite.size, texture, *region, sprite.color);
         }
     }
 

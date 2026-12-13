@@ -283,8 +283,13 @@ impl<'a> Canvas<'a> {
     /// If not even the largest comes close it is drawn several times its size, but
     /// its pixels always cover whole ones.
     pub fn sized(&mut self, sizes: &[Sprite], center: Vec2, size: f32, tint: Color) {
-        let largest: f32 = sizes.iter().map(|s: &Sprite| s.size.x).fold(0.0, f32::max);
-        let scale: f32 = (size / largest).ceil().max(1.0);
+        let scale: f32 = grain(sizes, size);
+        self.sized_in(sizes, center, (size, scale), tint);
+    }
+
+    /// Draws the one of `sizes` that comes closest to `size` across when drawn
+    /// `scale` times its size, so that its pixels stay as big as `scale` says.
+    fn sized_in(&mut self, sizes: &[Sprite], center: Vec2, (size, scale): (f32, f32), tint: Color) {
         let off = |sprite: &Sprite| -> f32 { (sprite.size.x * scale - size).abs() };
         if let Some(sprite) = sizes
             .iter()
@@ -296,24 +301,18 @@ impl<'a> Canvas<'a> {
 
     /// Draws a glow out of `glows`, all of the same thing at different sizes,
     /// that never sits still: its heart swells and dims, and a ripple of light
-    /// keeps leaving it and fading as it spreads. `seed` sets things apart that
-    /// glow side by side. Draw it with additive blending.
+    /// keeps leaving it and fading as it spreads, always in the finest pixels
+    /// `glows` come in. `seed` sets things apart that glow side by side. Draw it
+    /// with additive blending.
     pub fn halo(&mut self, glows: &[Sprite], center: Vec2, size: f32, color: Color, (time, seed): (f32, f32)) {
+        let scale: f32 = 1.0;
         let beat: f32 = (time * 2.6 + seed).sin();
-        self.sized(
-            glows,
-            center,
-            size * (1.0 + 0.2 * beat),
-            color.with_alpha(color.a * (0.7 + 0.3 * beat)),
-        );
+        let heart: f32 = size * (1.0 + 0.2 * beat);
+        self.sized_in(glows, center, (heart, scale), color.with_alpha(color.a * (0.7 + 0.3 * beat)));
         let spread: f32 = (time * 0.55 + seed * 0.37).fract();
         let fading: f32 = (1.0 - spread) * (1.0 - spread);
-        self.sized(
-            glows,
-            center,
-            size * (0.8 + 0.8 * spread),
-            color.with_alpha(color.a * 0.6 * fading),
-        );
+        let ripple: f32 = size * (0.8 + (HALO_REACH - 0.8) * spread);
+        self.sized_in(glows, center, (ripple, scale), color.with_alpha(color.a * 0.6 * fading));
     }
 
     /// Draws an icon around its center, `scale` times its size, to within half a
@@ -436,6 +435,16 @@ impl<'a> Canvas<'a> {
                 .draw_sprite_region(corner, size, row.texture, row.region, color);
         }
     }
+}
+
+/// How much further than its size a halo's ripple spreads.
+const HALO_REACH: f32 = 1.6;
+
+/// How many times their own size the largest of `sizes` must be drawn for it to
+/// be `size` across, at least once, so that it is always whole pixels of it.
+fn grain(sizes: &[Sprite], size: f32) -> f32 {
+    let largest: f32 = sizes.iter().map(|s: &Sprite| s.size.x).fold(0.0, f32::max);
+    (size / largest).ceil().max(1.0)
 }
 
 #[cfg(test)]

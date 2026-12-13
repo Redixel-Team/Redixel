@@ -426,8 +426,9 @@ const RELICS: [[&str; 4]; Relic::ALL.len()] = [
     ],
 ];
 
-/// A glow, at each of its sizes.
-const GLOW: [&str; 9] = [
+/// A glow, at each of its sizes, up to as big as any glow is drawn, so that
+/// none has to be blown up into coarser pixels.
+const GLOW: [&str; 22] = [
     png!("glow_7"),
     png!("glow_11"),
     png!("glow_15"),
@@ -437,6 +438,19 @@ const GLOW: [&str; 9] = [
     png!("glow"),
     png!("glow_39"),
     png!("glow_47"),
+    png!("glow_55"),
+    png!("glow_63"),
+    png!("glow_71"),
+    png!("glow_79"),
+    png!("glow_87"),
+    png!("glow_95"),
+    png!("glow_103"),
+    png!("glow_111"),
+    png!("glow_119"),
+    png!("glow_127"),
+    png!("glow_135"),
+    png!("glow_143"),
+    png!("glow_151"),
 ];
 
 /// A ball of energy, at each of its sizes.

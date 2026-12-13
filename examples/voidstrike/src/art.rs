@@ -455,6 +455,83 @@ const STOPS: [[&str; 4]; Stop::ALL.len()] = [
     ],
 ];
 
+/// A crest of a shockwave's front, in each of its looks, facing each way.
+const CREST: [[&str; DIRECTIONS]; CREST_LOOKS] = [
+    [
+        png!("fx_crest_0_00"),
+        png!("fx_crest_0_01"),
+        png!("fx_crest_0_02"),
+        png!("fx_crest_0_03"),
+        png!("fx_crest_0_04"),
+        png!("fx_crest_0_05"),
+        png!("fx_crest_0_06"),
+        png!("fx_crest_0_07"),
+        png!("fx_crest_0_08"),
+        png!("fx_crest_0_09"),
+        png!("fx_crest_0_10"),
+        png!("fx_crest_0_11"),
+        png!("fx_crest_0_12"),
+        png!("fx_crest_0_13"),
+        png!("fx_crest_0_14"),
+        png!("fx_crest_0_15"),
+    ],
+    [
+        png!("fx_crest_1_00"),
+        png!("fx_crest_1_01"),
+        png!("fx_crest_1_02"),
+        png!("fx_crest_1_03"),
+        png!("fx_crest_1_04"),
+        png!("fx_crest_1_05"),
+        png!("fx_crest_1_06"),
+        png!("fx_crest_1_07"),
+        png!("fx_crest_1_08"),
+        png!("fx_crest_1_09"),
+        png!("fx_crest_1_10"),
+        png!("fx_crest_1_11"),
+        png!("fx_crest_1_12"),
+        png!("fx_crest_1_13"),
+        png!("fx_crest_1_14"),
+        png!("fx_crest_1_15"),
+    ],
+    [
+        png!("fx_crest_2_00"),
+        png!("fx_crest_2_01"),
+        png!("fx_crest_2_02"),
+        png!("fx_crest_2_03"),
+        png!("fx_crest_2_04"),
+        png!("fx_crest_2_05"),
+        png!("fx_crest_2_06"),
+        png!("fx_crest_2_07"),
+        png!("fx_crest_2_08"),
+        png!("fx_crest_2_09"),
+        png!("fx_crest_2_10"),
+        png!("fx_crest_2_11"),
+        png!("fx_crest_2_12"),
+        png!("fx_crest_2_13"),
+        png!("fx_crest_2_14"),
+        png!("fx_crest_2_15"),
+    ],
+    [
+        png!("fx_crest_3_00"),
+        png!("fx_crest_3_01"),
+        png!("fx_crest_3_02"),
+        png!("fx_crest_3_03"),
+        png!("fx_crest_3_04"),
+        png!("fx_crest_3_05"),
+        png!("fx_crest_3_06"),
+        png!("fx_crest_3_07"),
+        png!("fx_crest_3_08"),
+        png!("fx_crest_3_09"),
+        png!("fx_crest_3_10"),
+        png!("fx_crest_3_11"),
+        png!("fx_crest_3_12"),
+        png!("fx_crest_3_13"),
+        png!("fx_crest_3_14"),
+        png!("fx_crest_3_15"),
+    ],
+];
+const CREST_LOOKS: usize = 4;
+
 /// A glow, at each of its sizes, up to as big as any glow is drawn, so that
 /// none has to be blown up into coarser pixels.
 const GLOW: [&str; 22] = [
@@ -897,6 +974,7 @@ pub struct Art {
     serpent:        Vec<Vec<Sprite>>,
     relics:         Vec<Vec<Sprite>>,
     stops:          Vec<Vec<Sprite>>,
+    crest:          Vec<Vec<Sprite>>,
     pub pedestal:   Sprite,
     pub shaft:      Sprite,
     places:         Vec<Place>,
@@ -942,6 +1020,7 @@ impl Art {
                 .collect(),
             relics: RELICS.map(|names: [&str; 4]| names.map(&mut one).into()).into(),
             stops: STOPS.map(|names: [&str; 4]| names.map(&mut one).into()).into(),
+            crest: CREST.map(|names: [&str; DIRECTIONS]| names.map(&mut one).into()).into(),
             pedestal: one(png!("relic_pedestal")),
             shaft: one(png!("relic_shaft")),
             places,
@@ -1009,6 +1088,12 @@ impl Art {
             0
         };
         &frames[frame]
+    }
+
+    /// A crest of a shockwave's front facing `angle`, in the `look`th of its
+    /// looks, going round them.
+    pub fn crest(&self, look: usize, angle: f32) -> &Sprite {
+        &self.crest[look % CREST_LOOKS][direction(angle)]
     }
 
     /// The icon of `stop`, glinting as `time` goes by if it `glints`.
@@ -1189,6 +1274,7 @@ mod tests {
         ]));
         names.extend(flat(&[&AILMENTS, &PERKS, &OWN_WEAPONS, &WEAPONS]));
         names.extend(STOPS.iter().flatten().copied());
+        names.extend(CREST.iter().flatten().copied());
         for theme in &THEMES {
             names.extend(
                 [theme.nebula, theme.scenery]

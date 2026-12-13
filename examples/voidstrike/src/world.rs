@@ -181,6 +181,14 @@ const AGONY_BEAT: f32 = 0.11;
 /// The color of the dust a boss raises.
 const DUST: Rgb = (170, 140, 110);
 
+/// How far the shockwave of a boss going up reaches, and how many blasts go off
+/// around it.
+const DEATH_WAVE: f32 = 900.0;
+const DEATH_BLASTS: usize = 7;
+/// How much further than its reach a blast's shockwave goes, and how long it
+/// takes to fade.
+const BLAST_WAVE: (f32, f32) = (1.15, 0.75);
+
 /// Which wave of a sector gives cards, besides the one with its boss.
 const CARD_WAVE: u32 = 3;
 
@@ -3219,9 +3227,25 @@ impl World {
             let (pos, stats): (Vec2, EnemyStats) = (husk.pos, husk.kind.stats());
             self.blow_up(pos, Size::Huge, Burn::Fire, stats.color);
             self.blow_up(pos, Size::Large, Burn::Goo, stats.color);
-            for radius in [160.0, 300.0, 440.0] {
-                self.fx.spawn_ring(pos, radius, stats.color);
+            self.fx.spawn_wave(pos, DEATH_WAVE, 0.9, stats.color);
+            self.fx.spawn_wave(pos, DEATH_WAVE * 0.6, 1.5, DUST);
+            let seed: f32 = pos.x * 0.37 + pos.y * 0.71;
+            let roll = |k: f32| -> f32 { ((seed * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs() };
+            for i in 0..DEATH_BLASTS {
+                let dir: Vec2 = from_angle((i as f32 + roll(i as f32)) / DEATH_BLASTS as f32 * TAU);
+                let spot: Vec2 = pos + dir * stats.size * (0.3 + 0.5 * roll(i as f32 + 20.0));
+                self.fx
+                    .spawn_explosion(spot, Size::Medium, Burn::Fire, stats.color, seed + i as f32);
             }
+            self.fx.spawn_burst(ParticleProps {
+                pos,
+                color: (255, 150, 60),
+                count: 30,
+                speed: 260.0,
+                seed,
+                life: 1.6,
+                size: 5.0,
+            });
             self.fx.add_shake(25.0);
             self.cue(Cue::BossDeath);
         }
@@ -3267,7 +3291,8 @@ impl World {
             _ => Size::Huge,
         };
         self.fx.add_shake(blast.radius * 0.07);
-        self.fx.spawn_ring(blast.pos, blast.radius, blast.color);
+        let (reach, life): (f32, f32) = BLAST_WAVE;
+        self.fx.spawn_wave(blast.pos, blast.radius * reach, life, blast.color);
         self.blow_up(blast.pos, size, blast.burn, blast.color);
         self.cue(Cue::Explosion);
     }

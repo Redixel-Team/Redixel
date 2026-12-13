@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use redixel::prelude::{Color, Vec2};
 
 use crate::{
-    art::Art,
+    art::{Art, Sprite},
     common::{Rgb, from_angle, opaque},
     font::Style,
     ship::Ship,
@@ -88,6 +88,16 @@ struct Beam {
     color: Color,
 }
 
+/// The front of a shockwave, made of crests, sweeping out to `radius` fast and
+/// then slower as it fades, glowing white hot first and cooling to `color`.
+struct Wave {
+    pos:      Vec2,
+    radius:   f32,
+    life:     f32,
+    max_life: f32,
+    color:    Rgb,
+}
+
 /// Lightning come down from the sky onto `pos`, out of `top`, striking a few
 /// times over before it is gone.
 struct SkyBolt {
@@ -122,6 +132,10 @@ const SKY_HEIGHT: f32 = 860.0;
 const SKY_DRIFT: f32 = 220.0;
 const SKY_KINKS: usize = 20;
 const SKY_KINK: f32 = 30.0;
+/// How far apart the crests of a shockwave's front are, and how much of the
+/// front an echo behind it keeps up with.
+const CREST_STEP: f32 = 54.0;
+const ECHO: f32 = 0.93;
 const POPUP_LIFE: f32 = 0.7;
 const FLASH_LIFE: f32 = 0.06;
 
@@ -130,6 +144,7 @@ const FLASH_LIFE: f32 = 0.06;
 const MOST_PARTICLES: usize = 1600;
 const MOST_DEBRIS: usize = 160;
 const MOST_SMOKE: usize = 140;
+const MOST_WAVES: usize = 24;
 
 /// The colors fire goes through as it dies, from the hottest.
 const FIRE: [Rgb; 5] = [
@@ -201,6 +216,12 @@ pub enum Fx {
         pos:   [f32; 2],
         color: Rgb,
     },
+    Wave {
+        pos:    [f32; 2],
+        radius: f32,
+        life:   f32,
+        color:  Rgb,
+    },
     Wisp {
         from:  [f32; 2],
         to:    [f32; 2],
@@ -246,6 +267,7 @@ pub struct Effects {
     rings:       Vec<Ring>,
     beams:       Vec<Beam>,
     strikes:     Vec<SkyBolt>,
+    waves:       Vec<Wave>,
     popups:      Vec<Popup>,
     shake:       f32,
     glare:       f32,
@@ -299,6 +321,12 @@ impl Effects {
                 Fx::Ring { pos, radius, color } => self.spawn_ring(at(pos), radius, color),
                 Fx::Beam { from, to, color } => self.spawn_beam(at(from), at(to), color),
                 Fx::Strike { pos, color } => self.spawn_strike(at(pos), color),
+                Fx::Wave {
+                    pos,
+                    radius,
+                    life,
+                    color,
+                } => self.spawn_wave(at(pos), radius, life, color),
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
@@ -560,6 +588,37 @@ impl Effects {
         }
     }
 
+    /// Sends a shockwave out to `radius` over `life` seconds, flinging grit
+    /// along with its front.
+    pub fn spawn_wave(&mut self, pos: Vec2, radius: f32, life: f32, color: Rgb) {
+        self.note(Fx::Wave {
+            pos: [pos.x, pos.y],
+            radius,
+            life,
+            color,
+        });
+        self.waves.push(Wave {
+            pos,
+            radius,
+            life,
+            max_life: life,
+            color,
+        });
+        let grit: usize = ((radius / 40.0) as usize).clamp(6, 28);
+        for i in 0..grit {
+            let angle: f32 = (i as f32 + wobble(radius, i as f32)) / grit as f32 * TAU;
+            let speed: f32 = radius * (2.4 + wobble(radius, i as f32 + 40.0)) / life.max(0.1) * 0.55;
+            self.debris.push(Debris {
+                pos,
+                vel: from_angle(angle) * speed,
+                life: life * 0.9,
+                max_life: life * 0.9,
+                color: opaque(lighter(color)),
+                size: 3.0 + 3.0 * wobble(radius, i as f32 + 80.0),
+            });
+        }
+    }
+
     /// Brings lightning down from the sky onto `pos`: a thick bolt that strikes
     /// three times, lighting up the ground, shaking the screen and throwing
     /// sparks up.
@@ -683,6 +742,12 @@ impl Effects {
         }
         self.beams.retain(|b: &Beam| b.life > 0.0);
 
+        for wave in &mut self.waves {
+            wave.life -= dt;
+        }
+        self.waves.retain(|w: &Wave| w.life > 0.0);
+        cap(&mut self.waves, MOST_WAVES);
+
         for strike in &mut self.strikes {
             strike.life -= dt;
         }
@@ -707,6 +772,9 @@ impl Effects {
     /// Draws everything that is light, to be added to what is behind.
     pub fn draw_lights(&self, canvas: &mut Canvas, art: &Art, ship: Ship) {
         self.draw_strikes(canvas, art);
+        for wave in &self.waves {
+            draw_wave(canvas, art, wave);
+        }
         for image in &self.afterimages {
             let alpha: f32 = image.life / AFTERIMAGE_LIFE;
             let tint: Color = Color::rgba(0.7, 0.8, 1.0, alpha * alpha * 0.5);
@@ -838,6 +906,45 @@ fn bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
         .collect()
 }
 
+/// Draws a shockwave's front all the way round, and a fainter echo just behind
+/// it, its crests flickering as the front cools from white through its color to
+/// a darker one.
+fn draw_wave(canvas: &mut Canvas, art: &Art, wave: &Wave) {
+    let spent: f32 = 1.0 - wave.life / wave.max_life;
+    let reach: f32 = wave.radius * (1.0 - (1.0 - spent).powi(3));
+    let left: f32 = (1.0 - spent).powf(0.7);
+    let look: usize = (spent * 14.0) as usize;
+    let heat: Color = cooling(wave.color, spent);
+    for (radius, alpha) in [(reach, left), (reach * ECHO, left * 0.25)] {
+        let crests: usize = ((TAU * radius / CREST_STEP).ceil() as usize).max(6);
+        for i in 0..crests {
+            let angle: f32 = i as f32 / crests as f32 * TAU;
+            let flicker: f32 = 0.75 + 0.25 * wobble(i as f32, look as f32);
+            let sprite: &Sprite = art.crest(look + i, angle);
+            canvas.image(
+                sprite,
+                wave.pos + from_angle(angle) * radius,
+                1.0,
+                heat.with_alpha(alpha * flicker),
+            );
+        }
+    }
+}
+
+/// What color a shockwave of `color` glows with `spent` of it gone: white hot,
+/// then its own color lit up, then its own, then darker.
+fn cooling(color: Rgb, spent: f32) -> Color {
+    let stops: [Color; 4] = [
+        Color::WHITE,
+        opaque(lighter(color)),
+        opaque(color),
+        opaque(darker(color)),
+    ];
+    let along: f32 = spent.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+    let step: usize = (along as usize).min(stops.len() - 2);
+    stops[step].lerp(stops[step + 1], along - step as f32)
+}
+
 /// The kinks of lightning from the sky, from `from` down to `to`, wider than
 /// those of a bolt between two things, a new shape for every `shape`.
 fn sky_bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
@@ -913,6 +1020,30 @@ mod tests {
         guest.replay(recorded);
         assert_eq!(guest.particle_count(), host.particle_count());
         assert_eq!(guest.rings.len(), 1);
+    }
+
+    #[test]
+    fn shockwaves_cross_the_network_and_never_pile_up() {
+        let mut host: Effects = Effects::new();
+        host.record();
+        host.spawn_wave(Vec2::ZERO, 900.0, 1.0, (255, 255, 255));
+        let mut guest: Effects = Effects::new();
+        guest.replay(host.take_recorded());
+        assert_eq!(guest.waves.len(), 1);
+
+        for _ in 0..200 {
+            guest.spawn_wave(Vec2::ZERO, 900.0, 1.0, (255, 255, 255));
+            guest.update(0.001);
+        }
+        assert!(guest.waves.len() <= MOST_WAVES && guest.debris.len() <= MOST_DEBRIS);
+    }
+
+    #[test]
+    fn a_shockwave_cools_from_white_to_darker_than_its_color() {
+        let start: Color = cooling((200, 100, 50), 0.0);
+        let end: Color = cooling((200, 100, 50), 1.0);
+        assert!(start.r > 0.99 && start.g > 0.99 && start.b > 0.99);
+        assert!(end.r < 200.0 / 255.0 && end.g < 100.0 / 255.0);
     }
 
     #[test]

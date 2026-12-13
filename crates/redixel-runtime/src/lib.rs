@@ -1,5 +1,7 @@
 //! Engine runtime for Redixel: the windowed and headless application loops, timing, settings and draw-command dispatch.
 
+#[cfg(target_arch = "wasm32")]
+mod shutdown;
 mod simulation;
 mod text;
 
@@ -17,4 +19,6 @@ pub use runtime::{
 #[cfg(not(target_arch = "wasm32"))]
 pub use runtime::{HeadlessRuntime, run_headless};
 pub use settings::{EngineSettings, RawBackend, RawPresentMode};
+#[cfg(target_arch = "wasm32")]
+pub use shutdown::shut_down;
 pub use time::TimeManager;

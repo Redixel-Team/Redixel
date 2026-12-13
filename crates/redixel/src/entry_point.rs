@@ -25,8 +25,6 @@ pub mod __private {
     pub use wasm_bindgen::prelude::wasm_bindgen as wasm_bindgen_attr;
     #[cfg(target_os = "android")]
     pub use winit::platform::android::activity::AndroidApp;
-    #[cfg(target_os = "android")]
-    use winit::platform::android::activity::WindowManagerFlags;
 
     /// `try_init`, since a logger already being installed is the host's
     /// preference rather than a startup failure. On iOS it writes to standard
@@ -39,13 +37,6 @@ pub mod __private {
     #[cfg(target_os = "android")]
     pub fn init_android_logger(tag: &str) {
         init_once(Config::default().with_max_level(LevelFilter::Info).with_tag(tag));
-    }
-
-    /// Keeps the display awake: a player can go a long while without touching
-    /// the screen while still very much playing.
-    #[cfg(target_os = "android")]
-    pub fn prepare_android_window(app: &AndroidApp) {
-        app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     }
 
     /// Also has a panic, which stops the engine as surely as any error, logged
@@ -191,7 +182,6 @@ macro_rules! entry_point {
         #[unsafe(no_mangle)]
         pub fn android_main(app: $crate::__private::AndroidApp) {
             $crate::__private::init_android_logger($tag);
-            $crate::__private::prepare_android_window(&app);
 
             if let ::core::result::Result::Err(e) = $crate::run_android_with($game, app, $config) {
                 $crate::__private::log::error!("Engine error: {e:?}");

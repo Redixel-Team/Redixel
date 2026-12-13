@@ -17,7 +17,7 @@ use redixel_core::{
 };
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
-use redixel_platform::{WindowManager, window::WindowConfig};
+use redixel_platform::{ScreenAwake, WindowManager, window::WindowConfig};
 use redixel_profile as profile;
 use redixel_renderer::{Renderer, RendererConfig};
 #[cfg(target_arch = "wasm32")]
@@ -286,6 +286,7 @@ type BridgePayload = Result<(Renderer, WindowManager), RedixelError>;
 struct RunningState<G: Game> {
     renderer: Renderer,
     window:   WindowManager,
+    awake:    ScreenAwake,
     sim:      SimulationCore<G>,
     audio:    Box<dyn AudioManager>,
 }
@@ -375,6 +376,7 @@ impl<G: Game> Runtime<G> {
         self.state = AppState::Running(Box::new(RunningState {
             renderer,
             window,
+            awake: ScreenAwake::new(),
             sim,
             audio,
         }));
@@ -555,6 +557,7 @@ impl<G: Game> Runtime<G> {
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
         state.renderer.set_bloom(state.sim.context.bloom);
+        state.awake.set(event_loop, state.sim.context.keep_screen_on);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
         state.renderer.set_blend(Blend::Alpha);
@@ -983,6 +986,17 @@ mod tests {
         assert!(ctx.should_exit());
         ctx.reset_frame();
         assert!(!ctx.should_exit());
+    }
+
+    #[test]
+    fn keeping_the_screen_on_starts_off_and_lasts_until_turned_off() {
+        let mut ctx: Context<()> = Context::new();
+        assert!(!ctx.keep_screen_on);
+        ctx.set_keep_screen_on(true);
+        ctx.reset_frame();
+        assert!(ctx.keep_screen_on);
+        ctx.set_keep_screen_on(false);
+        assert!(!ctx.keep_screen_on);
     }
 
     #[test]

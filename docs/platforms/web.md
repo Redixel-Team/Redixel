@@ -69,3 +69,6 @@ game.restart();            // starts it again
 
 `games_manifest.json` gives each game a `version` that changes with its build, for a page to put in the URLs it loads the game from, so that a new build is not hidden behind a cached one.
 
+## Keeping the screen on
+
+A device left untouched dims its screen, locks and suspends the game. A game that should stay on, such as one being watched or one hosting a match, asks for it with `GameContext::set_keep_screen_on(true)` and turns it off the same way. It is off by default. In the browser it holds a screen wake lock, which the browser lets go of while the tab is hidden and the engine asks for again once it is visible. Browsers without the Screen Wake Lock API, and pages not served over HTTPS or `localhost`, leave the screen as it is.

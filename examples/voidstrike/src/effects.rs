@@ -134,7 +134,11 @@ const SKY_KINKS: usize = 20;
 const SKY_KINK: f32 = 30.0;
 /// How far apart the crests of a shockwave's front are, and how much of the
 /// front an echo behind it keeps up with.
-const CREST_STEP: f32 = 54.0;
+pub const CREST_STEP: f32 = 54.0;
+/// How far a shockwave reaches below which it is a small one: drawn shorter,
+/// over sooner and with less grit than it was asked for.
+const SMALL_WAVE: f32 = 160.0;
+const SMALL_SHRINK: (f32, f32) = (0.65, 0.75);
 const ECHO: f32 = 0.93;
 const POPUP_LIFE: f32 = 0.7;
 const FLASH_LIFE: f32 = 0.06;
@@ -473,12 +477,7 @@ impl Effects {
             }
         }
         if size >= Size::Large {
-            self.rings.push(Ring {
-                pos,
-                radius: 40.0 * scale,
-                life: RING_LIFE,
-                color: opaque(color),
-            });
+            self.push_wave(pos, 40.0 * scale, 0.6, color);
         }
     }
 
@@ -597,6 +596,17 @@ impl Effects {
             life,
             color,
         });
+        self.push_wave(pos, radius, life, color);
+    }
+
+    /// Sends a shockwave out without noting it down, a small one shrunk.
+    fn push_wave(&mut self, pos: Vec2, radius: f32, life: f32, color: Rgb) {
+        let small: bool = radius < SMALL_WAVE;
+        let (radius, life): (f32, f32) = if small {
+            (radius * SMALL_SHRINK.0, life * SMALL_SHRINK.1)
+        } else {
+            (radius, life)
+        };
         self.waves.push(Wave {
             pos,
             radius,
@@ -604,7 +614,11 @@ impl Effects {
             max_life: life,
             color,
         });
-        let grit: usize = ((radius / 40.0) as usize).clamp(6, 28);
+        let grit: usize = if small {
+            ((radius / 40.0) as usize).clamp(3, 8)
+        } else {
+            ((radius / 40.0) as usize).clamp(6, 28)
+        };
         for i in 0..grit {
             let angle: f32 = (i as f32 + wobble(radius, i as f32)) / grit as f32 * TAU;
             let speed: f32 = radius * (2.4 + wobble(radius, i as f32 + 40.0)) / life.max(0.1) * 0.55;
@@ -1033,7 +1047,7 @@ mod tests {
         let mut guest: Effects = Effects::new();
         guest.replay(recorded);
         assert_eq!(guest.particle_count(), host.particle_count());
-        assert_eq!(guest.rings.len(), 1);
+        assert_eq!(guest.waves.len(), 1);
     }
 
     #[test]

@@ -66,6 +66,19 @@ const SMOG_OVER: f32 = 0.4;
 /// and how quickly the shield over a safe spot settles once the wall is past.
 const SWEEP_LAYERS: [(f32, Rgb); 3] = [(0.0, (255, 235, 150)), (28.0, (255, 140, 40)), (56.0, (200, 50, 20))];
 const SHIELD_FADE: f32 = 520.0;
+/// Where a boss's pull swallows dust and how far out it draws it from, how much
+/// of it, how far round it spirals on the way in and how far round the whole of
+/// it turns each fall, how long a grain is from far out to the edge, in how many
+/// bends it is drawn, and how many falls a second it makes at first and once
+/// pulling, picking up over `PULL_RAMP` seconds.
+const PULL_SPAN: (f32, f32) = (110.0, 820.0);
+const PULL_MOTES: usize = 90;
+const PULL_SPIRAL: f32 = 1.4;
+const PULL_TURN: f32 = 0.6;
+const PULL_STRETCH: (f32, f32) = (8.0, 240.0);
+const PULL_BENDS: usize = 8;
+const PULL_PACE: (f32, f32) = (0.35, 0.7);
+const PULL_RAMP: f32 = 0.4;
 const DARKEST: f32 = 246.0 / 255.0;
 
 /// How big a glow, a ball of energy, a lick of fire and a portal usually are.
@@ -517,19 +530,74 @@ fn draw_shell(canvas: &mut Canvas, shell: &Shell) {
     canvas.square(up, 3.0 * PIXEL, GAS);
 }
 
-/// Draws a boss drawing everything in: rings closing on it, slowly as it gives
-/// warning, fast as it pulls.
-fn draw_pull(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+/// Draws a boss drawing everything in like a black hole: a well of dark round
+/// it, a thin ring of light at its edge, and dust spiralling in from all round.
+/// Each grain starts short and thick, stretches out long and thin as it falls
+/// faster, reddens as it nears the edge, and slides over it to be swallowed a
+/// little at a time. It falls slowly as the boss gives warning and picks up
+/// smoothly as it pulls.
+fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy) {
     let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
         return;
     };
-    let color: Color = opaque(boss.kind.stats().color);
-    let speed: f32 = if cast.active { 2.5 } else { 0.8 };
-    for i in 0..4 {
-        let phase: f32 = (time * speed + i as f32 / 4.0).fract();
-        let radius: f32 = 120.0 + 700.0 * (1.0 - phase);
-        canvas.ring(boss.pos, radius, color.with_alpha(phase * if cast.active { 0.9 } else { 0.45 }));
+    let grown: f32 = cast.charge();
+    let fallen: f32 = pull_progress(cast.since_start(), cast.attack.timing().0);
+    let (horizon, reach): (f32, f32) = PULL_SPAN;
+    let (short, long): (f32, f32) = PULL_STRETCH;
+    let along =
+        |radius: f32, turn: f32| -> Vec2 { boss.pos + from_angle(turn + PULL_SPIRAL * (reach / radius).ln()) * radius };
+
+    canvas.blend(Blend::Alpha);
+    canvas.sized(&art.glow, boss.pos, reach * grown, Color::rgba(0.0, 0.0, 0.0, 0.5 * grown));
+    canvas.blend(Blend::Additive);
+    let dust: Color = opaque(boss.kind.stats().color).lerp(Color::WHITE, 0.45);
+    let hot: Color = dust.lerp(Color::WHITE, 0.7);
+    let red: Color = opaque((200, 40, 30));
+    let strength: f32 = 0.35 + 0.65 * grown;
+    canvas.band(boss.pos, (horizon - PIXEL, horizon + PIXEL), hot.with_alpha(0.6 * grown));
+    let sink: f32 = horizon - long;
+    for i in 0..PULL_MOTES {
+        let scatter = |k: f32| -> f32 { ((i as f32 * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs() };
+        let turn: f32 = (i as f32 + scatter(1.0)) / PULL_MOTES as f32 * TAU + fallen * PULL_TURN;
+        let phase: f32 = (scatter(2.0) + fallen).fract();
+        let head: f32 = sink + (reach - sink) * (1.0 - phase * phase);
+        let close: f32 = (1.0 - (head - horizon) / (reach - horizon)).clamp(0.0, 1.0);
+        let tail: f32 = (head + short + (long - short) * close * close).min(reach);
+        let end: f32 = head.max(horizon);
+        if tail <= end {
+            continue;
+        }
+        let left: f32 = (tail - end) / (tail - head);
+        let fade: f32 = (phase / 0.12).min(1.0) * left;
+        let thick: f32 = PIXEL * (2.0 - close).max(1.0);
+        let mut from: Vec2 = along(tail, turn);
+        for k in 1..=PULL_BENDS {
+            let radius: f32 = tail + (end - tail) * k as f32 / PULL_BENDS as f32;
+            let near: f32 = 1.0 - (radius - horizon) / (reach - horizon);
+            let shade: Color = if near < 0.7 {
+                dust.lerp(hot, near / 0.7)
+            } else {
+                hot.lerp(red, (near - 0.7) / 0.3)
+            };
+            let to: Vec2 = along(radius, turn);
+            let lit: f32 = 0.4 + 0.6 * k as f32 / PULL_BENDS as f32;
+            canvas.line(from, to, thick, shade.with_alpha(strength * fade * lit));
+            from = to;
+        }
     }
+}
+
+/// How far dust falling into a boss's pull has come, in falls, `elapsed` into
+/// it: slowly through the warning `lead`, then picking up smoothly.
+fn pull_progress(elapsed: f32, lead: f32) -> f32 {
+    let (slow, fast): (f32, f32) = PULL_PACE;
+    let past: f32 = (elapsed - lead).max(0.0) / PULL_RAMP;
+    let ramped: f32 = if past < 1.0 {
+        PULL_RAMP * (past.powi(3) - past.powi(4) / 2.0)
+    } else {
+        (elapsed - lead) - PULL_RAMP / 2.0
+    };
+    slow * elapsed + (fast - slow) * ramped
 }
 
 /// Draws the lights under the ships: warnings, explosions and auras.
@@ -545,7 +613,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
-        draw_pull(canvas, boss, world.time);
+        draw_pull(canvas, art, boss);
     }
     draw_twins(world, canvas);
     for &(pos, life, _) in &world.embers {

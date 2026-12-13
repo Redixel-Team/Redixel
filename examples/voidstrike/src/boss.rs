@@ -247,6 +247,16 @@ impl Cast {
     }
 
     /// How far along the warning is, from 0 to 1, or 1 once it is over.
+    /// How long it has been going, warning and all, in seconds.
+    pub fn since_start(&self) -> f32 {
+        let (lead, lasting): (f32, f32) = self.attack.timing();
+        if self.active {
+            lead + lasting - self.left
+        } else {
+            lead - self.left
+        }
+    }
+
     pub fn charge(&self) -> f32 {
         let lead: f32 = self.attack.timing().0;
         if self.active || lead <= 0.0 {

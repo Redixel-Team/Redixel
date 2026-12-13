@@ -440,8 +440,8 @@ pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Opt
     }
 }
 
-pub const OPTIONS_COUNT: usize = 5;
-pub const OPTIONS_TOP: f32 = 288.0;
+pub const OPTIONS_COUNT: usize = 6;
+pub const OPTIONS_TOP: f32 = 270.0;
 
 /// What the options menu shows: volumes from 0 to 1, and what is turned on.
 pub struct OptionsView {
@@ -449,6 +449,7 @@ pub struct OptionsView {
     pub effects:   f32,
     pub shake:     bool,
     pub scanlines: bool,
+    pub far:       bool,
 }
 
 pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &OptionsView, time: f32) {
@@ -459,6 +460,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
         percent("EFFECTS", options.effects),
         switch("SCREEN SHAKE", options.shake),
         switch("SCANLINES", options.scanlines),
+        format!("VIEW: {}", if options.far { "FAR" } else { "NEAR" }),
         "BACK".into(),
     ];
 

@@ -451,6 +451,19 @@ fn draw_boss(canvas: &mut Canvas, boss: &Enemy, bounds: Bounds, time: f32) {
     }
 }
 
+/// Where the lines under a wave's name start, and how far apart they are.
+const BANNER_LINES: f32 = 282.0;
+const BANNER_SPACING: f32 = 30.0;
+/// The lowest the hazard stripes under a boss wave's name ever sit.
+const HAZARD_BELOW: f32 = 315.0;
+
+/// Where the hazard stripes under a boss wave's name sit, clear of the `lines`
+/// written under it.
+fn hazard_below(lines: usize) -> f32 {
+    let last: f32 = BANNER_LINES + (lines.max(1) - 1) as f32 * BANNER_SPACING;
+    (last + Style::Small.height() + 4.0 * PIXEL).max(HAZARD_BELOW)
+}
+
 /// Announces the wave as it starts, and celebrates its end.
 fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
     let age: f32 = world.wave_time;
@@ -480,11 +493,19 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
             None => THEMES[theme_of(world.wave)].name.into(),
         };
 
+        let rules: Option<String> = (!world.rules().is_empty()).then(|| rule_names(world.rules()));
+        let risk: Option<(&str, Rgb)> = world.risk_wave.then_some(("RISKY ROUTE: A BOSS JOINS IN", RED));
+        let lines: Vec<(&str, Rgb)> = rules
+            .as_deref()
+            .into_iter()
+            .chain(world.event.name())
+            .map(|w: &str| (w, GOLD))
+            .chain(risk)
+            .collect();
         if boss {
             let blink: f32 = if (age * 5.0).fract() < 0.7 { alpha } else { alpha * 0.4 };
             headline::draw_hazard(canvas, 126.0, age * 90.0, blink);
-            let below: f32 = if world.voyage.is_some() { 345.0 } else { 315.0 };
-            headline::draw_hazard(canvas, below, -age * 90.0, blink);
+            headline::draw_hazard(canvas, hazard_below(lines.len()), -age * 90.0, blink);
         }
         let title: String = if world.wave == FINAL_WAVE && world.voyage.is_none() {
             "FINAL WAVE".into()
@@ -496,15 +517,8 @@ fn draw_banner(canvas: &mut Canvas, world: &World, bounds: Bounds, me: usize) {
             .faded(alpha)
             .draw(canvas, age, world.time);
         headline::draw_rule(canvas, 267.0, color, alpha, (age - 0.25).max(0.0));
-        let rules: Option<String> = (!world.rules().is_empty()).then(|| rule_names(world.rules()));
-        let risk: Option<(&str, Rgb)> = world.risk_wave.then_some(("RISKY ROUTE: A BOSS JOINS IN", RED));
-        let lines = rules
-            .as_deref()
-            .into_iter()
-            .chain(world.event.name())
-            .map(|w: &str| (w, GOLD));
-        for (line, (words, tint)) in lines.chain(risk).enumerate() {
-            let y: f32 = 282.0 + line as f32 * 30.0;
+        for (line, (words, tint)) in lines.into_iter().enumerate() {
+            let y: f32 = BANNER_LINES + line as f32 * BANNER_SPACING;
             canvas.text_centered(words, MID, y, Style::Small, opaque(tint).with_alpha(alpha));
         }
     }
@@ -745,5 +759,20 @@ pub fn draw_scanlines(canvas: &mut Canvas, bounds: Bounds, strength: f32) {
         let row: Vec2 = Vec2::new(bounds.size().x, PIXEL);
         canvas.rect(Vec2::new(bounds.min.x, y), row, Color::rgba(0.0, 0.0, 0.0, strength));
         y += 2.0 * PIXEL;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hazard_stripes_never_cover_the_lines_under_a_boss_wave() {
+        for lines in 0..=4 {
+            let below: f32 = hazard_below(lines);
+            let bottom: f32 = BANNER_LINES + lines.saturating_sub(1) as f32 * BANNER_SPACING + Style::Small.height();
+            assert!(below > bottom, "{lines} lines");
+            assert!(below >= HAZARD_BELOW);
+        }
     }
 }

@@ -9,6 +9,7 @@ use crate::{
     font::Style,
     headline::{self, Headline},
     hud::{DIM, GOLD, GREEN, MENU_SHADE, MID, draw_overlay},
+    stop::{REPAIR_SHARE, Ware},
     upgrade::{Info, Loadout, Upgrade, growth},
     view::{Bounds, Canvas, snapped},
     weapon::WeaponType,
@@ -310,6 +311,23 @@ fn hash(seed: usize) -> f32 {
 
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
+}
+
+/// How big a card is drawn.
+pub const CARD_SIZE: Vec2 = SIZE;
+
+/// Draws what a merchant sells face up from `pos`, raised as far as `raised`
+/// from 0 to 1: a card as it is dealt, or a repair as a card of its own.
+pub fn draw_ware(canvas: &mut Canvas, art: &Art, loadout: &Loadout, ware: Ware, pos: Vec2, (raised, time): (f32, f32)) {
+    let face: Face = match ware {
+        Ware::Card(card) => Face::new(card, art, loadout),
+        Ware::Repair => Face {
+            description: format!("MENDS {}% OF THE HULL", (REPAIR_SHARE * 100.0).round() as u32),
+            ..Face::new(Card::Repair, art, loadout)
+        },
+    };
+    let color: Color = opaque(tier_color(face.tier, time));
+    draw_face(canvas, &face, (snapped(pos), SIZE), color, (true, raised), time);
 }
 
 /// What a card says and shows. Some show two things.

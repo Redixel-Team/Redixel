@@ -59,6 +59,8 @@ pub enum ToHost {
     Vote(usize),
     /// Keeps this relic a boss left.
     Relic(crate::relic::Relic),
+    /// Buys the ware at this place of the stall it was shown.
+    Buy(usize),
 }
 
 /// What the host sends its crew.
@@ -82,6 +84,8 @@ pub enum ToCrew {
     Loadouts(Vec<LoadoutState>),
     /// Cards for this member to pick one of, and whether a relic comes after.
     Deal { cards: Vec<Card>, relics: bool },
+    /// What a merchant shows this seat, to buy any of with its points.
+    Shop(Vec<crate::stop::Ware>),
     /// Where the way on stopped, for those that need every member to choose.
     Stop(crate::stop::Stop),
     /// The ways out of the sector to vote between.
@@ -814,6 +818,16 @@ mod tests {
         }
         let sent: LoadoutState = unpack(&pack(&LoadoutState::from(&world.players[1].loadout))).unwrap();
         assert_eq!(LoadoutState::from(&Loadout::from(&sent)), sent);
+    }
+
+    #[test]
+    fn a_merchant_s_wares_and_a_purchase_cross_the_network_whole() {
+        let mut world: World = busy_crew(2, 1);
+        let wares: Vec<crate::stop::Ware> = world.wares(1);
+        let shown: ToCrew = ToCrew::Shop(wares.clone());
+        assert_eq!(unpack::<ToCrew>(&pack(&shown)), Some(shown));
+        let bought: ToHost = ToHost::Buy(wares.len() - 1);
+        assert_eq!(unpack::<ToHost>(&pack(&bought)), Some(bought));
     }
 
     #[test]

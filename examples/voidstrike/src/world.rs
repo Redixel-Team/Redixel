@@ -26,7 +26,7 @@ use crate::{
     relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
-    stop::Stop,
+    stop::{REPAIR_SHARE, Stop, Ware},
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
 };
@@ -95,10 +95,9 @@ const TETHER_WIDTH: f32 = 28.0;
 const TETHER_DAMAGE: f32 = 80.0;
 
 /// How much of each ship's hull an altar takes, and the most it ever takes in
-/// all; and how many points a merchant's cards cost.
+/// all.
 const ALTAR_TOLL: f32 = 0.2;
 const ALTAR_LIMIT: f32 = 0.6;
-const MERCHANT_PRICE: u32 = 1;
 
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
@@ -924,10 +923,28 @@ impl World {
         }
     }
 
-    /// Takes a point of the ship `pilot` for a merchant's cards, if it has one.
-    pub fn pay_merchant(&mut self, pilot: usize) {
+    /// What a merchant has for the ship of `pilot`: cards from its deck, and a
+    /// repair.
+    pub fn wares(&mut self, pilot: usize) -> Vec<Ware> {
+        let mut wares: Vec<Ware> = self.deal(pilot).into_iter().map(Ware::Card).collect();
+        wares.push(Ware::Repair);
+        wares
+    }
+
+    /// Buys `ware` for the ship of `pilot` with points of its tree, if it has
+    /// enough. Reports whether it did.
+    pub fn buy(&mut self, pilot: usize, ware: Ware) -> bool {
+        let price: u32 = ware.price();
         let loadout: &mut Loadout = &mut self.players[pilot].loadout;
-        loadout.points = loadout.points.saturating_sub(MERCHANT_PRICE);
+        if loadout.points < price {
+            return false;
+        }
+        loadout.points -= price;
+        match ware {
+            Ware::Card(card) => self.play(pilot, card),
+            Ware::Repair => self.heal(pilot, self.players[pilot].loadout.max_health() * REPAIR_SHARE),
+        }
+        true
     }
 
     /// What is different about the current sector.
@@ -3635,9 +3652,25 @@ pub mod tests {
     #[test]
     fn stops_charge_and_pay_what_they_say() {
         let mut world: World = World::new(3, Ship::Vanguard, 1);
-        world.players[0].loadout.points = 2;
-        world.pay_merchant(0);
-        assert_eq!(world.players[0].loadout.points, 1);
+        world.players[0].loadout.points = 4;
+        world.players[0].health = 10.0;
+        let wares: Vec<Ware> = world.wares(0);
+        assert_eq!(wares.last(), Some(&Ware::Repair));
+        assert!(world.buy(0, Ware::Repair));
+        assert_eq!(world.players[0].loadout.points, 3);
+        assert!(world.players[0].health > 10.0);
+        let void: Ware = Ware::Card(Card::Mastery(WeaponType::Plasma));
+        assert_eq!(void.price(), 3);
+        assert!(world.buy(0, void));
+        assert_eq!(world.players[0].loadout.points, 0);
+        assert!(!world.buy(0, Ware::Repair), "nothing is bought without the points");
+        assert_eq!(world.players[0].loadout.points, 0);
+
+        let mut crew: World = World::crew(3, &[Ship::Vanguard, Ship::Phantom], 1);
+        crew.players[1].loadout.points = 1;
+        assert!(!crew.buy(0, Ware::Repair));
+        assert!(crew.buy(1, Ware::Repair));
+        assert_eq!(crew.players[1].loadout.points, 0);
 
         let whole: f32 = world.players[0].loadout.max_health();
         world.sacrifice();

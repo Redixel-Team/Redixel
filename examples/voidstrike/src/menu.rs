@@ -17,6 +17,8 @@ use crate::{
     relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage, roman},
     ship::{Ship, ShipStats},
+    stop::Ware,
+    upgrade::Loadout,
     view::{Bounds, Canvas, surface_size, ui_camera},
     weapon::WeaponType,
     world::{Stats, World},
@@ -91,6 +93,14 @@ impl Menu {
         let turn: i32 =
             i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
         self.run(ctx, dt, count, hovered, turn, 0)
+    }
+
+    /// Runs a merchant's stall of `count` wares, the way out after them.
+    pub fn shop(&mut self, ctx: &dyn GameContext<Action>, dt: f32, count: usize) -> Option<Pick> {
+        let hovered: Option<usize> = ui_cursor(ctx).and_then(|pos: Vec2| ware_at(pos, count));
+        let turn: i32 =
+            i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
+        self.run(ctx, dt, count + 1, hovered, turn, 0)
     }
 
     /// Runs the two ways on from a sector.
@@ -586,6 +596,93 @@ fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, col
             .collect();
         canvas.text(&format!("REVIVED {}", names.join(", ")), Vec2::new(left, y), Style::Fine, light);
     }
+}
+
+/// How far apart a merchant's wares stand and where their tops are, how much a
+/// chosen one rises, and where the way out is and how big.
+const WARE_SPACING: f32 = 300.0;
+const WARE_TOP: f32 = 168.0;
+const WARE_RISE: f32 = 15.0;
+const LEAVE_CENTER: Vec2 = Vec2::new(MID, 651.0);
+const LEAVE_SIZE: Vec2 = Vec2::new(210.0, 42.0);
+
+fn ware_corner(index: usize, count: usize) -> Vec2 {
+    let column: f32 = index as f32 - (count as f32 - 1.0) / 2.0;
+    Vec2::new(MID + column * WARE_SPACING - cards::CARD_SIZE.x / 2.0, WARE_TOP)
+}
+
+/// Which of `count` wares the cursor is on, if any, or `count` for the way out.
+pub fn ware_at(cursor: Vec2, count: usize) -> Option<usize> {
+    let inside =
+        |offset: Vec2, size: Vec2| -> bool { (0.0..size.x).contains(&offset.x) && (0.0..size.y).contains(&offset.y) };
+    (0..count)
+        .find(|&i: &usize| inside(cursor - ware_corner(i, count), cards::CARD_SIZE))
+        .or_else(|| inside(cursor - (LEAVE_CENTER - LEAVE_SIZE / 2.0), LEAVE_SIZE).then_some(count))
+}
+
+/// Draws a merchant's stall: the points there are to spend, each ware face up
+/// with a coin and its price under it, those already bought stamped sold, those
+/// too dear dimmed, and the way out.
+pub fn draw_shop(
+    canvas: &mut Canvas,
+    art: &Art,
+    bounds: Bounds,
+    (wares, sold, lift): (&[Ware], &[bool], &[f32]),
+    loadout: &Loadout,
+    (age, time): (f32, f32),
+) {
+    draw_overlay(canvas, bounds, 0.9);
+    Headline::new("THE MERCHANT", 51.0, Style::Large, GOLD).draw(canvas, age, time);
+    let points: String = match loadout.points {
+        1 => "1 POINT TO SPEND".into(),
+        n => format!("{n} POINTS TO SPEND"),
+    };
+    canvas.text_centered(&points, MID, 129.0, Style::Small, opaque(GOLD));
+
+    let shown: f32 = (age * 3.0).min(1.0);
+    for (i, ware) in wares.iter().enumerate() {
+        let height: f32 = lift.get(i).copied().unwrap_or(0.0);
+        let bob: f32 = (time * 1.8 + i as f32 * 1.3).sin() * 3.0;
+        let rise: f32 = WARE_RISE * height * height * (3.0 - 2.0 * height);
+        let corner: Vec2 = ware_corner(i, wares.len()) + Vec2::Y * (bob - rise + (1.0 - shown) * 60.0);
+        let middle: f32 = corner.x + cards::CARD_SIZE.x / 2.0;
+        let price: u32 = ware.price();
+        let dear: bool = price > loadout.points;
+
+        if sold[i] {
+            canvas.rect(corner, cards::CARD_SIZE, PANEL);
+            canvas.frame(corner, cards::CARD_SIZE, DIM);
+            canvas.text_centered("SOLD", middle, corner.y + cards::CARD_SIZE.y / 2.0 - 12.0, Style::Medium, DIM);
+            continue;
+        }
+        cards::draw_ware(canvas, art, loadout, *ware, corner, (height, time));
+        if dear {
+            canvas.rect(corner, cards::CARD_SIZE, Color::rgba(0.0, 0.0, 0.02, 0.55));
+        }
+        if height > 0.02 {
+            canvas.frame(
+                corner - Vec2::splat(PIXEL),
+                cards::CARD_SIZE + Vec2::splat(2.0 * PIXEL),
+                Color::WHITE.with_alpha(height),
+            );
+        }
+
+        let tag: Vec2 = Vec2::new(middle, ware_corner(i, wares.len()).y + cards::CARD_SIZE.y + 36.0);
+        let ink: Color = if dear { opaque(RED) } else { Color::WHITE };
+        let coin: Vec2 = tag - Vec2::X * 21.0;
+        canvas.disc(coin, 12.0, opaque(GOLD).lerp(Color::BLACK, 0.45));
+        canvas.disc(coin, 9.0, opaque(GOLD));
+        canvas.disc(coin - Vec2::splat(3.0), 3.0, opaque(GOLD).lerp(Color::WHITE, 0.7));
+        canvas.text(&price.to_string(), tag + Vec2::new(-3.0, -12.0), Style::Medium, ink);
+    }
+
+    let leaving: f32 = lift.get(wares.len()).copied().unwrap_or(0.0);
+    let corner: Vec2 = LEAVE_CENTER - LEAVE_SIZE / 2.0;
+    canvas.rect(corner, LEAVE_SIZE, PANEL);
+    canvas.frame(corner, LEAVE_SIZE, DIM.lerp(Color::WHITE, leaving));
+    let words: Color = DIM.lerp(Color::WHITE, 0.4 + 0.6 * leaving);
+    canvas.text_centered("LEAVE", MID, LEAVE_CENTER.y - 9.0, Style::Small, words);
+    canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 699.0, Style::Fine, DIM);
 }
 
 /// How big each relic to choose from is drawn, how far apart, and where.

@@ -1,10 +1,38 @@
 //! Somewhere to stop on the way from one sector to the next, with no fighting.
 
-use crate::common::{Rgb, Rng};
+use crate::{
+    common::{Rgb, Rng},
+    deck::{Card, Tier},
+};
+
+/// How much of a ship's hull a merchant's repair mends.
+pub const REPAIR_SHARE: f32 = 0.4;
+
+/// Something a merchant sells: a card, or a repair of the hull.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Ware {
+    Card(Card),
+    Repair,
+}
+
+impl Ware {
+    /// How many points of the tree it costs: a card as much as its tier is
+    /// rare, a repair one.
+    pub fn price(self) -> u32 {
+        match self {
+            Ware::Card(card) => match card.tier() {
+                Tier::Steel => 1,
+                Tier::Solar => 2,
+                Tier::Void => 3,
+            },
+            Ware::Repair => 1,
+        }
+    }
+}
 
 /// A stop on the way on.
 ///
-/// - `Merchant`: trades a point of the tree for a pick of cards.
+/// - `Merchant`: sells cards and repairs for points of the tree.
 /// - `Workshop`: makes over what is wrong with the weapon carried.
 /// - `Altar`: takes some of the hull for good, for a relic.
 /// - `Risk`: brings another boss into the next wave, for another relic and the
@@ -41,7 +69,7 @@ impl Stop {
 
     pub fn description(self) -> &'static str {
         match self {
-            Stop::Merchant => "A POINT BUYS A PICK OF CARDS",
+            Stop::Merchant => "SPEND POINTS ON CARDS AND REPAIRS",
             Stop::Workshop => "REMAKES YOUR WEAPON'S FLAW",
             Stop::Altar => "A FIFTH OF YOUR HULL FOR A RELIC",
             Stop::Risk => "ONE MORE BOSS, ONE MORE RELIC",

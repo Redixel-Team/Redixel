@@ -27,6 +27,7 @@ pub struct Seat {
     pub seen:   u8,
     pub vote:   Option<usize>,
     pub hand:   Vec<Card>,
+    pub wares:  Vec<Option<crate::stop::Ware>>,
     pub gone:   bool,
 }
 
@@ -40,6 +41,7 @@ impl Seat {
             seen: 0,
             vote: None,
             hand: Vec::new(),
+            wares: Vec::new(),
             gone: false,
         }
     }
@@ -47,6 +49,12 @@ impl Seat {
     /// Whether they still have a say in what happens.
     pub fn aboard(&self) -> bool {
         !self.gone
+    }
+
+    /// The ware at `index` of the stall they were shown, once: a ware already
+    /// bought, or one they were never shown, is none.
+    pub fn take_ware(&mut self, index: usize) -> Option<crate::stop::Ware> {
+        self.wares.get_mut(index).and_then(Option::take)
     }
 }
 
@@ -292,6 +300,15 @@ mod tests {
     use redixel::prelude::Vec2;
 
     use super::*;
+
+    #[test]
+    fn a_seat_buys_each_ware_of_its_stall_once() {
+        let mut seat: Seat = Seat::new(None, Ship::Vanguard);
+        seat.wares = vec![Some(crate::stop::Ware::Repair)];
+        assert_eq!(seat.take_ware(0), Some(crate::stop::Ware::Repair));
+        assert_eq!(seat.take_ware(0), None);
+        assert_eq!(seat.take_ware(5), None);
+    }
     use crate::world::{World, tests::DT};
 
     type Queue = Rc<RefCell<VecDeque<(Option<ClientId>, Vec<u8>)>>>;

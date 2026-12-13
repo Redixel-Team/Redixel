@@ -42,6 +42,10 @@ const TREE_LOCK: f32 = 0.4;
 const BRIEFING_LOCK: f32 = 0.6;
 const END_LOCK: f32 = 0.8;
 
+/// How quickly a merchant's wares rise to the cursor and settle back: the
+/// share of the way left that is covered each second, as an exponent.
+const LIFT_EASE: f32 = 12.0;
+
 /// The glow of the whole map. The interface stays crisp.
 const BLOOM: Bloom = Bloom {
     threshold: 0.5,
@@ -152,6 +156,16 @@ enum Phase {
         relics: Vec<crate::relic::Relic>,
         age:    f32,
     },
+    /// A merchant's stall: its wares, those already bought, how far each of
+    /// them and the way out are lifted towards the cursor, and how long it has
+    /// been open.
+    Shop {
+        menu:  Menu,
+        wares: Vec<crate::stop::Ware>,
+        sold:  Vec<bool>,
+        lift:  Vec<f32>,
+        age:   f32,
+    },
 }
 
 /// What a run flown alone is: the campaign, or AETERNUM beyond it.
@@ -164,6 +178,17 @@ enum Run {
 impl Phase {
     fn title() -> Self {
         Phase::Title(Menu::new(MENU_LOCK))
+    }
+
+    /// A merchant's stall just opened, selling `wares`.
+    pub(crate) fn shop(wares: Vec<crate::stop::Ware>) -> Self {
+        Phase::Shop {
+            menu: Menu::new(0.0),
+            sold: vec![false; wares.len()],
+            lift: vec![0.0; wares.len() + 1],
+            wares,
+            age: 0.0,
+        }
     }
 
     fn hangar(run: Run) -> Self {
@@ -406,6 +431,13 @@ impl Voidstrike {
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
             Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
             Phase::Relics { menu, relics, age } => self.run_relics(menu, (relics, age), ctx, dt, back),
+            Phase::Shop {
+                menu,
+                wares,
+                sold,
+                lift,
+                age,
+            } => self.run_shop(menu, (wares, sold, lift, age), ctx, dt, back),
         }
     }
 
@@ -751,6 +783,49 @@ impl Voidstrike {
         if back { Phase::paused(stay) } else { stay }
     }
 
+    /// Runs a merchant's stall: buys what is chosen, if there are the points for
+    /// it, until the way out is.
+    fn run_shop(
+        &mut self,
+        mut menu: Menu,
+        (wares, mut sold, mut lift, age): (Vec<crate::stop::Ware>, Vec<bool>, Vec<f32>, f32),
+        ctx: &mut dyn GameContext<Action>,
+        dt: f32,
+        back: bool,
+    ) -> Phase {
+        self.world.settle(dt);
+        let before: usize = menu.selected;
+        let pick: Option<Pick> = menu.shop(ctx, dt, wares.len());
+        if menu.selected != before {
+            self.sound(ctx, Sfx::Move, 0.4);
+        }
+        if let Some(pick) = pick.filter(|p: &Pick| p.pressed) {
+            let Some(&ware) = wares.get(pick.item) else {
+                self.sound(ctx, Sfx::Select, 0.5);
+                return Phase::between_waves();
+            };
+            if !sold[pick.item] && self.world.buy(self.me, ware) {
+                sold[pick.item] = true;
+                self.ask_buy(ctx, pick.item);
+                self.share_loadouts(ctx);
+                let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
+                self.world.fx.spawn_ring(pos, 120.0, color);
+                self.sound(ctx, Sfx::Upgrade, 0.8);
+            } else {
+                self.sound(ctx, Sfx::Block, 0.5);
+            }
+        }
+        lift_towards(&mut lift, menu.selected, dt);
+        let stay: Phase = Phase::Shop {
+            menu,
+            wares,
+            sold,
+            lift,
+            age: age + dt,
+        };
+        if back { Phase::paused(stay) } else { stay }
+    }
+
     fn play_card(&mut self, card: Card) {
         self.world.play(self.me, card);
         let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
@@ -810,17 +885,10 @@ impl Voidstrike {
             Some(Stop::Workshop) => self.world.rework(),
             Some(Stop::Risk) => self.world.risky = true,
             Some(Stop::Merchant) => {
-                for pilot in 0..self.world.players.len() {
-                    self.world.pay_merchant(pilot);
-                }
                 self.world.relic_due = false;
-                self.share_loadouts(ctx);
-                self.deal_crew(ctx);
+                self.open_shops(ctx);
                 self.sound(ctx, Sfx::Deal, 0.6);
-                return Phase::Cards {
-                    menu:  Menu::new(0.0),
-                    table: Table::new(self.world.deal(self.me)),
-                };
+                return Phase::shop(self.world.wares(self.me));
             }
             Some(Stop::Altar) => {
                 self.world.sacrifice();
@@ -1021,6 +1089,12 @@ impl Voidstrike {
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
             Phase::Relics { menu, relics, age } => {
                 menu::draw_relics(canvas, art, bounds, (menu, relics), (*age, time));
+            }
+            Phase::Shop {
+                wares, sold, lift, age, ..
+            } => {
+                let loadout: &Loadout = &world.players[self.me].loadout;
+                menu::draw_shop(canvas, art, bounds, (wares, sold, lift), loadout, (*age, time));
             }
             Phase::Overture { age } => beyond::draw_overture(canvas, bounds, *age, time),
             Phase::Briefing { age } => {
@@ -1238,5 +1312,15 @@ impl Game for Voidstrike {
         if self.scanlines {
             hud::draw_scanlines(&mut canvas, frame.bounds, SCANLINES);
         }
+    }
+}
+
+/// Eases a merchant's wares towards the cursor: the `selected` one rises to a
+/// full lift of one, and every other settles back to none.
+fn lift_towards(lift: &mut [f32], selected: usize, dt: f32) {
+    let ease: f32 = 1.0 - (-dt * LIFT_EASE).exp();
+    for (i, height) in lift.iter_mut().enumerate() {
+        let wanted: f32 = if selected == i { 1.0 } else { 0.0 };
+        *height += (wanted - *height) * ease;
     }
 }

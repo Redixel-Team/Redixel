@@ -488,6 +488,19 @@ impl Voidstrike {
         }
     }
 
+    /// Opens, on the host, a merchant's stall for every member of the crew,
+    /// keeping what each is shown so that it can buy nothing else.
+    pub(super) fn open_shops(&mut self, ctx: &mut dyn GameContext<Action>) {
+        let seats: usize = self.host_link().map_or(0, |h: &mut Host| h.seats.len());
+        for seat in 1..seats {
+            let wares: Vec<crate::stop::Ware> = self.world.wares(seat);
+            if let Some(Link::Host(host)) = &mut self.link {
+                host.seats[seat].wares = wares.iter().copied().map(Some).collect();
+                host.send(ctx.network(), seat, &ToCrew::Shop(wares));
+            }
+        }
+    }
+
     /// Takes in, on the host, what the crew asked for: cards, upgrades, whether
     /// they are ready, and their votes. Gone members' ships stay wrecked.
     pub(super) fn hear_crew(&mut self, ctx: &mut dyn GameContext<Action>) {
@@ -510,6 +523,12 @@ impl Voidstrike {
                 }
                 ToHost::Relic(relic) => {
                     changed |= self.world.take_relic(seat, relic);
+                }
+                ToHost::Buy(index) => {
+                    let ware: Option<crate::stop::Ware> = host.seats[seat].take_ware(index);
+                    if let Some(ware) = ware {
+                        changed |= self.world.buy(seat, ware);
+                    }
                 }
                 ToHost::Ready(ready) => host.seats[seat].ready = ready,
                 ToHost::Vote(way) => {
@@ -607,6 +626,7 @@ impl Voidstrike {
                 }
             }
             ToCrew::Stop(_) => phase,
+            ToCrew::Shop(wares) => Phase::shop(wares),
             ToCrew::Deal { cards, relics } => {
                 self.world.relic_due = relics;
                 self.sound(ctx, Sfx::Deal, 0.6);
@@ -727,6 +747,10 @@ impl Voidstrike {
     }
 
     /// Keeps a relic, here and on the host.
+    pub(super) fn ask_buy(&mut self, ctx: &mut dyn GameContext<Action>, index: usize) {
+        self.ask(ctx, &ToHost::Buy(index));
+    }
+
     pub(super) fn ask_relic(&mut self, ctx: &mut dyn GameContext<Action>, relic: crate::relic::Relic) {
         self.ask(ctx, &ToHost::Relic(relic));
     }

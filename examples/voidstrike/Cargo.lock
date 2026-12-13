@@ -2190,6 +2190,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "env_logger",
+ "js-sys",
  "log",
  "redixel-core",
  "redixel-math",
@@ -2255,11 +2256,15 @@ dependencies = [
 name = "redixel-platform"
 version = "0.6.0"
 dependencies = [
+ "js-sys",
  "libc",
  "log",
+ "objc2",
+ "objc2-ui-kit",
  "redixel-core",
  "redixel-math",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "winit",
 ]
@@ -2301,6 +2306,7 @@ version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "image",
+ "js-sys",
  "log",
  "pollster",
  "redixel-audio",

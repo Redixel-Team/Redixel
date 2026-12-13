@@ -1440,6 +1440,7 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "env_logger",
+ "js-sys",
  "log",
  "redixel-core",
  "redixel-math",
@@ -1520,6 +1521,7 @@ version = "0.6.0"
 dependencies = [
  "ab_glyph",
  "image",
+ "js-sys",
  "log",
  "pollster",
  "redixel-core",

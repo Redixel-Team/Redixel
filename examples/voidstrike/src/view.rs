@@ -305,13 +305,29 @@ impl<'a> Canvas<'a> {
     /// `glows` come in. `seed` sets things apart that glow side by side. Draw it
     /// with additive blending.
     pub fn halo(&mut self, glows: &[Sprite], center: Vec2, size: f32, color: Color, (time, seed): (f32, f32)) {
+        self.halo_in(glows, center, (size, f32::INFINITY), color, (time, seed));
+    }
+
+    /// Draws a [`halo`](Self::halo) whose light never reaches further than
+    /// `room` from its middle, for one that sits inside something: its heart
+    /// swells no further, and its ripple spreads only as far.
+    pub fn halo_in(
+        &mut self,
+        glows: &[Sprite],
+        center: Vec2,
+        (size, room): (f32, f32),
+        color: Color,
+        (time, seed): (f32, f32),
+    ) {
         let scale: f32 = 1.0;
+        let widest: f32 = 2.0 * room / GLOW_LIT;
         let beat: f32 = (time * 2.6 + seed).sin();
-        let heart: f32 = size * (1.0 + 0.2 * beat);
+        let heart: f32 = (size * (1.0 + 0.2 * beat)).min(widest);
         self.sized_in(glows, center, (heart, scale), color.with_alpha(color.a * (0.7 + 0.3 * beat)));
         let spread: f32 = (time * 0.55 + seed * 0.37).fract();
         let fading: f32 = (1.0 - spread) * (1.0 - spread);
-        let ripple: f32 = size * (0.8 + (HALO_REACH - 0.8) * spread);
+        let (first, last): (f32, f32) = ((0.8 * size).min(widest), (HALO_REACH * size).min(widest));
+        let ripple: f32 = first + (last - first) * spread;
         self.sized_in(glows, center, (ripple, scale), color.with_alpha(color.a * 0.6 * fading));
     }
 
@@ -439,6 +455,8 @@ impl<'a> Canvas<'a> {
 
 /// How much further than its size a halo's ripple spreads.
 const HALO_REACH: f32 = 1.6;
+/// How far out from its middle a glow is lit, as a share of half its size.
+const GLOW_LIT: f32 = 0.75;
 
 /// How many times their own size the largest of `sizes` must be drawn for it to
 /// be `size` across, at least once, so that it is always whole pixels of it.

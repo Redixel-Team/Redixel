@@ -249,10 +249,10 @@ fn draw_route(
     );
 
     canvas.blend(Blend::Additive);
-    canvas.halo(
+    canvas.halo_in(
         &art.glow,
         gate,
-        260.0,
+        (260.0, gate.y - pos.y - 3.0 * PIXEL),
         color.with_alpha(if lit { 0.7 } else { 0.3 }),
         (time, middle),
     );
@@ -326,10 +326,10 @@ fn draw_stopover(canvas: &mut Canvas, art: &Art, sector: &Sector, (pos, lit): (V
         },
     );
     canvas.blend(Blend::Additive);
-    canvas.halo(
+    canvas.halo_in(
         &art.glow,
         gate,
-        290.0,
+        (290.0, gate.y - pos.y - 3.0 * PIXEL),
         color.with_alpha(if lit { 0.6 } else { 0.25 }),
         (time, middle),
     );

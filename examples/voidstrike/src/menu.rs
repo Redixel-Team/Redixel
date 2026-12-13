@@ -689,6 +689,9 @@ pub fn draw_shop(
 const RELIC_SIZE: Vec2 = Vec2::new(360.0, 270.0);
 const RELIC_SPACING: f32 = 420.0;
 const RELIC_TOP: f32 = 210.0;
+/// How tall the beam of light over each relic's pedestal is, so that it stops
+/// short of the words above.
+const SHAFT_HEIGHT: f32 = 64.0 * PIXEL;
 
 fn relic_corner(index: usize, count: usize) -> Vec2 {
     let column: f32 = index as f32 - (count as f32 - 1.0) / 2.0;
@@ -729,7 +732,8 @@ pub fn draw_relics(
         canvas.blend(Blend::Additive);
         let light: f32 = 0.07 + (0.15 + 0.06 * (time * 3.0).sin()) * height;
         let shaft: Color = opaque(tint).lerp(Color::WHITE, 0.5).with_alpha(light * shown);
-        canvas.image(&art.shaft, stand - Vec2::Y * (art.shaft.size.y / 2.0), 1.0, shaft);
+        let beam: Vec2 = Vec2::new(art.shaft.size.x, SHAFT_HEIGHT);
+        canvas.image_at(&art.shaft, stand - Vec2::new(beam.x / 2.0, beam.y), beam, shaft);
         let glow: f32 = 0.4 + 0.6 * height;
         canvas.halo(
             &art.glow,
@@ -798,7 +802,14 @@ pub fn draw_held_relics(canvas: &mut Canvas, art: &Art, relics: &[Relic], time: 
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
         let icon: Vec2 = Vec2::new(left + 36.0, top + 30.0);
         canvas.blend(Blend::Additive);
-        canvas.halo(&art.glow, icon, 80.0, opaque(tint).with_alpha(0.3), (time, i as f32 * 1.7));
+        let room: f32 = HELD_SPACING / 2.0;
+        canvas.halo_in(
+            &art.glow,
+            icon,
+            (80.0, room),
+            opaque(tint).with_alpha(0.3),
+            (time, i as f32 * 1.7),
+        );
         canvas.blend(Blend::Alpha);
         canvas.image(art.relic(*relic, time + i as f32 * 0.4, true), icon, 1.0, Color::WHITE);
         canvas.text(relic.name(), Vec2::new(left + 84.0, top + 8.0), Style::Fine, opaque(tint));

@@ -709,7 +709,7 @@ pub fn draw_relics(
     canvas: &mut Canvas,
     art: &Art,
     bounds: Bounds,
-    (menu, relics): (&Menu, &[Relic]),
+    (relics, lift): (&[Relic], &[f32]),
     (age, time): (f32, f32),
 ) {
     draw_overlay(canvas, bounds, 0.9);
@@ -717,19 +717,20 @@ pub fn draw_relics(
     let shown: f32 = (age * 2.5).min(1.0);
     for (i, relic) in relics.iter().enumerate() {
         let corner: Vec2 = relic_corner(i, relics.len());
-        let chosen: bool = menu.selected == i;
+        let height: f32 = lift.get(i).copied().unwrap_or(0.0);
+        let chosen: bool = height > 0.5;
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
         let middle: f32 = corner.x + RELIC_SIZE.x / 2.0;
         let stand: Vec2 = Vec2::new(middle, corner.y + 190.0);
-        let raised: f32 = if chosen { 22.0 } else { 0.0 };
+        let raised: f32 = 22.0 * height * height * (3.0 - 2.0 * height);
         let bob: f32 = (time * 2.0 + i as f32 * 1.7).sin() * 6.0;
         let float: Vec2 = Vec2::new(middle, corner.y + 92.0 - raised + bob - (1.0 - shown) * 40.0);
 
         canvas.blend(Blend::Additive);
-        let light: f32 = if chosen { 0.22 + 0.06 * (time * 3.0).sin() } else { 0.07 };
+        let light: f32 = 0.07 + (0.15 + 0.06 * (time * 3.0).sin()) * height;
         let shaft: Color = opaque(tint).lerp(Color::WHITE, 0.5).with_alpha(light * shown);
         canvas.image(&art.shaft, stand - Vec2::Y * (art.shaft.size.y / 2.0), 1.0, shaft);
-        let glow: f32 = if chosen { 1.0 } else { 0.4 };
+        let glow: f32 = 0.4 + 0.6 * height;
         canvas.halo(
             &art.glow,
             float,
@@ -737,51 +738,43 @@ pub fn draw_relics(
             opaque(tint).with_alpha(0.35 * glow * shown),
             (time, i as f32),
         );
-        if chosen {
-            draw_orbit(canvas, art, (float, tint), time, false);
+        if height > 0.02 {
+            draw_orbit(canvas, art, (float, tint), time, (false, height));
             for k in 0..8 {
                 let rise: f32 = (time * 0.35 + k as f32 * 0.37).fract();
                 let mote: Vec2 = Vec2::new(middle + ((k as f32 * 2.3).sin() * 40.0), stand.y - rise * 170.0);
-                canvas.square(mote, PIXEL, Color::rgba(1.0, 0.95, 0.75, (1.0 - rise) * 0.8));
+                canvas.square(mote, PIXEL, Color::rgba(1.0, 0.95, 0.75, (1.0 - rise) * 0.8 * height));
             }
         }
         canvas.blend(Blend::Alpha);
         canvas.image(&art.pedestal, stand, 1.0, Color::WHITE.with_alpha(shown));
         canvas.image(art.relic(*relic, time, chosen), float, 2.0, Color::WHITE.with_alpha(shown));
-        if chosen {
+        if height > 0.02 {
             canvas.blend(Blend::Additive);
-            draw_orbit(canvas, art, (float, tint), time, true);
+            draw_orbit(canvas, art, (float, tint), time, (true, height));
             canvas.blend(Blend::Alpha);
         }
 
-        let name: Color = if chosen {
-            opaque(tint)
-        } else {
-            opaque(tint).lerp(Color::BLACK, 0.4)
-        };
+        let name: Color = opaque(tint).lerp(Color::BLACK, 0.4 * (1.0 - height));
         canvas.text_centered(relic.name(), middle, corner.y + 232.0, Style::Medium, name);
         let owner: &str = relic.ship().map_or("ANY SHIP", Ship::name);
         canvas.text_centered(owner, middle, corner.y + 280.0, Style::Fine, DIM.lerp(Color::WHITE, 0.4));
-        let words: Color = if chosen {
-            Color::WHITE
-        } else {
-            DIM.lerp(Color::WHITE, 0.5)
-        };
+        let words: Color = DIM.lerp(Color::WHITE, 0.5 + 0.5 * height);
         canvas.text_centered(relic.description(), middle, corner.y + 304.0, Style::Fine, words);
     }
     canvas.text_centered("A AND D, OR CLICK, TO CHOOSE ONE", MID, 560.0, Style::Fine, DIM);
 }
 
 /// Draws the half of the sparks circling a chosen relic that is in `front` of
-/// it, or the half behind it.
-fn draw_orbit(canvas: &mut Canvas, art: &Art, (center, tint): (Vec2, Rgb), time: f32, front: bool) {
+/// it, or the half behind it, as `strong` as the relic is lifted.
+fn draw_orbit(canvas: &mut Canvas, art: &Art, (center, tint): (Vec2, Rgb), time: f32, (front, strong): (bool, f32)) {
     for k in 0..10 {
         let spin: f32 = time * 1.6 + k as f32 * std::f32::consts::TAU / 10.0;
         if (spin.sin() >= 0.0) != front {
             continue;
         }
         let orbit: Vec2 = center + Vec2::new(spin.cos() * 70.0, spin.sin() * 22.0);
-        canvas.sized(&art.glow, orbit, 20.0, opaque(tint).lerp(Color::WHITE, 0.4));
+        canvas.sized(&art.glow, orbit, 20.0, opaque(tint).lerp(Color::WHITE, 0.4).with_alpha(strong));
     }
 }
 

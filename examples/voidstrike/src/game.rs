@@ -42,8 +42,9 @@ const TREE_LOCK: f32 = 0.4;
 const BRIEFING_LOCK: f32 = 0.6;
 const END_LOCK: f32 = 0.8;
 
-/// How quickly a merchant's wares rise to the cursor and settle back: the
-/// share of the way left that is covered each second, as an exponent.
+/// How quickly what is on offer, a merchant's wares or relics, rises to the
+/// cursor and settles back: the share of the way left that is covered each
+/// second, as an exponent.
 const LIFT_EASE: f32 = 12.0;
 
 /// The glow of the whole map. The interface stays crisp.
@@ -151,9 +152,12 @@ enum Phase {
         record: bool,
         age:    f32,
     },
+    /// Relics to choose one of, how far each is lifted towards the cursor, and
+    /// how long they have been shown.
     Relics {
         menu:   Menu,
         relics: Vec<crate::relic::Relic>,
+        lift:   Vec<f32>,
         age:    f32,
     },
     /// A merchant's stall: its wares, those already bought, how far each of
@@ -178,6 +182,16 @@ enum Run {
 impl Phase {
     fn title() -> Self {
         Phase::Title(Menu::new(MENU_LOCK))
+    }
+
+    /// `relics` just offered, to choose one of.
+    pub(crate) fn relics(relics: Vec<crate::relic::Relic>) -> Self {
+        Phase::Relics {
+            menu: Menu::new(CARD_LOCK),
+            lift: vec![0.0; relics.len()],
+            relics,
+            age: 0.0,
+        }
     }
 
     /// A merchant's stall just opened, selling `wares`.
@@ -430,7 +444,12 @@ impl Voidstrike {
             Phase::Paused { menu, resume } => self.run_pause(menu, resume, ctx, dt, back),
             Phase::Options { menu, back: under } => self.run_options(menu, under, ctx, dt, back),
             Phase::Ended { menu, won, record, age } => self.run_end(menu, (won, record, age), ctx, dt, back),
-            Phase::Relics { menu, relics, age } => self.run_relics(menu, (relics, age), ctx, dt, back),
+            Phase::Relics {
+                menu,
+                relics,
+                lift,
+                age,
+            } => self.run_relics(menu, (relics, lift, age), ctx, dt, back),
             Phase::Shop {
                 menu,
                 wares,
@@ -686,11 +705,7 @@ impl Voidstrike {
                 let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
                 if !relics.is_empty() {
                     self.sound(ctx, Sfx::Reveal, 0.7);
-                    return Phase::Relics {
-                        menu: Menu::new(CARD_LOCK),
-                        relics,
-                        age: 0.0,
-                    };
+                    return Phase::relics(relics);
                 }
             }
             return Phase::between_waves();
@@ -755,7 +770,7 @@ impl Voidstrike {
     fn run_relics(
         &mut self,
         mut menu: Menu,
-        (relics, age): (Vec<crate::relic::Relic>, f32),
+        (relics, mut lift, age): (Vec<crate::relic::Relic>, Vec<f32>, f32),
         ctx: &mut dyn GameContext<Action>,
         dt: f32,
         back: bool,
@@ -775,9 +790,11 @@ impl Voidstrike {
             self.sound(ctx, Sfx::Upgrade, 0.8);
             return Phase::between_waves();
         }
+        lift_towards(&mut lift, menu.selected, dt);
         let stay: Phase = Phase::Relics {
             menu,
             relics,
+            lift,
             age: age + dt,
         };
         if back { Phase::paused(stay) } else { stay }
@@ -897,11 +914,7 @@ impl Voidstrike {
                 let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
                 if !relics.is_empty() {
                     self.sound(ctx, Sfx::Reveal, 0.7);
-                    return Phase::Relics {
-                        menu: Menu::new(CARD_LOCK),
-                        relics,
-                        age: 0.0,
-                    };
+                    return Phase::relics(relics);
                 }
             }
             None => {}
@@ -1087,8 +1100,8 @@ impl Voidstrike {
                 }
             }
             Phase::Hangar { menu, .. } => menu::draw_hangar(canvas, art, bounds, menu, time),
-            Phase::Relics { menu, relics, age } => {
-                menu::draw_relics(canvas, art, bounds, (menu, relics), (*age, time));
+            Phase::Relics { relics, lift, age, .. } => {
+                menu::draw_relics(canvas, art, bounds, (relics, lift), (*age, time));
             }
             Phase::Shop {
                 wares, sold, lift, age, ..
@@ -1315,7 +1328,7 @@ impl Game for Voidstrike {
     }
 }
 
-/// Eases a merchant's wares towards the cursor: the `selected` one rises to a
+/// Eases what is on offer towards the cursor: the `selected` one rises to a
 /// full lift of one, and every other settles back to none.
 fn lift_towards(lift: &mut [f32], selected: usize, dt: f32) {
     let ease: f32 = 1.0 - (-dt * LIFT_EASE).exp();

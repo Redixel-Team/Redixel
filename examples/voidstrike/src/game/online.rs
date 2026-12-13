@@ -619,11 +619,7 @@ impl Voidstrike {
             }
             ToCrew::Stop(crate::stop::Stop::Altar) => {
                 let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
-                Phase::Relics {
-                    menu: Menu::new(super::CARD_LOCK),
-                    relics,
-                    age: 0.0,
-                }
+                Phase::relics(relics)
             }
             ToCrew::Stop(_) => phase,
             ToCrew::Shop(wares) => Phase::shop(wares),

@@ -131,6 +131,9 @@ const PULL_REACH: f32 = 900.0;
 const PULL_SPEED: f32 = 300.0;
 const PULL_BLAST: f32 = 170.0;
 const PULL_DAMAGE: f32 = 22.0;
+/// How much further than its blow the shockwave of a boss's pull reaches, in the
+/// boss's own color, and how long it takes to fade.
+const PULL_BURST: (f32, f32) = (2.4, 0.8);
 /// How hard a cataclysm hits a ship caught outside the safe spots.
 const CATACLYSM_DAMAGE: f32 = 55.0;
 /// How close to a jet of plasma a ship gets burnt, and how badly each time.
@@ -2974,13 +2977,23 @@ impl World {
                 self.cue(Cue::BossBreak);
             }
             Attack::Pull => {
+                let color: Rgb = self
+                    .enemies
+                    .iter()
+                    .find(|e: &&Enemy| e.id == id)
+                    .map_or(DUST, |e: &Enemy| e.kind.stats().color);
+                let (reach, life): (f32, f32) = PULL_BURST;
                 self.fx.spawn_glare(0.3);
+                self.fx.add_shake(14.0);
+                self.fx.spawn_wave(pos, PULL_BLAST * reach, life, color);
+                self.fx
+                    .spawn_explosion(pos, Size::Huge, Burn::Fire, color, pos.x * 0.37 + pos.y * 0.71);
                 self.blasts.push(Blast {
                     pos,
                     radius: PULL_BLAST,
                     enemy_damage: 0.0,
                     player_damage: PULL_DAMAGE,
-                    color: (190, 140, 255),
+                    color,
                     owner: None,
                     burn: Burn::Fire,
                     weapon: None,

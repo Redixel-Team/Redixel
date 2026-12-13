@@ -128,7 +128,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_enemy(world, canvas, art, husk);
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, art, cloud, world.time);
+        draw_cloud(canvas, cloud, world.time);
     }
     for shell in &world.shells {
         draw_shell(canvas, shell);
@@ -144,7 +144,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     for asteroid in &world.asteroids {
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
     }
-    world.fx.draw_matter(canvas, art);
+    world.fx.draw_matter(canvas);
     if dark {
         draw_darkness(canvas, art, world.players[me].pos, view, visible);
         draw_lights(world, canvas, art, me);
@@ -404,9 +404,9 @@ fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     }
 }
 
-/// Draws a boss's smog: dithered puffs, lit from above, swelling out from where
+/// Draws a boss's smog: lumpy puffs, lit from above, swelling out from where
 /// its canister burst, drifting around inside it, thinning out at the end.
-fn draw_cloud(canvas: &mut Canvas, art: &Art, cloud: &Cloud, time: f32) {
+fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
     const PUFFS: usize = 16;
     const SWELL: f32 = 0.7;
     let fade: f32 = (cloud.life / 0.8).min(1.0);
@@ -418,9 +418,7 @@ fn draw_cloud(canvas: &mut Canvas, art: &Art, cloud: &Cloud, time: f32) {
         let away: f32 = radius * (0.2 + 0.7 * (own * 1.7).fract());
         let size: f32 = radius * (0.25 + 0.15 * (own * 2.3).fract());
         let pos: Vec2 = cloud.pos + from_angle(angle) * away;
-        canvas.sized(&art.glow, pos, size * 2.7, Color::rgba(0.16, 0.3, 0.14, 0.67 * fade));
-        let top: Vec2 = pos + Vec2::new(-0.2, -0.3) * size;
-        canvas.sized(&art.glow, top, size * 1.6, Color::rgba(0.3, 0.48, 0.26, 0.48 * fade));
+        crate::effects::draw_puff(canvas, (pos, size * 0.85), Color::rgba(0.2, 0.38, 0.18, 0.3 * fade), own);
     }
     canvas.ring(cloud.pos, radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
 }

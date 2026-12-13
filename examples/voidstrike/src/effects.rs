@@ -854,19 +854,20 @@ impl Effects {
     }
 
     /// Draws what is solid of explosions, over the ships: chunks and smoke.
-    pub fn draw_matter(&self, canvas: &mut Canvas, art: &Art) {
+    pub fn draw_matter(&self, canvas: &mut Canvas) {
         for d in &self.debris {
             let alpha: f32 = (d.life / (d.max_life * 0.3)).min(1.0);
             canvas.line(d.pos - d.vel * 0.04, d.pos, d.size * 0.5, d.color.with_alpha(alpha * 0.6));
             canvas.square(d.pos, d.size, d.color.with_alpha(alpha));
         }
         for puff in self.smoke.iter().filter(|s: &&Smoke| !s.glows) {
-            let thick: f32 = puff.color.a * puff.life / puff.max_life;
-            let (r, top): (f32, Vec2) = (puff.radius, Vec2::new(-0.2, -0.3) * puff.radius);
-            let body: Color = puff.color.lerp(Color::BLACK, 0.3).with_alpha((thick * 2.8).min(1.0));
-            canvas.sized(&art.glow, puff.pos, r * 3.6, body);
-            let lit: Color = puff.color.lerp(Color::WHITE, 0.2).with_alpha((thick * 2.0).min(1.0));
-            canvas.sized(&art.glow, puff.pos + top, r * 2.2, lit);
+            let left: f32 = puff.life / puff.max_life;
+            draw_puff(
+                canvas,
+                (puff.pos, puff.radius),
+                puff.color.with_alpha(puff.color.a * left),
+                puff.max_life,
+            );
         }
     }
 
@@ -904,6 +905,19 @@ fn bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
             along + side * kink
         })
         .collect()
+}
+
+/// Draws a puff of smoke `color`, `radius` across about `pos`, as a few lumps
+/// of it, darker at the bottom and lit from above. `seed` sets the way the lumps
+/// lie.
+pub fn draw_puff(canvas: &mut Canvas, (pos, radius): (Vec2, f32), color: Color, seed: f32) {
+    let deep: Color = color.lerp(Color::BLACK, 0.35).with_alpha(color.a);
+    let lump: Vec2 = from_angle(seed * 91.7) * radius * 0.45;
+    canvas.disc(pos + lump, radius * 0.75, deep);
+    canvas.disc(pos - lump, radius * 0.8, deep);
+    canvas.disc(pos, radius, color);
+    let lit: Color = color.lerp(Color::WHITE, 0.25).with_alpha(color.a * 0.7);
+    canvas.disc(pos + Vec2::new(-0.25, -0.3) * radius, radius * 0.55, lit);
 }
 
 /// Draws a shockwave's front all the way round, and a fainter echo just behind

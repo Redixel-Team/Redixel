@@ -341,8 +341,8 @@ impl Effects {
         };
 
         let (glare, chunk, haze): (Rgb, Rgb, Option<(Rgb, f32)>) = match burn {
-            Burn::Fire => (FIRE[0], (70, 60, 55), Some(((60, 55, 55), 0.35))),
-            Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.3))),
+            Burn::Fire => (FIRE[0], (70, 60, 55), Some(((60, 55, 55), 0.56))),
+            Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.48))),
             Burn::Goo => (lighter(color), darker(color), None),
         };
         self.flashes.push(Flash {
@@ -403,7 +403,7 @@ impl Effects {
             });
         }
         if let Some((shade, alpha)) = haze {
-            for _ in 0..size.pick([1, 2, 4, 8]) {
+            for _ in 0..size.pick([2, 4, 8, 16]) {
                 let life: f32 = 0.8 + 0.6 * roll();
                 let away: Vec2 = from_angle(roll() * TAU) * (20.0 + 30.0 * roll()) * scale.sqrt();
                 self.smoke.push(Smoke {
@@ -694,15 +694,19 @@ impl Effects {
     }
 
     /// Draws what is solid of explosions, over the ships: chunks and smoke.
-    pub fn draw_matter(&self, canvas: &mut Canvas) {
+    pub fn draw_matter(&self, canvas: &mut Canvas, art: &Art) {
         for d in &self.debris {
             let alpha: f32 = (d.life / (d.max_life * 0.3)).min(1.0);
             canvas.line(d.pos - d.vel * 0.04, d.pos, d.size * 0.5, d.color.with_alpha(alpha * 0.6));
             canvas.square(d.pos, d.size, d.color.with_alpha(alpha));
         }
         for puff in self.smoke.iter().filter(|s: &&Smoke| !s.glows) {
-            let left: f32 = puff.life / puff.max_life;
-            canvas.disc(puff.pos, puff.radius, puff.color.with_alpha(puff.color.a * left));
+            let thick: f32 = puff.color.a * puff.life / puff.max_life;
+            let (r, top): (f32, Vec2) = (puff.radius, Vec2::new(-0.2, -0.3) * puff.radius);
+            let body: Color = puff.color.lerp(Color::BLACK, 0.3).with_alpha((thick * 2.8).min(1.0));
+            canvas.sized(&art.glow, puff.pos, r * 3.6, body);
+            let lit: Color = puff.color.lerp(Color::WHITE, 0.2).with_alpha((thick * 2.0).min(1.0));
+            canvas.sized(&art.glow, puff.pos + top, r * 2.2, lit);
         }
     }
 

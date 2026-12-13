@@ -75,3 +75,7 @@ cargo apk build --manifest-path examples/shooter/Cargo.toml --lib
 ```
 
 _The generated `.apk` will be located at `examples/shooter/target/debug/apk/shooter.apk`. You can transfer this file to your device and install it directly._
+
+## Keeping the screen on
+
+A device left untouched dims its screen, locks and suspends the game. A game that should stay on, such as one being watched or one hosting a match, asks for it with `GameContext::set_keep_screen_on(true)` and turns it off the same way. It is off by default. On Android it sets `KEEP_SCREEN_ON` on the activity's window.

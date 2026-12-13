@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use redixel::prelude::{Color, Vec2};
 
@@ -88,6 +88,16 @@ struct Beam {
     color: Color,
 }
 
+/// Lightning come down from the sky onto `pos`, out of `top`, striking a few
+/// times over before it is gone.
+struct SkyBolt {
+    pos:   Vec2,
+    top:   Vec2,
+    life:  f32,
+    seed:  f32,
+    color: Color,
+}
+
 /// A few letters floating up.
 struct Popup {
     pos:   Vec2,
@@ -102,6 +112,16 @@ const BEAM_LIFE: f32 = 0.2;
 /// How far apart the kinks of a bolt of lightning are, and how far aside they go.
 const BOLT_STEP: f32 = 30.0;
 const BOLT_KINK: f32 = 13.0;
+/// How long lightning from the sky lasts, and when within that each of its
+/// strokes flashes.
+const SKY_LIFE: f32 = 0.55;
+const SKY_STROKES: [(f32, f32); 3] = [(0.0, 0.09), (0.16, 0.22), (0.3, 0.35)];
+/// How high above where it strikes lightning from the sky comes from, how far
+/// aside it starts, in how many kinks it comes down, and how far aside they go.
+const SKY_HEIGHT: f32 = 860.0;
+const SKY_DRIFT: f32 = 220.0;
+const SKY_KINKS: usize = 20;
+const SKY_KINK: f32 = 30.0;
 const POPUP_LIFE: f32 = 0.7;
 const FLASH_LIFE: f32 = 0.06;
 
@@ -177,6 +197,10 @@ pub enum Fx {
         to:    [f32; 2],
         color: Rgb,
     },
+    Strike {
+        pos:   [f32; 2],
+        color: Rgb,
+    },
     Wisp {
         from:  [f32; 2],
         to:    [f32; 2],
@@ -221,6 +245,7 @@ pub struct Effects {
     afterimages: Vec<Afterimage>,
     rings:       Vec<Ring>,
     beams:       Vec<Beam>,
+    strikes:     Vec<SkyBolt>,
     popups:      Vec<Popup>,
     shake:       f32,
     glare:       f32,
@@ -273,6 +298,7 @@ impl Effects {
                 }),
                 Fx::Ring { pos, radius, color } => self.spawn_ring(at(pos), radius, color),
                 Fx::Beam { from, to, color } => self.spawn_beam(at(from), at(to), color),
+                Fx::Strike { pos, color } => self.spawn_strike(at(pos), color),
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
@@ -534,6 +560,40 @@ impl Effects {
         }
     }
 
+    /// Brings lightning down from the sky onto `pos`: a thick bolt that strikes
+    /// three times, lighting up the ground, shaking the screen and throwing
+    /// sparks up.
+    pub fn spawn_strike(&mut self, pos: Vec2, color: Rgb) {
+        self.note(Fx::Strike {
+            pos: [pos.x, pos.y],
+            color,
+        });
+        let seed: f32 = pos.x * 0.37 + pos.y * 0.71;
+        let top: Vec2 = pos + Vec2::new((wobble(seed, 1.0) - 0.5) * SKY_DRIFT, -SKY_HEIGHT);
+        self.strikes.push(SkyBolt {
+            pos,
+            top,
+            life: SKY_LIFE,
+            seed,
+            color: opaque(color),
+        });
+        self.glare = self.glare.max(0.07);
+        self.shake = self.shake.max(11.0);
+        self.flashes.push(Flash {
+            pos,
+            radius: 20.0,
+            life: 0.08,
+            max_life: 0.08,
+            color: Color::WHITE,
+        });
+        for i in 0..16 {
+            let angle: f32 = -FRAC_PI_2 + (wobble(seed, i as f32 + 3.0) - 0.5) * 2.8;
+            let speed: f32 = 180.0 + 300.0 * wobble(seed, i as f32 + 40.0);
+            let life: f32 = 0.3 + 0.2 * wobble(seed, i as f32 + 70.0);
+            self.spawn_spark(pos, from_angle(angle) * speed, lighter(color), life, 4.0);
+        }
+    }
+
     /// Floats `text` up from `pos`.
     pub fn spawn_popup(&mut self, pos: Vec2, text: String, color: Rgb) {
         self.note(Fx::Popup {
@@ -623,6 +683,11 @@ impl Effects {
         }
         self.beams.retain(|b: &Beam| b.life > 0.0);
 
+        for strike in &mut self.strikes {
+            strike.life -= dt;
+        }
+        self.strikes.retain(|s: &SkyBolt| s.life > 0.0);
+
         for popup in &mut self.popups {
             popup.pos.y -= 45.0 * dt;
             popup.life -= dt;
@@ -641,6 +706,7 @@ impl Effects {
 
     /// Draws everything that is light, to be added to what is behind.
     pub fn draw_lights(&self, canvas: &mut Canvas, art: &Art, ship: Ship) {
+        self.draw_strikes(canvas, art);
         for image in &self.afterimages {
             let alpha: f32 = image.life / AFTERIMAGE_LIFE;
             let tint: Color = Color::rgba(0.7, 0.8, 1.0, alpha * alpha * 0.5);
@@ -693,6 +759,32 @@ impl Effects {
         }
     }
 
+    /// Draws lightning from the sky: the ground it lights up, fading, and the
+    /// bolt itself in each of its strokes, a new shape each time.
+    fn draw_strikes(&self, canvas: &mut Canvas, art: &Art) {
+        for strike in &self.strikes {
+            let left: f32 = strike.life / SKY_LIFE;
+            canvas.sized(&art.glow, strike.pos, 300.0, strike.color.with_alpha(0.55 * left * left));
+            let age: f32 = SKY_LIFE - strike.life;
+            let Some(stroke) = SKY_STROKES
+                .iter()
+                .position(|&(from, to): &(f32, f32)| age >= from && age < to)
+            else {
+                continue;
+            };
+            let strength: f32 = 1.0 - stroke as f32 * 0.25;
+            let points: Vec<Vec2> = sky_bolt(strike.top, strike.pos, strike.seed * 3.1 + stroke as f32);
+            for (width, alpha) in [(33.0, 0.16), (15.0, 0.4)] {
+                for pair in points.windows(2) {
+                    canvas.line(pair[0], pair[1], width, strike.color.with_alpha(alpha * strength));
+                }
+            }
+            for pair in points.windows(2) {
+                canvas.line(pair[0], pair[1], 6.0, Color::WHITE.with_alpha(strength));
+            }
+        }
+    }
+
     /// Draws what is solid of explosions, over the ships: chunks and smoke.
     pub fn draw_matter(&self, canvas: &mut Canvas, art: &Art) {
         for d in &self.debris {
@@ -740,6 +832,25 @@ fn bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
                 0.0
             } else {
                 (wobble(shape, i as f32) - 0.5) * 2.0 * BOLT_KINK
+            };
+            along + side * kink
+        })
+        .collect()
+}
+
+/// The kinks of lightning from the sky, from `from` down to `to`, wider than
+/// those of a bolt between two things, a new shape for every `shape`.
+fn sky_bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
+    let gap: Vec2 = to - from;
+    let side: Vec2 = Vec2::new(-gap.y, gap.x).normalise();
+    (0..=SKY_KINKS)
+        .map(|i: usize| {
+            let along: Vec2 = from.lerp(to, i as f32 / SKY_KINKS as f32);
+            let ends: bool = i == 0 || i == SKY_KINKS;
+            let kink: f32 = if ends {
+                0.0
+            } else {
+                (wobble(shape, i as f32) - 0.5) * 2.0 * SKY_KINK
             };
             along + side * kink
         })
@@ -802,5 +913,21 @@ mod tests {
         guest.replay(recorded);
         assert_eq!(guest.particle_count(), host.particle_count());
         assert_eq!(guest.rings.len(), 1);
+    }
+
+    #[test]
+    fn lightning_from_the_sky_crosses_the_network_and_fades() {
+        let mut host: Effects = Effects::new();
+        host.record();
+        host.spawn_strike(Vec2::new(5.0, 6.0), (190, 220, 255));
+        let recorded: Vec<Fx> = host.take_recorded();
+        assert_eq!(recorded.len(), 1);
+
+        let mut guest: Effects = Effects::new();
+        guest.replay(recorded);
+        assert_eq!(guest.strikes.len(), 1);
+        assert_eq!(guest.particle_count(), host.particle_count());
+        guest.update(SKY_LIFE);
+        assert!(guest.strikes.is_empty());
     }
 }

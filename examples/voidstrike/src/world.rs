@@ -1867,12 +1867,7 @@ impl World {
                 Strike::Rift => (RIFT_COLOR, Burn::Dust),
             };
             match hazard.strike {
-                Strike::Bolt => {
-                    for lean in [-60.0, 45.0] {
-                        self.fx
-                            .spawn_beam(hazard.pos + Vec2::new(lean, -760.0), hazard.pos, color);
-                    }
-                }
+                Strike::Bolt => self.fx.spawn_strike(hazard.pos, color),
                 Strike::Rift => {
                     let big: f32 = hazard.radius / RIFT_RADIUS;
                     self.fx.add_shake(6.0 * big);

@@ -54,6 +54,13 @@ const BEYOND_SHADE: f32 = 0.35;
 const BEYOND_REVEAL: f32 = 2.0 * FENCE_REVEAL;
 
 /// How dark it gets out of the ship's sight.
+/// How dark a boss's smog makes everything round a ship inside it, how wide
+/// the clearing about the ship stays, and how far in the smog is at its thickest.
+const SMOG_MURK: Color = Color::rgba(0.013, 0.038, 0.013, 0.25);
+const SMOG_CLEARING: f32 = 0.8;
+const SMOG_EDGE: f32 = 0.35;
+/// How much of a boss's smog shows over the ships in it.
+const SMOG_OVER: f32 = 0.4;
 const DARKEST: f32 = 246.0 / 255.0;
 
 /// How big a glow, a ball of energy, a lick of fire and a portal usually are.
@@ -128,7 +135,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_enemy(world, canvas, art, husk);
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, world.time);
+        draw_cloud(canvas, cloud, world.time, 1.0);
     }
     for shell in &world.shells {
         draw_shell(canvas, shell);
@@ -145,6 +152,15 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
     }
     world.fx.draw_matter(canvas);
+    for cloud in &world.clouds {
+        draw_cloud(canvas, cloud, world.time, SMOG_OVER);
+    }
+    let murk: f32 = smothered(world, world.players[me].pos);
+    if murk > 0.0 {
+        let ship: Vec2 = world.players[me].pos;
+        canvas.rect(view.position - visible, visible * 2.0, SMOG_MURK.with_alpha(SMOG_MURK.a * murk));
+        draw_veil(canvas, art, ship, (view, visible), (SMOG_CLEARING, murk));
+    }
     if dark {
         draw_darkness(canvas, art, world.players[me].pos, view, visible);
         draw_lights(world, canvas, art, me);
@@ -404,9 +420,24 @@ fn draw_mirror(canvas: &mut Canvas, boss: &Enemy, time: f32) {
     }
 }
 
+/// How deep in a boss's smog `ship` is, from 0 outside it to 1 well inside it,
+/// thinning with the smog.
+fn smothered(world: &World, ship: Vec2) -> f32 {
+    world
+        .clouds
+        .iter()
+        .map(|cloud: &Cloud| {
+            let deep: f32 = (1.0 - (cloud.pos - ship).length() / cloud.radius).clamp(0.0, SMOG_EDGE) / SMOG_EDGE;
+            deep * (cloud.life / 0.8).min(1.0)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Draws a boss's smog: lumpy puffs, lit from above, swelling out from where
 /// its canister burst, drifting around inside it, thinning out at the end.
-fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
+/// `thick` is how much of it shows: all of it, edge and all, under the ships,
+/// and a thinner layer of it over them.
+fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32, thick: f32) {
     const PUFFS: usize = 16;
     const SWELL: f32 = 0.7;
     let fade: f32 = (cloud.life / 0.8).min(1.0);
@@ -418,9 +449,16 @@ fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32) {
         let away: f32 = radius * (0.2 + 0.7 * (own * 1.7).fract());
         let size: f32 = radius * (0.25 + 0.15 * (own * 2.3).fract());
         let pos: Vec2 = cloud.pos + from_angle(angle) * away;
-        crate::effects::draw_puff(canvas, (pos, size * 0.85), Color::rgba(0.2, 0.38, 0.18, 0.3 * fade), own);
+        crate::effects::draw_puff(
+            canvas,
+            (pos, size * 0.85),
+            Color::rgba(0.2, 0.38, 0.18, 0.3 * fade * thick),
+            own,
+        );
     }
-    canvas.ring(cloud.pos, radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
+    if thick >= 1.0 {
+        canvas.ring(cloud.pos, radius, Color::rgba(0.55, 0.7, 0.4, 0.5 * fade));
+    }
 }
 
 /// Draws a canister of poison on its way down: a ring where it will burst,
@@ -509,12 +547,24 @@ fn draw_hole(canvas: &mut Canvas, art: &Art, hole: Vec2, time: f32) {
 
 /// Hides everything but what is around the `ship`.
 fn draw_darkness(canvas: &mut Canvas, art: &Art, ship: Vec2, view: Camera2d, visible: Vec2) {
-    let size: Vec2 = art.darkness.size;
+    draw_veil(canvas, art, ship, (view, visible), (1.0, 1.0));
+}
+
+/// Draws the dark all round `ship` but for a clearing about it, `scale` times
+/// the darkness picture's size, `thick` of the way to as dark as it gets.
+fn draw_veil(
+    canvas: &mut Canvas,
+    art: &Art,
+    ship: Vec2,
+    (view, visible): (Camera2d, Vec2),
+    (scale, thick): (f32, f32),
+) {
+    let size: Vec2 = snapped(art.darkness.size * scale);
     let corner: Vec2 = snapped(ship - size / 2.0);
     let far: Vec2 = visible + size + Vec2::splat(2.0 * ship.length() + view.position.length());
-    let black: Color = Color::rgba(0.0, 0.0, 0.0, DARKEST);
+    let black: Color = Color::rgba(0.0, 0.0, 0.0, DARKEST * thick);
 
-    canvas.image_at(&art.darkness, corner, size, Color::WHITE);
+    canvas.image_at(&art.darkness, corner, size, Color::WHITE.with_alpha(thick));
     for side in [-far.y, size.y] {
         canvas.rect(corner + Vec2::new(-far.x, side), Vec2::new(size.x + 2.0 * far.x, far.y), black);
     }

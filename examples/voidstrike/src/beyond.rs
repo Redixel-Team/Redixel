@@ -245,7 +245,13 @@ fn draw_route(
     );
 
     canvas.blend(Blend::Additive);
-    canvas.sized(&art.glow, gate, 260.0, color.with_alpha(if lit { 0.7 } else { 0.3 }));
+    canvas.halo(
+        &art.glow,
+        gate,
+        260.0,
+        color.with_alpha(if lit { 0.7 } else { 0.3 }),
+        (time, middle),
+    );
     let pace: f32 = if lit { 2.0 } else { 0.6 };
     let shade: Color = if lit { color } else { color.lerp(Color::BLACK, 0.6) };
     canvas.sized(art.portal(time * pace), gate, 150.0, shade);

@@ -633,7 +633,13 @@ pub fn draw_relics(
         let shaft: Color = opaque(tint).lerp(Color::WHITE, 0.5).with_alpha(light * shown);
         canvas.image(&art.shaft, stand - Vec2::Y * (art.shaft.size.y / 2.0), 1.0, shaft);
         let glow: f32 = if chosen { 1.0 } else { 0.4 };
-        canvas.sized(&art.glow, float, 170.0, opaque(tint).with_alpha(0.35 * glow * shown));
+        canvas.halo(
+            &art.glow,
+            float,
+            170.0,
+            opaque(tint).with_alpha(0.35 * glow * shown),
+            (time, i as f32),
+        );
         if chosen {
             draw_orbit(canvas, art, (float, tint), time, false);
             for k in 0..8 {
@@ -702,7 +708,7 @@ pub fn draw_held_relics(canvas: &mut Canvas, art: &Art, relics: &[Relic], time: 
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
         let icon: Vec2 = Vec2::new(left + 36.0, top + 30.0);
         canvas.blend(Blend::Additive);
-        canvas.sized(&art.glow, icon, 80.0, opaque(tint).with_alpha(0.3));
+        canvas.halo(&art.glow, icon, 80.0, opaque(tint).with_alpha(0.3), (time, i as f32 * 1.7));
         canvas.blend(Blend::Alpha);
         canvas.image(art.relic(*relic, time + i as f32 * 0.4, true), icon, 1.0, Color::WHITE);
         canvas.text(relic.name(), Vec2::new(left + 84.0, top + 8.0), Style::Fine, opaque(tint));

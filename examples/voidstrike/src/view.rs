@@ -294,6 +294,28 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws a glow out of `glows`, all of the same thing at different sizes,
+    /// that never sits still: its heart swells and dims, and a ripple of light
+    /// keeps leaving it and fading as it spreads. `seed` sets things apart that
+    /// glow side by side. Draw it with additive blending.
+    pub fn halo(&mut self, glows: &[Sprite], center: Vec2, size: f32, color: Color, (time, seed): (f32, f32)) {
+        let beat: f32 = (time * 2.6 + seed).sin();
+        self.sized(
+            glows,
+            center,
+            size * (1.0 + 0.2 * beat),
+            color.with_alpha(color.a * (0.7 + 0.3 * beat)),
+        );
+        let spread: f32 = (time * 0.55 + seed * 0.37).fract();
+        let fading: f32 = (1.0 - spread) * (1.0 - spread);
+        self.sized(
+            glows,
+            center,
+            size * (0.8 + 0.8 * spread),
+            color.with_alpha(color.a * 0.6 * fading),
+        );
+    }
+
     /// Draws an icon around its center, `scale` times its size, to within half a
     /// pixel so that it can sit right in the middle of whatever it is in.
     pub fn icon(&mut self, sprite: &Sprite, center: Vec2, scale: f32, tint: Color) {

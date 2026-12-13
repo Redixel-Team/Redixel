@@ -263,21 +263,7 @@ fn draw_beacon(canvas: &mut Canvas, art: &Art, beacon: &Beacon, time: f32) {
     let left: f32 = (beacon.health / beacon.max).clamp(0.0, 1.0);
     let pulse: f32 = (time * 1.5).fract();
     canvas.blend(Blend::Additive);
-    let breath: f32 = (time * 2.2).sin();
-    draw_glow(
-        canvas,
-        art,
-        beacon.pos,
-        1.6 * (1.0 + 0.14 * breath),
-        CORE.with_alpha(0.3 + 0.1 * breath),
-    );
-    draw_glow(
-        canvas,
-        art,
-        beacon.pos,
-        2.2 * (1.0 - 0.1 * breath),
-        CORE.with_alpha(0.08 - 0.04 * breath),
-    );
+    canvas.halo(&art.glow, beacon.pos, GLOW_SIZE * 1.7, CORE.with_alpha(0.38), (time, 0.0));
     canvas.ring(
         beacon.pos,
         BEACON_SIZE * (0.8 + 1.6 * pulse),
@@ -509,7 +495,7 @@ fn draw_hole(canvas: &mut Canvas, art: &Art, hole: Vec2, time: f32) {
     const REACH: f32 = 380.0;
 
     canvas.blend(Blend::Additive);
-    draw_glow(canvas, art, hole, 2.8, Color::rgba(0.4, 0.1, 0.9, 0.4));
+    canvas.halo(&art.glow, hole, GLOW_SIZE * 2.8, Color::rgba(0.4, 0.1, 0.9, 0.45), (time, 0.0));
     for i in 0..SPECKS {
         let own: f32 = i as f32 * 0.618;
         let fallen: f32 = (time * 0.3 + own).fract();
@@ -821,25 +807,9 @@ fn draw_asteroid_trail(canvas: &mut Canvas, art: &Art, asteroid: &Asteroid, time
 fn draw_auras(world: &World, canvas: &mut Canvas, art: &Art) {
     let shown = |e: &&Enemy| (e.elite || e.kind.is_boss()) && !e.airborne();
     for enemy in world.enemies.iter().filter(shown) {
-        let seed: f32 = enemy.id as f32;
-        let breath: f32 = (world.time * 2.2 + seed).sin();
-        let flicker: f32 = 0.03 * (world.time * 13.0 + seed * 2.1).sin();
         let scale: f32 = if enemy.kind.is_boss() { 2.0 } else { 1.0 };
-        let color: Color = opaque(enemy.kind.stats().color);
-        draw_glow(
-            canvas,
-            art,
-            enemy.pos,
-            scale * (1.0 + 0.14 * breath),
-            color.with_alpha(0.22 + 0.08 * breath + flicker),
-        );
-        draw_glow(
-            canvas,
-            art,
-            enemy.pos,
-            scale * (1.35 - 0.12 * breath),
-            color.with_alpha(0.08 - 0.04 * breath),
-        );
+        let color: Color = opaque(enemy.kind.stats().color).with_alpha(0.3);
+        canvas.halo(&art.glow, enemy.pos, GLOW_SIZE * scale, color, (world.time, enemy.id as f32));
     }
 }
 
@@ -936,7 +906,13 @@ fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
     let color: Color = opaque(pickup.color());
 
     canvas.blend(Blend::Additive);
-    draw_glow(canvas, art, pickup.pos + bob, 1.0, color.with_alpha(0.25 + 0.1 * phase.sin()));
+    canvas.halo(
+        &art.glow,
+        pickup.pos + bob,
+        GLOW_SIZE,
+        color.with_alpha(0.32),
+        (world.time, pickup.pos.x),
+    );
     for i in 0..2 {
         let spot: Vec2 = from_angle(phase * 0.6 + PI * i as f32) * 39.0;
         canvas.square(pickup.pos + bob + spot, PIXEL, color);
@@ -1221,11 +1197,11 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
 /// Draws a glow, `scale` times as big as usual.
 /// Draws the mark of the quarry of a hunt, so that it reads as a prize: a gold
 /// diamond bobbing over its head, outlined dark and catching the light, over a
-/// golden glow that swells and fades.
+/// golden glow that swells and ripples.
 fn draw_bounty(canvas: &mut Canvas, art: &Art, quarry: &Enemy, time: f32) {
     let gold: Color = opaque(GOLD);
     canvas.blend(Blend::Additive);
-    draw_glow(canvas, art, quarry.pos, 1.1, gold.with_alpha(0.2 + 0.1 * (time * 4.0).sin()));
+    canvas.halo(&art.glow, quarry.pos, GLOW_SIZE * 1.1, gold.with_alpha(0.3), (time, 0.0));
     canvas.blend(Blend::Alpha);
     let top: Vec2 = quarry.pos - Vec2::Y * (quarry.kind.stats().size * 0.75 + 6.0 * PIXEL + PIXEL * (time * 3.0).sin());
     canvas.diamond(top, 4.0 * PIXEL, Color::rgb(0.16, 0.1, 0.02));

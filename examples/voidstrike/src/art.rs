@@ -13,6 +13,7 @@ use crate::{
     relic::Relic,
     sector::Rule,
     ship::Ship,
+    stop::Stop,
     upgrade::Upgrade,
     weapon::WeaponType,
     world::PickupKind,
@@ -426,6 +427,34 @@ const RELICS: [[&str; 4]; Relic::ALL.len()] = [
     ],
 ];
 
+/// The icon of each [`Stop`], glinting a frame at a time.
+const STOPS: [[&str; 4]; Stop::ALL.len()] = [
+    [
+        png!("stop_merchant_0"),
+        png!("stop_merchant_1"),
+        png!("stop_merchant_2"),
+        png!("stop_merchant_3"),
+    ],
+    [
+        png!("stop_workshop_0"),
+        png!("stop_workshop_1"),
+        png!("stop_workshop_2"),
+        png!("stop_workshop_3"),
+    ],
+    [
+        png!("stop_altar_0"),
+        png!("stop_altar_1"),
+        png!("stop_altar_2"),
+        png!("stop_altar_3"),
+    ],
+    [
+        png!("stop_risk_0"),
+        png!("stop_risk_1"),
+        png!("stop_risk_2"),
+        png!("stop_risk_3"),
+    ],
+];
+
 /// A glow, at each of its sizes, up to as big as any glow is drawn, so that
 /// none has to be blown up into coarser pixels.
 const GLOW: [&str; 22] = [
@@ -654,12 +683,13 @@ pub fn theme_of(wave: u32) -> usize {
 /// of its pictures lies in it, a line `name x y width height` for each. The
 /// letters of the font lie in a sheet of their own, as [`font::letter_cell`]
 /// says.
-const SHEETS: [(&[u8], &str); 20] = [
+const SHEETS: [(&[u8], &str); 21] = [
     sheet!("ships"),
     sheet!("enemies"),
     sheet!("serpent"),
     sheet!("hud"),
     sheet!("relics"),
+    sheet!("stops"),
     sheet!("effects"),
     sheet!("sector_0"),
     sheet!("sector_1"),
@@ -866,6 +896,7 @@ pub struct Art {
     pub font:       Font,
     serpent:        Vec<Vec<Sprite>>,
     relics:         Vec<Vec<Sprite>>,
+    stops:          Vec<Vec<Sprite>>,
     pub pedestal:   Sprite,
     pub shaft:      Sprite,
     places:         Vec<Place>,
@@ -910,6 +941,7 @@ impl Art {
                 .map(|names: [&str; DIRECTIONS]| names.map(&mut one).into())
                 .collect(),
             relics: RELICS.map(|names: [&str; 4]| names.map(&mut one).into()).into(),
+            stops: STOPS.map(|names: [&str; 4]| names.map(&mut one).into()).into(),
             pedestal: one(png!("relic_pedestal")),
             shaft: one(png!("relic_shaft")),
             places,
@@ -971,6 +1003,17 @@ impl Art {
     /// The icon of `relic`, glinting as `time` goes by if it `glints`.
     pub fn relic(&self, relic: Relic, time: f32, glints: bool) -> &Sprite {
         let frames: &[Sprite] = &self.relics[relic as usize];
+        let frame: usize = if glints {
+            (time * 7.0) as usize % frames.len()
+        } else {
+            0
+        };
+        &frames[frame]
+    }
+
+    /// The icon of `stop`, glinting as `time` goes by if it `glints`.
+    pub fn stop(&self, stop: Stop, time: f32, glints: bool) -> &Sprite {
+        let frames: &[Sprite] = &self.stops[stop as usize];
         let frame: usize = if glints {
             (time * 7.0) as usize % frames.len()
         } else {
@@ -1145,6 +1188,7 @@ mod tests {
             &SLUG,
         ]));
         names.extend(flat(&[&AILMENTS, &PERKS, &OWN_WEAPONS, &WEAPONS]));
+        names.extend(STOPS.iter().flatten().copied());
         for theme in &THEMES {
             names.extend(
                 [theme.nebula, theme.scenery]

@@ -1,0 +1,16 @@
+stop_altar_0 0 0 32 32
+stop_altar_1 33 0 32 32
+stop_altar_2 66 0 32 32
+stop_altar_3 99 0 32 32
+stop_merchant_0 0 33 32 32
+stop_merchant_1 33 33 32 32
+stop_merchant_2 66 33 32 32
+stop_merchant_3 99 33 32 32
+stop_risk_0 0 66 32 32
+stop_risk_1 33 66 32 32
+stop_risk_2 66 66 32 32
+stop_risk_3 99 66 32 32
+stop_workshop_0 0 99 32 32
+stop_workshop_1 33 99 32 32
+stop_workshop_2 66 99 32 32
+stop_workshop_3 99 99 32 32

@@ -42,6 +42,10 @@ const SIZE: Vec2 = Vec2::new(420.0, 435.0);
 const SPACING: f32 = 474.0;
 const TOP: f32 = 150.0;
 
+/// How far down a stop's card its picture starts, so that the picture and the
+/// words under it sit in the middle of the card.
+const STOP_TOP: f32 = 61.0;
+
 /// How big the ships over the ways they were voted for are, against their usual size.
 const VOTE_SCALE: f32 = 2.0 / 3.0;
 
@@ -285,21 +289,19 @@ fn draw_route(
     let words: String = format!("ITS BOSS DROPS A {} CARD", sector.prize.name());
     canvas.text_centered(&words, middle, pos.y + 396.0, Style::Fine, prize);
     if let Some(stop) = sector.stop {
-        let gold: Color = opaque(GOLD);
+        let color: Color = opaque(stop.color());
         let below: f32 = pos.y + SIZE.y;
-        canvas.text_centered(
-            &format!("STOPS AT THE {}", stop.name()),
-            middle,
-            below + 12.0,
-            Style::Fine,
-            gold,
-        );
+        let name: String = format!("STOPS AT THE {}", stop.name());
+        let widest: f32 = Style::Fine.width(&name).max(Style::Fine.width(stop.description()));
+        let icon: Vec2 = Vec2::new(middle - widest / 2.0 - 30.0, below + 27.0);
+        canvas.image(art.stop(stop, time, lit), icon, 0.5, Color::WHITE);
+        canvas.text_centered(&name, middle, below + 12.0, Style::Fine, color);
         canvas.text_centered(
             stop.description(),
             middle,
             below + 30.0,
             Style::Fine,
-            gold.lerp(Color::WHITE, 0.4),
+            color.lerp(Color::WHITE, 0.4),
         );
     }
     draw_plaque(canvas, sector.prize, Vec2::new(middle, pos.y), prize);
@@ -309,9 +311,9 @@ fn draw_route(
 /// does.
 fn draw_stopover(canvas: &mut Canvas, art: &Art, sector: &Sector, (pos, lit): (Vec2, bool), time: f32) {
     let Some(stop) = sector.stop else { return };
-    let color: Color = opaque(GOLD);
+    let color: Color = opaque(stop.color());
     let middle: f32 = pos.x + SIZE.x / 2.0;
-    let gate: Vec2 = Vec2::new(middle, pos.y + 130.0);
+    let gate: Vec2 = Vec2::new(middle, pos.y + STOP_TOP + 96.0);
 
     canvas.rect(pos, SIZE, PANEL);
     canvas.frame(
@@ -324,27 +326,36 @@ fn draw_stopover(canvas: &mut Canvas, art: &Art, sector: &Sector, (pos, lit): (V
         },
     );
     canvas.blend(Blend::Additive);
-    let glow: f32 = if lit { 0.6 + 0.2 * (time * 3.0).sin() } else { 0.25 };
-    canvas.sized(&art.glow, gate, 220.0, color.with_alpha(glow));
+    canvas.halo(
+        &art.glow,
+        gate,
+        290.0,
+        color.with_alpha(if lit { 0.6 } else { 0.25 }),
+        (time, middle),
+    );
     canvas.blend(Blend::Alpha);
     canvas.layer(Layer::UI);
-    canvas.disc(
-        gate,
-        36.0,
-        color.lerp(Color::WHITE, 0.3).with_alpha(if lit { 1.0 } else { 0.5 }),
-    );
+    let bob: f32 = if lit { (time * 2.5).sin() * 4.0 } else { 0.0 };
+    let tint: Color = if lit { Color::WHITE } else { Color::rgb(0.55, 0.55, 0.6) };
+    canvas.image(art.stop(stop, time, lit), gate + Vec2::Y * bob, 2.0, tint);
 
     let dim: Color = DIM.lerp(Color::WHITE, if lit { 0.6 } else { 0.25 });
     canvas.text_centered(
         &format!("ON TO SECTOR {}", roman(sector.number)),
         middle,
-        pos.y + 222.0,
+        pos.y + STOP_TOP + 206.0,
         Style::Fine,
         dim,
     );
     let left: f32 = middle - Style::Medium.width(stop.name()) / 2.0;
-    headline::draw_shiny(canvas, stop.name(), Vec2::new(left, pos.y + 252.0), Style::Medium, GOLD);
-    canvas.text_centered(stop.description(), middle, pos.y + 318.0, Style::Fine, Color::WHITE);
+    headline::draw_shiny(
+        canvas,
+        stop.name(),
+        Vec2::new(left, pos.y + STOP_TOP + 236.0),
+        Style::Medium,
+        stop.color(),
+    );
+    canvas.text_centered(stop.description(), middle, pos.y + STOP_TOP + 302.0, Style::Fine, Color::WHITE);
 }
 
 /// What a mutation is called, so many times over.

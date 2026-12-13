@@ -1,6 +1,6 @@
 //! Somewhere to stop on the way from one sector to the next, with no fighting.
 
-use crate::common::Rng;
+use crate::common::{Rgb, Rng};
 
 /// A stop on the way on.
 ///
@@ -26,6 +26,16 @@ impl Stop {
             Stop::Workshop => "WORKSHOP",
             Stop::Altar => "ALTAR",
             Stop::Risk => "RISKY ROUTE",
+        }
+    }
+
+    /// The color it is shown in.
+    pub fn color(self) -> Rgb {
+        match self {
+            Stop::Merchant => (255, 210, 80),
+            Stop::Workshop => (110, 200, 230),
+            Stop::Altar => (255, 96, 80),
+            Stop::Risk => (190, 120, 255),
         }
     }
 

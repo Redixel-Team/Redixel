@@ -358,6 +358,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draws a ring as thick as from `inner` to `outer` out of `center`.
+    pub fn band(&mut self, center: Vec2, (inner, outer): (f32, f32), color: Color) {
+        let sides: usize = ((outer * TAU / (4.0 * PIXEL)) as usize).clamp(16, 96);
+        for i in 0..sides {
+            let a: Vec2 = from_angle(TAU * i as f32 / sides as f32);
+            let b: Vec2 = from_angle(TAU * (i + 1) as f32 / sides as f32);
+            let quad: [Vec2; 4] = [
+                center + a * inner,
+                center + a * outer,
+                center + b * outer,
+                center + b * inner,
+            ];
+            self.shape(&quad, color);
+        }
+    }
+
     /// Draws a triangle with one vertex pointing along `angle`.
     pub fn arrow(&mut self, center: Vec2, radius: f32, angle: f32, color: Color) {
         let corners: [Vec2; 3] =

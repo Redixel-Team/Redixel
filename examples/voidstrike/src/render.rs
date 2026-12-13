@@ -13,6 +13,7 @@ use crate::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
+    effects::CREST_STEP,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
@@ -61,6 +62,10 @@ const SMOG_CLEARING: f32 = 0.8;
 const SMOG_EDGE: f32 = 0.35;
 /// How much of a boss's smog shows over the ships in it.
 const SMOG_OVER: f32 = 0.4;
+/// The layers of a cataclysm's wall of fire, how far behind its front each is,
+/// and how quickly the shield over a safe spot settles once the wall is past.
+const SWEEP_LAYERS: [(f32, Rgb); 3] = [(0.0, (255, 235, 150)), (28.0, (255, 140, 40)), (56.0, (200, 50, 20))];
+const SHIELD_FADE: f32 = 520.0;
 const DARKEST: f32 = 246.0 / 255.0;
 
 /// How big a glow, a ball of energy, a lick of fire and a portal usually are.
@@ -189,7 +194,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         }
         draw_bullet(canvas, art, bullet, world.time);
     }
-    draw_sweeps(world, canvas);
+    draw_sweeps(world, canvas, art, (view, visible));
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_jets(canvas, art, boss, world.time);
     }
@@ -222,9 +227,20 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
     }
     let charge: f32 = charge.unwrap_or(1.0);
     for zone in &world.zones {
-        canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22));
+        let hold: f32 = shielding(world, *zone);
+        canvas.disc(*zone, ZONE_RADIUS, Color::rgba(0.15, 0.9, 0.45, 0.22 + 0.3 * hold));
         canvas.ring(*zone, ZONE_RADIUS, opaque(GREEN).with_alpha(0.9));
         canvas.ring(*zone, ZONE_RADIUS * (1.0 - charge), opaque(GREEN).with_alpha(0.5));
+        if hold > 0.01 {
+            let edge: f32 = ZONE_RADIUS + 6.0 * hold;
+            canvas.band(
+                *zone,
+                (edge - 4.0 * PIXEL * hold, edge),
+                opaque(GREEN).lerp(Color::WHITE, 0.4).with_alpha(hold),
+            );
+            let ripple: f32 = ZONE_RADIUS * (1.0 + 0.35 * (1.0 - hold));
+            canvas.ring(*zone, ripple, opaque(GREEN).with_alpha(0.6 * hold));
+        }
     }
 }
 
@@ -259,17 +275,41 @@ fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
 
 /// Draws the walls of fire a cataclysm sends out as rings sweeping across the
 /// map, a few close behind one another.
-fn draw_sweeps(world: &World, canvas: &mut Canvas) {
+fn draw_sweeps(world: &World, canvas: &mut Canvas, art: &Art, (view, visible): (Camera2d, Vec2)) {
+    let seen: f32 = visible.length() / 2.0 + CREST_STEP;
     for &(from, front) in &world.sweeps {
-        for (back, color) in [
-            (0.0, Color::rgba(1.0, 0.85, 0.4, 0.95)),
-            (12.0, Color::rgba(1.0, 0.5, 0.15, 0.8)),
-            (24.0, Color::rgba(0.9, 0.2, 0.08, 0.6)),
-            (40.0, Color::rgba(0.6, 0.08, 0.04, 0.35)),
-        ] {
-            canvas.ring(from, (front - back).max(1.0), color);
+        for (layer, (back, color)) in SWEEP_LAYERS.into_iter().enumerate() {
+            let radius: f32 = (front - back).max(1.0);
+            let crests: usize = ((TAU * radius / CREST_STEP).ceil() as usize).max(6);
+            let look: usize = (front / 60.0) as usize + layer * 5;
+            for k in 0..crests {
+                let angle: f32 = k as f32 / crests as f32 * TAU;
+                let pos: Vec2 = from + from_angle(angle) * radius;
+                let sheltered: bool = world.zones.iter().any(|z: &Vec2| (*z - pos).length() < ZONE_RADIUS);
+                if sheltered || (pos - view.position).length() > seen {
+                    continue;
+                }
+                canvas.image(art.crest(look + k, angle), pos, 1.0, opaque(color));
+            }
         }
     }
+}
+
+/// How hard the shield over a safe spot at `zone` is holding off a wall of fire
+/// sweeping past it, from 0 to 1.
+fn shielding(world: &World, zone: Vec2) -> f32 {
+    world
+        .sweeps
+        .iter()
+        .map(|&(from, front): &(Vec2, f32)| {
+            let gap: f32 = front - (zone - from).length();
+            if gap < -ZONE_RADIUS {
+                0.0
+            } else {
+                (-(gap + ZONE_RADIUS).max(0.0) / SHIELD_FADE).exp()
+            }
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Draws the beacon of an escort: a glowing core, pulsing rings, and how much is

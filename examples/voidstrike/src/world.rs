@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use redixel::prelude::Vec2;
 
@@ -138,7 +138,7 @@ const JET_WIDTH: f32 = 30.0;
 const JET_HIT: f32 = 6.0;
 
 /// How fast the wall of fire from a cataclysm sweeps out.
-pub const SWEEP_SPEED: f32 = 1800.0;
+pub const SWEEP_SPEED: f32 = 900.0;
 /// The color of the orbs a boss lets go to chase the ships, and of its smog.
 /// How many shots past the first a wraith a boss lets go of can take.
 const SEEKER_TOUGHNESS: u32 = 2;
@@ -180,6 +180,10 @@ const AGONY_BEAT: f32 = 0.11;
 
 /// The color of the dust a boss raises.
 const DUST: Rgb = (170, 140, 110);
+
+/// How many sparks the shield over a safe spot throws off a wall of fire.
+const SHIELD_SPARKS: usize = 16;
+const SHIELD_GREEN: Rgb = (90, 255, 150);
 
 /// How far the shockwave of a boss going up reaches, and how many blasts go off
 /// around it.
@@ -2964,9 +2968,7 @@ impl World {
             }
             Attack::Cataclysm => {
                 self.sweeps.push((pos, 0.0));
-                for radius in [400.0, 900.0, 1500.0] {
-                    self.fx.spawn_ring(pos, radius, (255, 90, 60));
-                }
+                self.fx.spawn_wave(pos, 420.0, 0.6, (255, 90, 60));
                 self.fx.spawn_glare(0.7);
                 self.fx.add_shake(30.0);
                 self.cue(Cue::BossBreak);
@@ -3165,10 +3167,32 @@ impl World {
                     self.blow_up(ship, Size::Medium, Burn::Fire, (255, 120, 40));
                 }
             }
+            for zone in self.zones.clone() {
+                let edge: f32 = (zone - *from).length() - ZONE_RADIUS;
+                if (*reach..next).contains(&edge) {
+                    self.fx_shield(zone, *from);
+                }
+            }
             *reach = next;
         }
         sweeps.retain(|&(_, reach): &(Vec2, f32)| reach < crate::common::ARENA_SIZE.length());
         self.sweeps = sweeps;
+    }
+
+    /// Has the shield over a safe spot at `zone` throw off a wall of fire coming
+    /// from `from`: sparks glancing off it and running round its edge.
+    fn fx_shield(&mut self, zone: Vec2, from: Vec2) {
+        let facing: f32 = (from - zone).y.atan2((from - zone).x);
+        for i in 0..SHIELD_SPARKS {
+            let spread: f32 = (i as f32 / (SHIELD_SPARKS - 1) as f32 - 0.5) * PI;
+            let angle: f32 = facing + spread;
+            let side: f32 = if spread < 0.0 { -1.0 } else { 1.0 };
+            let around: Vec2 = from_angle(angle + side * FRAC_PI_2) * 260.0;
+            let color: Rgb = if i % 3 == 0 { (255, 240, 170) } else { SHIELD_GREEN };
+            self.fx
+                .spawn_spark(zone + from_angle(angle) * ZONE_RADIUS, around, color, 0.45, 4.0);
+        }
+        self.fx.add_shake(4.0);
     }
 
     /// Brings back a twin that went down alone, once the other has stood long

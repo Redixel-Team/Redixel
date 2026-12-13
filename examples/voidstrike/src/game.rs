@@ -23,8 +23,8 @@ use crate::{
     tree::{self, TreeSpot},
     upgrade::Loadout,
     view::{
-        Bounds, Canvas, Distance, FollowCamera, SLACK_HUD, SLACK_THUMBS, map_size, resolution_for, surface_size,
-        ui_camera,
+        Bounds, Canvas, Distance, FollowCamera, SLACK_HUD, SLACK_THUMBS, distance, resolution_for, set_distance,
+        surface_size, ui_camera, visible_size,
     },
     weapon::WeaponType,
     world::{Cue, Player, PlayerInput, World},
@@ -999,10 +999,10 @@ impl Voidstrike {
                 2 => self.shake = !self.shake,
                 3 => self.scanlines = !self.scanlines,
                 4 => {
-                    self.camera.distance = match self.camera.distance {
+                    set_distance(match distance() {
                         Distance::Near => Distance::Far,
                         Distance::Far => Distance::Near,
-                    };
+                    });
                 }
                 _ if pick.pressed => return *under,
                 _ => {}
@@ -1212,7 +1212,7 @@ impl Game for Voidstrike {
 
         self.art = Some(Art::load(ctx));
         self.audio = Some(Audio::load(ctx));
-        Self::fit_window(ctx, self.camera.distance);
+        Self::fit_window(ctx, distance());
         ctx.set_bloom(Some(BLOOM));
         if let Some(phase) = self.join_invite(ctx) {
             self.phase = phase;
@@ -1224,7 +1224,7 @@ impl Game for Voidstrike {
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        Self::fit_window(ctx, self.camera.distance);
+        Self::fit_window(ctx, distance());
 
         let dt: f32 = (ctx.delta_time() as f32).min(MAX_STEP);
         let scrolling: bool = ctx.input().scroll_delta().y != 0.0;
@@ -1280,7 +1280,7 @@ impl Game for Voidstrike {
                 effects:   ctx.channel_volume(AudioChannel::Sfx),
                 shake:     self.shake,
                 scanlines: self.scanlines,
-                far:       self.camera.distance == Distance::Far,
+                far:       distance() == Distance::Far,
             },
         };
         let shake: Vec2 = if self.shake {
@@ -1294,8 +1294,7 @@ impl Game for Voidstrike {
         let aim: Option<Vec2> = self.read_input(ctx).aim;
         let on_target: bool = aim.is_some_and(|pos: Vec2| world.enemy_at(pos));
         let mut canvas: Canvas = Canvas::new(ctx, &art.font);
-        let seen: Vec2 = map_size(surface, self.camera.distance);
-        render::draw_world(world, &mut canvas, art, view, seen, self.me);
+        render::draw_world(world, &mut canvas, art, view, visible_size(surface), self.me);
 
         hud::set_up_layers(&mut canvas, ui_camera(surface));
         hud::draw_hurt(&mut canvas, world, frame.bounds, self.me);

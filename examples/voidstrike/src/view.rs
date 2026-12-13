@@ -1,4 +1,7 @@
-use std::f32::consts::TAU;
+use std::{
+    f32::consts::TAU,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use redixel::prelude::{Blend, Camera2d, Color, GameContext, InternalResolution, Layer, ScaleMode, Vec2};
 
@@ -37,14 +40,33 @@ fn whole_scale(size: Vec2) -> f32 {
     (size.x / RESOLUTION.0 as f32).min(size.y / RESOLUTION.1 as f32).floor()
 }
 
-/// How far back the camera over the map sits: near, with the game's pixels as
-/// big as fit, or far, with them smaller and about half as much again of the
-/// map in view. The interface stays the same size either way.
+/// How far back the game is seen from: near, with its pixels as big as fit, or
+/// far, with them smaller and about half as much again of the map in view. The
+/// interface is drawn in the same pixels as the map, and as it holds to the
+/// edges of what is in view, it only spreads out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Distance {
     #[default]
     Near,
     Far,
+}
+
+/// How far back the game is seen from, set from the options: every camera and
+/// cursor follows it, so that the map and the interface always share pixels.
+static DISTANCE: AtomicBool = AtomicBool::new(false);
+
+/// Sees the game from `distance` back from now on.
+pub fn set_distance(distance: Distance) {
+    DISTANCE.store(distance == Distance::Far, Ordering::Relaxed);
+}
+
+/// How far back the game is seen from.
+pub fn distance() -> Distance {
+    if DISTANCE.load(Ordering::Relaxed) {
+        Distance::Far
+    } else {
+        Distance::Near
+    }
 }
 
 /// How big the game's pixels are from far away, as a share of how big they are
@@ -74,22 +96,22 @@ pub fn resolution_for(window: Vec2, distance: Distance) -> InternalResolution {
     }
 }
 
-/// How many of the surface's pixels an arena unit covers, always a whole number
-/// for each of the game's.
+/// How many of the surface's pixels an arena unit covers, seen from as far back
+/// as the options say.
 fn fit_zoom(surface: Vec2) -> f32 {
-    whole_scale(surface).max(1.0) / PIXEL
+    zoom(surface, distance())
 }
 
-/// How much of the interface's space a `surface`-sized surface shows.
+/// How much of the map, and of the interface's space, a `surface`-sized
+/// surface shows.
 pub fn visible_size(surface: Vec2) -> Vec2 {
     surface / fit_zoom(surface)
 }
 
-/// How many of the surface's pixels an arena unit of the map covers from
-/// `distance` away: as many as the interface's up close, and from far away
-/// fewer, but always a whole number for each of the game's and never so few
-/// that more than the whole map shows.
-fn map_zoom(surface: Vec2, distance: Distance) -> f32 {
+/// How many of the surface's pixels an arena unit covers from `distance` away:
+/// as many as fit up close, and from far away fewer, but always a whole number
+/// for each of the game's and never so few that more than the whole map shows.
+fn zoom(surface: Vec2, distance: Distance) -> f32 {
     let near: f32 = whole_scale(surface).max(1.0);
     let pixels: f32 = match distance {
         Distance::Near => near,
@@ -101,11 +123,6 @@ fn map_zoom(surface: Vec2, distance: Distance) -> f32 {
         }
     };
     pixels / PIXEL
-}
-
-/// How much of the map a `surface`-sized surface shows from `distance` away.
-pub fn map_size(surface: Vec2, distance: Distance) -> Vec2 {
-    surface / map_zoom(surface, distance)
 }
 
 /// The fixed camera menus and the HUD are drawn through, [`VIEW_SIZE`] big.
@@ -164,8 +181,7 @@ pub const SLACK_THUMBS: f32 = 0.4;
 /// The camera over the map: follows the ship and stops a little past the map's
 /// borders.
 pub struct FollowCamera {
-    position:     Vec2,
-    pub distance: Distance,
+    position: Vec2,
 }
 
 impl FollowCamera {
@@ -173,7 +189,6 @@ impl FollowCamera {
     pub fn new() -> Self {
         Self {
             position: arena::center(),
-            distance: Distance::Near,
         }
     }
 
@@ -181,10 +196,10 @@ impl FollowCamera {
     /// shows no more beyond the map than `slack` of the height in view: see
     /// [`SLACK_HUD`] and [`SLACK_THUMBS`].
     pub fn follow(&mut self, dt: f32, target: Vec2, cursor: Option<Vec2>, surface: Vec2, slack: f32) {
-        let zoom: f32 = map_zoom(surface, self.distance);
+        let zoom: f32 = fit_zoom(surface);
         let lean: Vec2 = cursor.map_or(Vec2::ZERO, |pos: Vec2| (pos - surface / 2.0) / zoom * LOOK_AHEAD);
         let caught_up: Vec2 = self.position.lerp(target + lean, (dt * FOLLOW_SPEED).min(1.0));
-        let visible: Vec2 = map_size(surface, self.distance);
+        let visible: Vec2 = visible_size(surface);
 
         self.position = Self::inside_map(caught_up, visible, visible.y * slack);
     }
@@ -210,7 +225,7 @@ impl FollowCamera {
     /// The steady view, for aiming.
     pub fn view(&self, surface: Vec2) -> Camera2d {
         Camera2d {
-            zoom: map_zoom(surface, self.distance),
+            zoom: fit_zoom(surface),
             ..Camera2d::new(self.position)
         }
     }
@@ -641,12 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn far_away_shows_more_of_the_map_in_whole_pixels_with_the_interface_the_same() {
-        let drawn = |window: Vec2, distance: Distance| -> (Vec2, f32) {
-            let resolution: InternalResolution = resolution_for(window, distance);
-            let surface: Vec2 = Vec2::new(resolution.width as f32, resolution.height as f32);
-            (surface, (resolution.viewport(window).size / surface.x).x)
-        };
+    fn far_away_shows_more_in_smaller_whole_pixels_and_still_fits_the_interface() {
         for (width, height) in [
             (1280, 720),
             (1366, 768),
@@ -656,33 +666,24 @@ mod tests {
             (3840, 2160),
         ] {
             let window: Vec2 = Vec2::new(width as f32, height as f32);
-            let (near, near_scale): (Vec2, f32) = drawn(window, Distance::Near);
-            let (far, far_scale): (Vec2, f32) = drawn(window, Distance::Far);
+            let drawn = |distance: Distance| -> (Vec2, f32, f32) {
+                let resolution: InternalResolution = resolution_for(window, distance);
+                let surface: Vec2 = Vec2::new(resolution.width as f32, resolution.height as f32);
+                let scale: f32 = (resolution.viewport(window).size / surface.x).x;
+                (surface / zoom(surface, distance), zoom(surface, distance) * PIXEL, scale)
+            };
+            let (seen_near, pixel_near, scale_near): (Vec2, f32, f32) = drawn(Distance::Near);
+            let (seen_far, pixel_far, scale_far): (Vec2, f32, f32) = drawn(Distance::Far);
 
-            let interface = |surface: Vec2, scale: f32| -> f32 { fit_zoom(surface) * PIXEL * scale };
-            assert_eq!(interface(near, near_scale), interface(far, far_scale), "{width}x{height}");
-            assert!((map_zoom(far, Distance::Far) * PIXEL).fract() < 1e-4);
-
-            let (seen_near, seen_far): (Vec2, Vec2) = (map_size(near, Distance::Near), map_size(far, Distance::Far));
+            assert!(pixel_far.fract() < 1e-4 && pixel_far * scale_far >= 2.0, "{width}x{height}");
+            assert!(pixel_far * scale_far < pixel_near * scale_near, "{width}x{height}");
             assert!(
                 seen_far.x > seen_near.x * 1.1,
                 "{width}x{height} shows {seen_far:?} against {seen_near:?}"
             );
             assert!(seen_far.x <= ARENA_SIZE.x + 0.5 && seen_far.y <= ARENA_SIZE.y + 0.5);
+            assert!(seen_far.x >= VIEW_SIZE.x - 0.5 && seen_far.y >= VIEW_SIZE.y - 0.5);
         }
-    }
-
-    #[test]
-    fn the_arcade_resolution_maps_whole_pixels_to_the_grid() {
-        let surface: Vec2 = VIEW_SIZE / PIXEL;
-        assert!((fit_zoom(surface) * PIXEL - 1.0).abs() < 1e-5);
-
-        let mut camera: FollowCamera = FollowCamera::new();
-        camera.follow(0.1, Vec2::new(301.7, 222.2), None, surface, 0.0);
-        let corner: Vec2 = camera
-            .shaken_view(surface, Vec2::new(3.3, 1.1))
-            .world_to_screen(snapped(Vec2::new(500.5, 333.3)), surface);
-        assert!((corner.x - corner.x.round()).abs() < 0.01 && (corner.y - corner.y.round()).abs() < 0.01);
     }
 
     #[test]

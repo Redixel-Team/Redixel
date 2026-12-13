@@ -192,6 +192,9 @@ const SHIELD_GREEN: Rgb = (90, 255, 150);
 /// around it.
 const DEATH_WAVE: f32 = 900.0;
 const DEATH_BLASTS: usize = 7;
+/// How much further than its blow the shockwave of a boss slamming down
+/// reaches, and how long it takes to fade.
+const SLAM_WAVE: (f32, f32) = (2.6, 0.7);
 /// How much further than its reach a blast's shockwave goes, and how long it
 /// takes to fade.
 const BLAST_WAVE: (f32, f32) = (1.15, 0.75);
@@ -3042,9 +3045,8 @@ impl World {
                         self.hurt_player(pilot, SLAM_DAMAGE);
                     }
                 }
-                for radius in [SLAM_RADIUS, SLAM_RADIUS * 2.0] {
-                    self.fx.spawn_ring(pos, radius, DUST);
-                }
+                let (reach, life): (f32, f32) = SLAM_WAVE;
+                self.fx.spawn_wave(pos, SLAM_RADIUS * reach, life, DUST);
                 self.blow_up(pos, Size::Large, Burn::Dust, DUST);
                 self.fx.add_shake(24.0);
                 self.cue(Cue::Crash);

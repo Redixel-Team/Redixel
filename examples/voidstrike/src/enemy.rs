@@ -279,7 +279,7 @@ impl EnemyKind {
                 contact: 0.0,
                 score: 20,
                 cost: 2,
-                color: (255, 165, 70),
+                color: (255, 80, 200),
                 ..SKITTER
             },
             EnemyKind::Behemoth => EnemyStats {

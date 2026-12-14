@@ -3845,9 +3845,9 @@ impl World {
                 radius:        BLAST_RADIUS,
                 enemy_damage:  BURSTER_ENEMY_DAMAGE,
                 player_damage: BURSTER_PLAYER_DAMAGE,
-                color:         (255, 190, 90),
+                color:         stats.color,
                 owner:         None,
-                burn:          Burn::Fire,
+                burn:          Burn::Flare,
                 weapon:        None,
             }),
             EnemyKind::Amoeba => {

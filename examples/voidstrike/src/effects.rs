@@ -185,11 +185,13 @@ impl Size {
     }
 }
 
-/// What blows up: something burning, rock, a meteor, its smoke browner, a rift,
-/// its smoke purple, or something alive.
+/// What blows up: something burning, something burning in a color of its own,
+/// rock, a meteor, its smoke browner, a rift, its smoke purple, or something
+/// alive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Burn {
     Fire,
+    Flare,
     Dust,
     Meteor,
     Rift,
@@ -403,6 +405,7 @@ impl Effects {
 
         let (glare, chunk, haze): (Rgb, Rgb, Option<(Rgb, f32)>) = match burn {
             Burn::Fire => (FIRE[0], (70, 60, 55), Some(((60, 55, 55), 0.56))),
+            Burn::Flare => (lighter(color), darker(color), Some(((60, 58, 66), 0.5))),
             Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((135, 132, 140), 0.48))),
             Burn::Meteor => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.48))),
             Burn::Rift => (lighter(color), darker(color), Some(((115, 75, 165), 0.48))),
@@ -416,7 +419,12 @@ impl Effects {
             color: opaque(glare),
         });
 
-        if burn == Burn::Fire {
+        let flame: Option<Rgb> = match burn {
+            Burn::Fire => Some(FIRE[0]),
+            Burn::Flare => Some(color),
+            _ => None,
+        };
+        if let Some(flame) = flame {
             for _ in 0..size.pick([2, 3, 6, 12]) {
                 let life: f32 = 0.25 + 0.2 * roll();
                 let away: Vec2 = from_angle(roll() * TAU) * ((20.0 + 50.0 * roll()) * scale.sqrt());
@@ -427,7 +435,7 @@ impl Effects {
                     grow: 1.6,
                     life,
                     max_life: life,
-                    color: opaque(FIRE[0]),
+                    color: opaque(flame),
                     glows: true,
                 });
             }
@@ -445,9 +453,9 @@ impl Effects {
                 vel,
                 life,
                 max_life: life,
-                color: opaque(if burn == Burn::Fire { FIRE[0] } else { color }),
+                color: opaque(flame.unwrap_or(color)),
                 size: 6.0 + 2.0 * scale * roll(),
-                fire: burn == Burn::Fire,
+                fire: flame.is_some(),
             });
         }
         for _ in 0..(3.0 * scale) as usize {
@@ -811,12 +819,16 @@ impl Effects {
 
         for ball in self.smoke.iter().filter(|s: &&Smoke| s.glows) {
             let left: f32 = ball.life / ball.max_life;
-            canvas.disc(ball.pos, ball.radius, cooled(left * 0.8).with_alpha(0.3 + 0.4 * left));
+            canvas.disc(
+                ball.pos,
+                ball.radius,
+                cooled(left * 0.8, ball.color).with_alpha(0.3 + 0.4 * left),
+            );
         }
 
         for p in &self.particles {
             let alpha: f32 = (p.life / p.max_life).clamp(0.0, 1.0);
-            let color: Color = if p.fire { cooled(alpha) } else { p.color };
+            let color: Color = if p.fire { cooled(alpha, p.color) } else { p.color };
             canvas.square(p.pos, p.size, color.with_alpha(alpha * 0.7));
         }
 
@@ -997,10 +1009,21 @@ fn sky_bolt(from: Vec2, to: Vec2, shape: f32) -> Vec<Vec2> {
         .collect()
 }
 
-/// What color fire is with `left` of its life to go, in steps.
-fn cooled(left: f32) -> Color {
+/// What color fire lit in `hue` is with `left` of its life to go, in steps: the
+/// colors of [`FIRE`] if that is its own, or else from near white through the hue
+/// itself down to embers of it.
+fn cooled(left: f32, hue: Color) -> Color {
     let step: usize = (((1.0 - left) * FIRE.len() as f32) as usize).min(FIRE.len() - 1);
-    opaque(FIRE[step])
+    if hue == opaque(FIRE[0]) {
+        return opaque(FIRE[step]);
+    }
+    [
+        hue.lerp(Color::WHITE, 0.8),
+        hue.lerp(Color::WHITE, 0.35),
+        hue,
+        hue.lerp(Color::BLACK, 0.55),
+        hue.lerp(Color::BLACK, 0.85),
+    ][step]
 }
 
 fn lighter((r, g, b): Rgb) -> Rgb {

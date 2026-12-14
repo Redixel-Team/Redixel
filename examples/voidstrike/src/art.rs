@@ -113,6 +113,78 @@ const SHIPS: [[&str; DIRECTIONS]; Ship::ALL.len()] = [
         png!("phantom_14"),
         png!("phantom_15"),
     ],
+    [
+        png!("sentinel_00"),
+        png!("sentinel_01"),
+        png!("sentinel_02"),
+        png!("sentinel_03"),
+        png!("sentinel_04"),
+        png!("sentinel_05"),
+        png!("sentinel_06"),
+        png!("sentinel_07"),
+        png!("sentinel_08"),
+        png!("sentinel_09"),
+        png!("sentinel_10"),
+        png!("sentinel_11"),
+        png!("sentinel_12"),
+        png!("sentinel_13"),
+        png!("sentinel_14"),
+        png!("sentinel_15"),
+    ],
+    [
+        png!("engineer_00"),
+        png!("engineer_01"),
+        png!("engineer_02"),
+        png!("engineer_03"),
+        png!("engineer_04"),
+        png!("engineer_05"),
+        png!("engineer_06"),
+        png!("engineer_07"),
+        png!("engineer_08"),
+        png!("engineer_09"),
+        png!("engineer_10"),
+        png!("engineer_11"),
+        png!("engineer_12"),
+        png!("engineer_13"),
+        png!("engineer_14"),
+        png!("engineer_15"),
+    ],
+    [
+        png!("lamprey_00"),
+        png!("lamprey_01"),
+        png!("lamprey_02"),
+        png!("lamprey_03"),
+        png!("lamprey_04"),
+        png!("lamprey_05"),
+        png!("lamprey_06"),
+        png!("lamprey_07"),
+        png!("lamprey_08"),
+        png!("lamprey_09"),
+        png!("lamprey_10"),
+        png!("lamprey_11"),
+        png!("lamprey_12"),
+        png!("lamprey_13"),
+        png!("lamprey_14"),
+        png!("lamprey_15"),
+    ],
+    [
+        png!("chrono_00"),
+        png!("chrono_01"),
+        png!("chrono_02"),
+        png!("chrono_03"),
+        png!("chrono_04"),
+        png!("chrono_05"),
+        png!("chrono_06"),
+        png!("chrono_07"),
+        png!("chrono_08"),
+        png!("chrono_09"),
+        png!("chrono_10"),
+        png!("chrono_11"),
+        png!("chrono_12"),
+        png!("chrono_13"),
+        png!("chrono_14"),
+        png!("chrono_15"),
+    ],
 ];
 
 /// Each [`EnemyKind`], as two frames of crawling and a white silhouette.
@@ -198,6 +270,42 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_cold_jump"),
     png!("icon_needle_storm"),
     png!("icon_harvest"),
+    png!("icon_long_watch"),
+    png!("icon_wide_dome"),
+    png!("icon_sanctuary"),
+    png!("icon_emplacement"),
+    png!("icon_prism"),
+    png!("icon_focus_lens"),
+    png!("icon_aftershock"),
+    png!("icon_tar_field"),
+    png!("icon_twin_domes"),
+    png!("icon_servos"),
+    png!("icon_autoloader"),
+    png!("icon_heavy_barrel"),
+    png!("icon_rocket_pod"),
+    png!("icon_overvolt"),
+    png!("icon_solder"),
+    png!("icon_twin_turrets"),
+    png!("icon_scuttle"),
+    png!("icon_tesla_coil"),
+    png!("icon_wide_maw"),
+    png!("icon_bloodletting"),
+    png!("icon_transfusion"),
+    png!("icon_feast"),
+    png!("icon_barbed"),
+    png!("icon_hooked"),
+    png!("icon_second_bite"),
+    png!("icon_numbing"),
+    png!("icon_gorged"),
+    png!("icon_long_hour"),
+    png!("icon_wide_hour"),
+    png!("icon_borrowed_time"),
+    png!("icon_paradox"),
+    png!("icon_reverb"),
+    png!("icon_phased"),
+    png!("icon_rewind"),
+    png!("icon_full_stop"),
+    png!("icon_stopwatch"),
 ];
 
 /// A portal, as it spins, at each of its sizes.
@@ -488,6 +596,78 @@ const RELICS: [[&str; 4]; Relic::ALL.len()] = [
         png!("relic_undertow_2"),
         png!("relic_undertow_3"),
     ],
+    [
+        png!("relic_pilgrim_0"),
+        png!("relic_pilgrim_1"),
+        png!("relic_pilgrim_2"),
+        png!("relic_pilgrim_3"),
+    ],
+    [
+        png!("relic_bramble_0"),
+        png!("relic_bramble_1"),
+        png!("relic_bramble_2"),
+        png!("relic_bramble_3"),
+    ],
+    [
+        png!("relic_hearth_0"),
+        png!("relic_hearth_1"),
+        png!("relic_hearth_2"),
+        png!("relic_hearth_3"),
+    ],
+    [
+        png!("relic_treads_0"),
+        png!("relic_treads_1"),
+        png!("relic_treads_2"),
+        png!("relic_treads_3"),
+    ],
+    [
+        png!("relic_repair_arm_0"),
+        png!("relic_repair_arm_1"),
+        png!("relic_repair_arm_2"),
+        png!("relic_repair_arm_3"),
+    ],
+    [
+        png!("relic_spare_parts_0"),
+        png!("relic_spare_parts_1"),
+        png!("relic_spare_parts_2"),
+        png!("relic_spare_parts_3"),
+    ],
+    [
+        png!("relic_hemophage_0"),
+        png!("relic_hemophage_1"),
+        png!("relic_hemophage_2"),
+        png!("relic_hemophage_3"),
+    ],
+    [
+        png!("relic_brine_0"),
+        png!("relic_brine_1"),
+        png!("relic_brine_2"),
+        png!("relic_brine_3"),
+    ],
+    [
+        png!("relic_riptide_0"),
+        png!("relic_riptide_1"),
+        png!("relic_riptide_2"),
+        png!("relic_riptide_3"),
+    ],
+    [
+        png!("relic_hour_hand_0"),
+        png!("relic_hour_hand_1"),
+        png!("relic_hour_hand_2"),
+        png!("relic_hour_hand_3"),
+    ],
+    [
+        png!("relic_deja_vu_0"),
+        png!("relic_deja_vu_1"),
+        png!("relic_deja_vu_2"),
+        png!("relic_deja_vu_3"),
+    ],
+    [
+        png!("relic_pendulum_0"),
+        png!("relic_pendulum_1"),
+        png!("relic_pendulum_2"),
+        png!("relic_pendulum_3"),
+    ],
 ];
 
 /// The icon of each [`Ascent`].
@@ -739,7 +919,35 @@ const PERKS: [&str; Perk::ALL.len()] = [
 ];
 
 /// What stands for each ship's own weapon.
-const OWN_WEAPONS: [&str; Ship::ALL.len()] = [png!("weapon_pulse"), png!("weapon_hammer"), png!("weapon_needle")];
+const OWN_WEAPONS: [&str; Ship::ALL.len()] = [
+    png!("weapon_pulse"),
+    png!("weapon_hammer"),
+    png!("weapon_needle"),
+    png!("weapon_cutter"),
+    png!("weapon_welder"),
+    png!("weapon_barb"),
+    png!("weapon_echo"),
+];
+
+/// An engineer's turret, turning clockwise from facing right.
+const TURRET: [&str; DIRECTIONS] = [
+    png!("turret_00"),
+    png!("turret_01"),
+    png!("turret_02"),
+    png!("turret_03"),
+    png!("turret_04"),
+    png!("turret_05"),
+    png!("turret_06"),
+    png!("turret_07"),
+    png!("turret_08"),
+    png!("turret_09"),
+    png!("turret_10"),
+    png!("turret_11"),
+    png!("turret_12"),
+    png!("turret_13"),
+    png!("turret_14"),
+    png!("turret_15"),
+];
 
 /// The capsule each of [`WeaponType::PICKUPS`] comes in.
 const WEAPONS: [&str; WeaponType::PICKUPS.len()] = [
@@ -1027,6 +1235,7 @@ pub struct Art {
     perks:          Vec<Sprite>,
     asteroid:       Vec<Sprite>,
     ships:          Vec<Vec<Sprite>>,
+    turret:         Vec<Sprite>,
     mini_missile:   Vec<Sprite>,
     slug:           Vec<Sprite>,
     cryo:           Vec<Vec<Sprite>>,
@@ -1065,6 +1274,7 @@ impl Art {
 
         Self {
             ships: SHIPS.map(|names: [&str; DIRECTIONS]| names.map(&mut one).into()).into(),
+            turret: TURRET.map(&mut one).into(),
             mini_missile: MINI_MISSILE.map(&mut one).into(),
             slug: SLUG.map(&mut one).into(),
             cryo: CRYO.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
@@ -1204,6 +1414,11 @@ impl Art {
         &self.mini_missile[direction(angle)]
     }
 
+    /// An engineer's turret, aiming at `angle`.
+    pub fn turret(&self, angle: f32) -> &Sprite {
+        &self.turret[direction(angle)]
+    }
+
     pub fn slug(&self, angle: f32) -> &Sprite {
         &self.slug[direction(angle)]
     }
@@ -1324,6 +1539,7 @@ mod tests {
         let flat =
             |rows: &[&[&'static str]]| -> Vec<&'static str> { rows.iter().flat_map(|r| r.iter().copied()).collect() };
         let mut names: Vec<&str> = Vec::new();
+        names.extend(TURRET);
         names.extend(SHIPS.iter().flatten().copied().chain(ENEMIES.iter().flatten().copied()));
         names.extend(
             SERPENT_HEAD

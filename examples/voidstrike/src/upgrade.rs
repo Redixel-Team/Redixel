@@ -150,11 +150,47 @@ pub enum Upgrade {
     ColdJump,
     NeedleStorm,
     Harvest,
+    LongWatch,
+    WideDome,
+    Sanctuary,
+    Emplacement,
+    Prism,
+    FocusLens,
+    Aftershock,
+    TarField,
+    TwinDomes,
+    Servos,
+    Autoloader,
+    HeavyBarrel,
+    RocketPod,
+    Overvolt,
+    Solder,
+    TwinTurrets,
+    Scuttle,
+    TeslaCoil,
+    WideMaw,
+    Bloodletting,
+    Transfusion,
+    Feast,
+    Barbed,
+    Hooked,
+    SecondBite,
+    Numbing,
+    Gorged,
+    LongHour,
+    WideHour,
+    BorrowedTime,
+    Paradox,
+    Reverb,
+    Phased,
+    Rewind,
+    FullStop,
+    Stopwatch,
 }
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 56] = [
+    pub const ALL: [Upgrade; 92] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -211,6 +247,42 @@ impl Upgrade {
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
+        Upgrade::LongWatch,
+        Upgrade::WideDome,
+        Upgrade::Sanctuary,
+        Upgrade::Emplacement,
+        Upgrade::Prism,
+        Upgrade::FocusLens,
+        Upgrade::Aftershock,
+        Upgrade::TarField,
+        Upgrade::TwinDomes,
+        Upgrade::Servos,
+        Upgrade::Autoloader,
+        Upgrade::HeavyBarrel,
+        Upgrade::RocketPod,
+        Upgrade::Overvolt,
+        Upgrade::Solder,
+        Upgrade::TwinTurrets,
+        Upgrade::Scuttle,
+        Upgrade::TeslaCoil,
+        Upgrade::WideMaw,
+        Upgrade::Bloodletting,
+        Upgrade::Transfusion,
+        Upgrade::Feast,
+        Upgrade::Barbed,
+        Upgrade::Hooked,
+        Upgrade::SecondBite,
+        Upgrade::Numbing,
+        Upgrade::Gorged,
+        Upgrade::LongHour,
+        Upgrade::WideHour,
+        Upgrade::BorrowedTime,
+        Upgrade::Paradox,
+        Upgrade::Reverb,
+        Upgrade::Phased,
+        Upgrade::Rewind,
+        Upgrade::FullStop,
+        Upgrade::Stopwatch,
     ];
 
     /// What each upgrade is.
@@ -452,6 +524,156 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Phantom),
             ),
+            Upgrade::LongWatch => Info::new("LONG WATCH", "THE DOME STANDS FOR LONGER", 3, Group::Ship(Ship::Sentinel))
+                .gaining("SECONDS", 1, ""),
+            Upgrade::WideDome => Info::new("WIDE DOME", "THE DOME COVERS MORE", 3, Group::Ship(Ship::Sentinel))
+                .after(Upgrade::LongWatch)
+                .gaining("REACH", 15, "%"),
+            Upgrade::Sanctuary => {
+                Info::new("SANCTUARY", "THE DOME REPAIRS WHOEVER IS IN IT", 2, Group::Ship(Ship::Sentinel))
+                    .after(Upgrade::WideDome)
+                    .gaining("REPAIR", 4, "/S")
+            }
+            Upgrade::Emplacement => {
+                Info::new("EMPLACEMENT", "FIRE 35% FASTER INSIDE THE DOME", 1, Group::Ship(Ship::Sentinel))
+                    .after(Upgrade::Sanctuary)
+            }
+            Upgrade::Prism => Info::new("PRISM", "THE BEAM SPLITS INTO THREE", 1, Group::Arsenal(WeaponType::Cutter))
+                .or(Upgrade::FocusLens),
+            Upgrade::FocusLens => Info::new(
+                "FOCUS LENS",
+                "THE BEAM REACHES FARTHER AND PIERCES MORE",
+                1,
+                Group::Arsenal(WeaponType::Cutter),
+            )
+            .or(Upgrade::Prism),
+            Upgrade::Aftershock => {
+                Info::new("AFTERSHOCK", "THE DOME BLOWS UP AS IT FADES", 1, Group::Ability(Ship::Sentinel))
+            }
+            Upgrade::TarField => Info::new(
+                "TAR FIELD",
+                "ENEMIES SLOW DOWN INSIDE THE DOME",
+                1,
+                Group::Ability(Ship::Sentinel),
+            ),
+            Upgrade::TwinDomes => {
+                Info::new("TWIN DOMES", "TWO DOMES CAN STAND AT ONCE", 1, Group::Ability(Ship::Sentinel))
+            }
+            Upgrade::Servos => {
+                Info::new("SERVOS", "THE TURRET LASTS LONGER", 3, Group::Ship(Ship::Engineer)).gaining("SECONDS", 2, "")
+            }
+            Upgrade::Autoloader => Info::new("AUTOLOADER", "THE TURRET FIRES FASTER", 3, Group::Ship(Ship::Engineer))
+                .after(Upgrade::Servos)
+                .gaining("FIRE RATE", 20, "%"),
+            Upgrade::HeavyBarrel => Info::new("HEAVY BARREL", "THE TURRET HITS HARDER", 2, Group::Ship(Ship::Engineer))
+                .after(Upgrade::Autoloader)
+                .gaining("DAMAGE", 30, "%"),
+            Upgrade::RocketPod => Info::new(
+                "ROCKET POD",
+                "EVERY FOURTH SHOT OF THE TURRET IS A MISSILE",
+                1,
+                Group::Ship(Ship::Engineer),
+            )
+            .after(Upgrade::HeavyBarrel),
+            Upgrade::Overvolt => Info::new(
+                "OVERVOLT",
+                "LIGHTNING JUMPS TWO MORE TIMES",
+                1,
+                Group::Arsenal(WeaponType::Welder),
+            )
+            .or(Upgrade::Solder),
+            Upgrade::Solder => {
+                Info::new("SOLDER", "LIGHTNING SLOWS WHAT IT HITS", 1, Group::Arsenal(WeaponType::Welder))
+                    .or(Upgrade::Overvolt)
+            }
+            Upgrade::TwinTurrets => Info::new(
+                "TWIN TURRETS",
+                "TWO TURRETS CAN STAND AT ONCE",
+                1,
+                Group::Ability(Ship::Engineer),
+            ),
+            Upgrade::Scuttle => Info::new(
+                "SCUTTLE",
+                "THE TURRET BLOWS UP WHEN IT IS DONE",
+                1,
+                Group::Ability(Ship::Engineer),
+            ),
+            Upgrade::TeslaCoil => Info::new(
+                "TESLA COIL",
+                "THE TURRET ZAPS ALL AROUND NOW AND THEN",
+                1,
+                Group::Ability(Ship::Engineer),
+            ),
+            Upgrade::WideMaw => Info::new("WIDE MAW", "THE PULSE REACHES FARTHER", 3, Group::Ship(Ship::Lamprey))
+                .gaining("REACH", 15, "%"),
+            Upgrade::Bloodletting => Info::new("BLOODLETTING", "THE PULSE HITS HARDER", 3, Group::Ship(Ship::Lamprey))
+                .after(Upgrade::WideMaw)
+                .gaining("DAMAGE", 40, "%"),
+            Upgrade::Transfusion => Info::new(
+                "TRANSFUSION",
+                "EACH ENEMY CAUGHT MENDS MORE HULL",
+                2,
+                Group::Ship(Ship::Lamprey),
+            )
+            .after(Upgrade::Bloodletting)
+            .gaining("PER ENEMY", 1, ""),
+            Upgrade::Feast => Info::new("FEAST", "EACH ENEMY CAUGHT CHARGES YOUR SHOT", 1, Group::Ship(Ship::Lamprey))
+                .after(Upgrade::Transfusion),
+            Upgrade::Barbed => Info::new("BARBED", "DARTS POISON, MORE AND MORE", 1, Group::Arsenal(WeaponType::Barb))
+                .or(Upgrade::Hooked),
+            Upgrade::Hooked => {
+                Info::new("HOOKED", "DARTS DRAG ENEMIES ALONG", 1, Group::Arsenal(WeaponType::Barb)).or(Upgrade::Barbed)
+            }
+            Upgrade::SecondBite => Info::new(
+                "SECOND BITE",
+                "THE PULSE COMES BACK A MOMENT LATER",
+                1,
+                Group::Ability(Ship::Lamprey),
+            ),
+            Upgrade::Numbing => {
+                Info::new("NUMBING", "THE PULSE STUNS WHAT IT CATCHES", 1, Group::Ability(Ship::Lamprey))
+            }
+            Upgrade::Gorged => Info::new("GORGED", "HIT 25% HARDER AFTER A CATCH", 1, Group::Ability(Ship::Lamprey)),
+            Upgrade::LongHour => {
+                Info::new("LONG HOUR", "THE FIELD LASTS LONGER", 3, Group::Ship(Ship::Chrono)).gaining("TIME", 25, "%")
+            }
+            Upgrade::WideHour => Info::new("WIDE HOUR", "THE FIELD REACHES FARTHER", 3, Group::Ship(Ship::Chrono))
+                .after(Upgrade::LongHour)
+                .gaining("REACH", 15, "%"),
+            Upgrade::BorrowedTime => {
+                Info::new("BORROWED TIME", "FIRE FASTER INSIDE THE FIELD", 2, Group::Ship(Ship::Chrono))
+                    .after(Upgrade::WideHour)
+                    .gaining("FIRE RATE", 15, "%")
+            }
+            Upgrade::Paradox => {
+                Info::new("PARADOX", "SLOWED ENEMIES TAKE 30% MORE DAMAGE", 1, Group::Ship(Ship::Chrono))
+                    .after(Upgrade::BorrowedTime)
+            }
+            Upgrade::Reverb => {
+                Info::new("REVERB", "EVERY SHOT ECHOES TWICE", 1, Group::Arsenal(WeaponType::Echo)).or(Upgrade::Phased)
+            }
+            Upgrade::Phased => Info::new(
+                "PHASED",
+                "SHOTS FLY THROUGH WALLS AND ONE MORE ENEMY",
+                1,
+                Group::Arsenal(WeaponType::Echo),
+            )
+            .or(Upgrade::Reverb),
+            Upgrade::Rewind => Info::new(
+                "REWIND",
+                "THE FIELD GIVES BACK THE HULL JUST LOST",
+                1,
+                Group::Ability(Ship::Chrono),
+            ),
+            Upgrade::FullStop => Info::new(
+                "FULL STOP",
+                "SHOTS ALL BUT STOP INSIDE THE FIELD",
+                1,
+                Group::Ability(Ship::Chrono),
+            ),
+            Upgrade::Stopwatch => {
+                Info::new("STOPWATCH", "HALF A CHARGE AS THE FIELD ENDS", 1, Group::Ability(Ship::Chrono))
+            }
         }
     }
 
@@ -797,6 +1019,14 @@ impl Loadout {
     /// The fraction of the energy bar a warp takes.
     pub fn warp_cost(&self) -> f32 {
         WARP_COST * self.scaled(Upgrade::PhaseCoil, -0.15)
+    }
+
+    /// How much longer what the ship's ability sets up lasts, and how much farther
+    /// it reaches, as a share of what it would.
+    pub fn device_scale(&self) -> (f32, f32) {
+        let lasting: f32 = self.scaled(Upgrade::LongWatch, 0.25) * self.scaled(Upgrade::Servos, 0.25);
+        let reaching: f32 = self.scaled(Upgrade::WideDome, 0.15) * self.scaled(Upgrade::WideHour, 0.15);
+        (lasting * self.scaled(Upgrade::LongHour, 0.25), reaching)
     }
 
     pub fn tractor_range(&self) -> f32 {

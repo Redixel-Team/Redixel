@@ -13,6 +13,7 @@ use crate::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
+    device::{Device, DeviceKind},
     effects::CREST_STEP,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
@@ -174,6 +175,22 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     for pilot in 0..world.players.len() {
         draw_player(world, canvas, art, pilot);
+    }
+    for turret in world.devices.iter().filter(|d: &&Device| d.kind == DeviceKind::Turret) {
+        let ending: bool = turret.timer < 1.0 && (world.time * 12.0).fract() < 0.5;
+        let tint: Color = if ending {
+            Color::rgb(1.0, 0.5, 0.4)
+        } else {
+            Color::WHITE
+        };
+        canvas.image(art.turret(turret.facing), turret.pos, 1.0, tint);
+        let left: Vec2 = snapped(turret.pos + Vec2::new(-18.0, 24.0));
+        canvas.bar(
+            left,
+            Vec2::new(36.0, PIXEL),
+            turret.timer / turret.life,
+            opaque(world.ship_color(turret.owner)),
+        );
     }
     for asteroid in &world.asteroids {
         canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
@@ -609,6 +626,41 @@ fn pull_progress(elapsed: f32, lead: f32) -> f32 {
     slow * elapsed + (fast - slow) * ramped
 }
 
+/// Draws a dome, a shell of light with facets running round it, or a field, a
+/// clock face whose hands go round as it runs out. Either flickers at the end.
+fn draw_device(world: &World, canvas: &mut Canvas, device: &Device) {
+    const FACETS: usize = 12;
+
+    let time: f32 = world.time;
+    let ending: bool = device.timer < 0.8 && (time * 16.0).fract() < 0.5;
+    let strength: f32 = if ending { 0.35 } else { 1.0 };
+    let color: Color = opaque(world.ship_color(device.owner));
+    let at = |angle: f32, away: f32| -> Vec2 { device.pos + from_angle(angle) * (device.reach * away) };
+    let haze: f32 = if device.kind == DeviceKind::Dome { 0.03 } else { 0.01 };
+    canvas.disc(device.pos, device.reach, color.with_alpha(haze * strength));
+    canvas.ring(device.pos, device.reach, color.with_alpha(0.8 * strength));
+
+    let ticks = (0..FACETS).map(|i: usize| TAU * i as f32 / FACETS as f32);
+    if device.kind == DeviceKind::Dome {
+        canvas.ring(device.pos, device.reach * 0.93, color.with_alpha(0.25 * strength));
+        for angle in ticks.map(|a: f32| a + time * 0.25) {
+            let wave: f32 = 0.5 + 0.5 * (angle * 3.0 + time * 4.0).sin();
+            canvas.line(at(angle, 0.93), at(angle, 1.0), PIXEL, color.with_alpha(0.7 * strength));
+            canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
+        }
+        return;
+    }
+    for (i, angle) in ticks.enumerate() {
+        let inner: f32 = if i % 3 == 0 { 0.86 } else { 0.93 };
+        canvas.line(at(angle, inner), at(angle, 1.0), PIXEL, color.with_alpha(0.6 * strength));
+    }
+    let spent: f32 = 1.0 - (device.timer / device.life).clamp(0.0, 1.0);
+    for (turns, long, width) in [(1.0, 0.8, PIXEL), (1.0 / 12.0, 0.5, 2.0 * PIXEL)] {
+        let angle: f32 = -PI / 2.0 + TAU * spent * turns;
+        canvas.line(at(angle, 0.16), at(angle, long), width, color.with_alpha(0.3 * strength));
+    }
+}
+
 /// Draws the lights under the ships: warnings, explosions and auras.
 fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     let ship: Ship = world.players[me].loadout.ship;
@@ -619,6 +671,9 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     for decoy in &world.decoys {
         let tint: Color = opaque(world.ship_color(me)).with_alpha(0.7);
         canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
+    }
+    for device in world.devices.iter().filter(|d: &&Device| d.kind != DeviceKind::Turret) {
+        draw_device(world, canvas, device);
     }
     for wing in &world.wings {
         let tint: Color = opaque(Ship::Vanguard.stats().color).with_alpha(0.8);
@@ -1365,6 +1420,26 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
         }
         WeaponType::Hammer if bullet.charged => draw_shockwave(canvas, art, bullet),
         WeaponType::Needle if bullet.charged => draw_blade(canvas, art, bullet, time),
+        WeaponType::Cutter if bullet.charged => {
+            canvas.bolt(bullet.pos, dir, 330.0, bullet.size, color);
+            canvas.bolt(bullet.pos, dir, 300.0, bullet.size * 0.4, Color::WHITE);
+            draw_glow(canvas, art, bullet.pos, 1.4, color.with_alpha(0.5));
+        }
+        WeaponType::Barb if bullet.charged => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x);
+            let long: f32 = bullet.size * 3.4;
+            draw_glow(canvas, art, bullet.pos, 1.1, color.with_alpha(0.45));
+            canvas.bolt(bullet.pos + dir * 12.0, dir, long, bullet.size * 0.3, color);
+            for out in [side, -side] {
+                let tip: Vec2 = bullet.pos + dir * 18.0;
+                canvas.line(
+                    tip,
+                    tip - dir * (bullet.size * 0.9) + out * (bullet.size * 0.7),
+                    3.0 * PIXEL,
+                    Color::WHITE,
+                );
+            }
+        }
         _ if bullet.charged => draw_comet(canvas, art, bullet, time),
         WeaponType::Hammer => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x) * (bullet.size * 0.6);
@@ -1373,6 +1448,32 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
             canvas.line(bullet.pos - side, bullet.pos + side, 3.0 * PIXEL, Color::WHITE);
         }
         WeaponType::Needle => canvas.bolt(bullet.pos, dir, 30.0, PIXEL * 1.5, color),
+        WeaponType::Cutter => {
+            let fade: f32 = (bullet.life / bullet.max_life).clamp(0.3, 1.0);
+            canvas.bolt(bullet.pos, dir, 150.0, 2.5 * PIXEL, color.with_alpha(fade));
+            draw_glow(canvas, art, bullet.pos, 0.35, color.with_alpha(0.35 * fade));
+        }
+        WeaponType::Barb => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x);
+            draw_glow(canvas, art, bullet.pos, 0.5, color.with_alpha(0.4));
+            canvas.bolt(bullet.pos, dir, 48.0, 2.0 * PIXEL, color);
+            for (back, reach) in [(0.0, 9.0), (33.0, 7.0)] {
+                for out in [side, -side] {
+                    let root: Vec2 = bullet.pos - dir * back;
+                    canvas.line(root, root - dir * 9.0 + out * reach, PIXEL, color);
+                }
+            }
+        }
+        WeaponType::Echo => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x);
+            draw_glow(canvas, art, bullet.pos, 0.45, color.with_alpha(0.35));
+            for (back, reach, alpha) in [(0.0, 10.0, 1.0), (9.0, 8.0, 0.55), (18.0, 6.0, 0.25)] {
+                let middle: Vec2 = bullet.pos - dir * back;
+                for out in [side, -side] {
+                    canvas.line(middle, middle + out * reach - dir * 6.0, 2.0 * PIXEL, color.with_alpha(alpha));
+                }
+            }
+        }
         WeaponType::Plasma => {
             draw_glow(canvas, art, bullet.pos, 0.6, color.with_alpha(0.4));
             draw_orb(canvas, art, bullet.pos, 1.1 + 0.15 * pulse, color);

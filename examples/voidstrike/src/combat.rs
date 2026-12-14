@@ -87,6 +87,22 @@ const ANCHOR_PIERCE: u32 = 2;
 /// How hard the copy beside a ship hits for what the ship does.
 const WING_SHARE: f32 = 0.6;
 
+/// How many enemies an arc welder's lightning reaches, and how many its storm.
+const WELD_JUMPS: usize = 2;
+const WELD_TARGETS: u32 = 7;
+/// How much wider a prism spreads a beam in three, and how hard each hits.
+const PRISM_FAN: f32 = 0.2;
+const PRISM_SHARE: f32 = 0.5;
+/// How long after a shot of an echo gun it fires again, and how hard, and how hard
+/// the echoes of its charged shot hit.
+const ECHO_DELAY: f32 = 0.22;
+const ECHO_SHARE: f32 = 0.45;
+const ECHO_CHARGED: f32 = 0.6;
+/// How much of the damage done a hemophage mends, and the most for a hit.
+const HEMOPHAGE: (f32, f32) = (0.01, 1.0);
+/// How long after a charged shot it fires again by itself.
+const DEJA_VU: f32 = 0.7;
+
 /// How far lightning reaches from the ship, and then from enemy to enemy.
 const ARC_REACH: f32 = 340.0;
 const ARC_JUMP: f32 = 200.0;
@@ -117,6 +133,12 @@ const DOUBLE_SIDE: f32 = 8.0;
 
 const DRONE_COOLDOWN: f32 = 0.7;
 const DRONE_DAMAGE: f32 = 10.0;
+
+/// `facing` turned towards `aim`, the short way round, by at most `most`.
+pub(crate) fn spin(facing: f32, aim: f32, most: f32) -> f32 {
+    let off: f32 = (aim - facing + PI).rem_euclid(TAU) - PI;
+    facing + off.clamp(-most, most)
+}
 
 impl World {
     /// Where the player's drones are.
@@ -178,6 +200,9 @@ impl World {
         }
         if self.players[pilot].ambush > 0.0 {
             factor += self.players[pilot].loadout.ambush_bonus();
+        }
+        if self.players[pilot].gorged > 0.0 {
+            factor += 0.25;
         }
         factor * self.might(pilot)
     }
@@ -266,7 +291,21 @@ impl World {
                 Upgrade::Conductor => bullet.arcs = true,
                 Upgrade::Stasis => bullet.stuns = true,
                 Upgrade::Fission => bullet.split = split(0.5),
-                Upgrade::Gravity => bullet.pull = GRAVITY_PULL,
+                Upgrade::Gravity | Upgrade::Hooked => bullet.pull = GRAVITY_PULL,
+                Upgrade::Prism => {
+                    bullet.damage = damage * PRISM_SHARE;
+                }
+                Upgrade::FocusLens => {
+                    bullet.life *= 1.6;
+                    bullet.max_life = bullet.life;
+                    bullet.pierce += 2;
+                }
+                Upgrade::Solder => bullet.chills = true,
+                Upgrade::Barbed => bullet.venom = true,
+                Upgrade::Phased => {
+                    bullet.ghost = true;
+                    bullet.pierce += 1;
+                }
                 _ => {}
             }
         }
@@ -310,7 +349,7 @@ impl World {
             1.4
         } else {
             1.0
-        };
+        } * self.device_haste(pilot);
         self.players[pilot].shoot_cooldown = self.cooldown(pilot) / rush;
         self.players[pilot].vel -= facing * stats.recoil;
         let cost: f32 = self.players[pilot].loadout.ammo_per_shot();
@@ -320,7 +359,8 @@ impl World {
         self.cue(Cue::Shoot(weapon));
     }
 
-    /// Fires everything a single shot of `weapon` takes, from `muzzle`.
+    /// Fires everything a single shot of `weapon` takes, from `muzzle`, or for a
+    /// beam, which cuts whatever is right up against the ship, from its middle.
     fn volley(&mut self, pilot: usize, weapon: WeaponType, muzzle: Vec2) {
         let stats: WeaponStats = weapon.stats();
         if weapon == WeaponType::Ion {
@@ -332,14 +372,91 @@ impl World {
             self.arc(pilot, ARC_JUMPS + extra);
             return;
         }
+        if weapon == WeaponType::Welder {
+            let extra: usize = if self.players[pilot].loadout.has(Upgrade::Overvolt) {
+                2
+            } else {
+                0
+            };
+            self.arc(pilot, WELD_JUMPS + extra);
+            return;
+        }
 
         let single: bool = weapon == WeaponType::Scatter && self.players[pilot].loadout.has(Upgrade::MassDriver);
-        let pellets: usize = if single { 1 } else { stats.pellets };
+        let beam: bool = weapon == WeaponType::Cutter;
+        let muzzle: Vec2 = if beam {
+            muzzle - from_angle(self.players[pilot].facing) * MUZZLE
+        } else {
+            muzzle
+        };
+        let prism: bool = beam && self.players[pilot].loadout.has(Upgrade::Prism);
+        let (pellets, spread): (usize, f32) = match () {
+            _ if single => (1, stats.spread),
+            _ if prism => (3, PRISM_FAN),
+            _ => (stats.pellets, stats.spread),
+        };
         for i in 0..pellets {
-            let fan: f32 = (i as f32 - (pellets - 1) as f32 / 2.0) * stats.spread;
+            let fan: f32 = (i as f32 - (pellets - 1) as f32 / 2.0) * spread;
             let angle: f32 = self.players[pilot].facing + fan + self.rng.signed() * stats.jitter;
             let bullet: Bullet = self.forge(pilot, muzzle, from_angle(angle));
+            if weapon == WeaponType::Echo {
+                self.echo(&bullet, ECHO_SHARE, ECHO_DELAY);
+            }
             self.bullets.push(bullet);
+        }
+    }
+
+    /// Has `shot` fire again by itself after `delay`, doing `share` of what it does,
+    /// and once more after as long again if its ship's shots reverberate.
+    fn echo(&mut self, shot: &Bullet, share: f32, delay: f32) {
+        let again: bool = self.players[shot.owner].loadout.has(Upgrade::Reverb);
+        for k in 0..if again { 2 } else { 1 } {
+            self.echoes.push((
+                delay * (k + 1) as f32,
+                Bullet {
+                    damage: shot.damage * share,
+                    blast_damage: shot.blast_damage * share,
+                    ..shot.clone()
+                },
+            ));
+        }
+    }
+
+    /// Fires the echoes that are due.
+    pub(crate) fn step_echoes(&mut self, dt: f32) {
+        for echo in &mut self.echoes {
+            echo.0 -= dt;
+        }
+        let due: Vec<(f32, Bullet)> = self
+            .echoes
+            .extract_if(.., |echo: &mut (f32, Bullet)| echo.0 <= 0.0)
+            .collect();
+        for (_, shot) in due {
+            self.fx.spawn_ring(shot.pos, 24.0, shot.color());
+            self.bullets.push(shot);
+        }
+    }
+
+    /// Where the nearest enemy in sight of `pos` is, at most `reach` away.
+    pub(crate) fn sighted(&self, pos: Vec2, reach: f32) -> Option<Vec2> {
+        self.enemies
+            .iter()
+            .filter(|e: &&Enemy| !e.illusion && (e.pos - pos).length() < reach)
+            .filter(|e: &&Enemy| self.arena.clear_path(pos, e.pos, 4.0))
+            .min_by(|a: &&Enemy, b: &&Enemy| (a.pos - pos).length_sq().total_cmp(&(b.pos - pos).length_sq()))
+            .map(|e: &Enemy| e.pos)
+    }
+
+    /// Lightning from `pos` into so many enemies around it, for the ship `pilot`.
+    pub(crate) fn zap_around(&mut self, pilot: usize, pos: Vec2, (reach, targets): (f32, usize), damage: f32) {
+        let color: Rgb = self.ship_color(pilot);
+        let mut struck: Vec<u32> = Vec::new();
+        while struck.len() < targets
+            && let Some(index) = self.nearest_enemy(pos, reach, &struck)
+        {
+            struck.push(self.enemies[index].id);
+            self.fx.spawn_beam(pos, self.enemies[index].pos, color);
+            self.damage_enemy((pilot, None), index, damage, pos, Vec2::ZERO);
         }
     }
 
@@ -440,7 +557,7 @@ impl World {
         let (slugs, relays, blades): (bool, u32, u32) =
             (has(Upgrade::MassDriver), extra(Upgrade::Relay, 3), extra(Upgrade::Skewer, 2));
         let wider: f32 = if has(Upgrade::Gravity) { 1.5 } else { 1.0 };
-        let fission: bool = has(Upgrade::Fission);
+        let (fission, prism): (bool, bool) = (has(Upgrade::Fission), has(Upgrade::Prism));
         let mut plain: Bullet = Bullet {
             charged: true,
             ..self.forge(pilot, pos, from_angle(facing))
@@ -557,6 +674,47 @@ impl World {
                 ..plain
             }),
             WeaponType::Ion => self.storm(pilot, (count(STORM_TARGETS as u32) + relays) as usize, 65.0 * each),
+            WeaponType::Cutter => {
+                let beams: u32 = if prism { 3 } else { 1 };
+                let share: f32 = if prism { PRISM_SHARE } else { 1.0 };
+                for i in 0..beams {
+                    self.bullets.push(Bullet {
+                        vel: towards(fanned(i, beams, PRISM_FAN)) * plain.vel.length(),
+                        size: 18.0 + 24.0 * charge,
+                        damage: 190.0 * power * share,
+                        pierce: 99,
+                        ghost: true,
+                        life: plain.life * 2.2,
+                        max_life: plain.life * 2.2,
+                        ..plain.clone()
+                    });
+                }
+            }
+            WeaponType::Welder => {
+                let more: u32 = extra(Upgrade::Overvolt, 2);
+                self.storm(pilot, (count(WELD_TARGETS) + more) as usize, 58.0 * each);
+            }
+            WeaponType::Barb => self.bullets.push(Bullet {
+                vel: from_angle(facing) * 520.0,
+                size: 21.0 + 18.0 * charge,
+                damage: 90.0 * power,
+                pierce: 99,
+                returns: true,
+                pull: GRAVITY_PULL + plain.pull,
+                life: 1.5,
+                max_life: 1.5,
+                ..plain
+            }),
+            WeaponType::Echo => {
+                let shot: Bullet = Bullet {
+                    size: 15.0 + 18.0 * charge,
+                    damage: 78.0 * power,
+                    pierce: plain.pierce + count(2),
+                    ..plain
+                };
+                self.echo(&shot, ECHO_CHARGED, ECHO_DELAY * 1.5);
+                self.bullets.push(shot);
+            }
         }
 
         let color: Rgb = weapon.color();
@@ -574,6 +732,10 @@ impl World {
         self.players[pilot].spend_ammo(weapon.stats().ammo * CHARGED_AMMO * charge);
         self.burst(pos, color, 24, 320.0, 0.4, 8.0);
         self.cue(Cue::ChargedShot);
+        let player: &mut Player = &mut self.players[pilot];
+        if player.loadout.holds(Relic::DejaVu) && player.deja.is_none() {
+            player.deja = Some((charge, DEJA_VU));
+        }
     }
 
     /// Moves every bullet and resolves what it hits, in steps short enough for
@@ -780,6 +942,8 @@ impl World {
             damage
         };
         let enemy: &mut Enemy = &mut self.enemies[index];
+        let late: bool = enemy.chill > 0.0 && self.players[pilot].loadout.has(Upgrade::Paradox);
+        let damage: f32 = if late { damage * 1.3 } else { damage };
         let (id, pos, kind): (u32, Vec2, EnemyKind) = (enemy.id, enemy.pos, enemy.kind);
         let before: f32 = enemy.health.max(0.0);
         if !enemy.hurt(damage, from) {
@@ -796,6 +960,9 @@ impl World {
         }
         let dealt: f32 = before - enemy.health.max(0.0);
         self.credit(pilot, weapon, dealt);
+        if self.players[pilot].loadout.holds(Relic::Hemophage) {
+            self.heal(pilot, (dealt * HEMOPHAGE.0).min(HEMOPHAGE.1));
+        }
         self.burst(pos, kind.stats().color, 5, 200.0, 0.3, 5.0);
         if critical {
             self.spread_critical((pilot, weapon), id, pos, damage * CRIT_SHARE);
@@ -1598,7 +1765,8 @@ mod tests {
                     .iter()
                     .map(|e: &Enemy| e.stun + e.chill + 2.0 * e.burn + e.venom + e.vel.length())
                     .sum();
-                seen += &format!("{} {health} {held} {}\n", world.bullets.len(), world.players[0].ammo);
+                let shots: usize = world.bullets.len() + world.echoes.len();
+                seen += &format!("{shots} {health} {held} {}\n", world.players[0].ammo);
             }
             seen
         };

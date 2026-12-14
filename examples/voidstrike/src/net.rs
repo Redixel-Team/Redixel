@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     common::Rgb,
     deck::Card,
+    device::{Device, DeviceKind},
     effects::Fx,
     enemy::{Enemy, EnemyKind, Guard, Mode},
     quirk::Quirk,
@@ -22,7 +23,7 @@ use crate::{
 pub const PORT: u16 = 5000;
 
 /// Tells this game's builds apart from any other's on the same port.
-pub const PROTOCOL: u64 = 0x564F_4944_5354_5201;
+pub const PROTOCOL: u64 = 0x564F_4944_5354_5202;
 
 /// How many ships can fly together.
 pub const CREW: usize = 4;
@@ -208,6 +209,19 @@ pub struct Snapshot {
     pub hazards:     Vec<HazardState>,
     pub decoys:      Vec<(Point, f32)>,
     pub wings:       Vec<(Point, f32)>,
+    pub devices:     Vec<DeviceState>,
+}
+
+/// What there is to see of what an ability set up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub kind:   DeviceKind,
+    pub pos:    Point,
+    pub facing: f32,
+    pub reach:  f32,
+    pub timer:  f32,
+    pub life:   f32,
+    pub owner:  u8,
 }
 
 /// What there is to see of a ship.
@@ -498,6 +512,19 @@ impl World {
                 .collect(),
             decoys:      self.decoys.iter().map(|d: &Decoy| (point(d.pos), d.facing)).collect(),
             wings:       self.wings.iter().map(|w: &Decoy| (point(w.pos), w.facing)).collect(),
+            devices:     self
+                .devices
+                .iter()
+                .map(|d: &Device| DeviceState {
+                    kind:   d.kind,
+                    pos:    point(d.pos),
+                    facing: d.facing,
+                    reach:  d.reach,
+                    timer:  d.timer,
+                    life:   d.life,
+                    owner:  d.owner as u8,
+                })
+                .collect(),
         }
     }
 
@@ -662,6 +689,18 @@ impl World {
         };
         self.decoys = copies(&snapshot.decoys);
         self.wings = copies(&snapshot.wings);
+        let crew: usize = self.players.len();
+        self.devices = snapshot
+            .devices
+            .iter()
+            .filter(|d: &&DeviceState| usize::from(d.owner) < crew)
+            .map(|d: &DeviceState| {
+                let mut device: Device =
+                    Device::new(d.kind, (vec(d.pos), d.facing), (d.reach, d.life), usize::from(d.owner));
+                device.timer = d.timer;
+                device
+            })
+            .collect();
     }
 
     /// Carries a crew member's own copy of the run on between snapshots: what
@@ -728,6 +767,7 @@ impl World {
         self.hazards.clear();
         self.decoys.clear();
         self.wings.clear();
+        self.devices.clear();
         self.mines.clear();
     }
 }

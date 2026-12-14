@@ -8,6 +8,7 @@ pub mod combat;
 pub mod combo;
 pub mod common;
 pub mod deck;
+pub mod device;
 pub mod effects;
 pub mod enemy;
 pub mod font;

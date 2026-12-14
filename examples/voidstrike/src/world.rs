@@ -17,6 +17,7 @@ use crate::{
         squares_overlap,
     },
     deck::{self, Card, Tier},
+    device::Device,
     effects::{Burn, Effects, ParticleProps, Size},
     enemy::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
@@ -138,6 +139,8 @@ const WING_SIDE: f32 = 58.0;
 /// each step of the way.
 const UNDERTOW_REACH: f32 = 170.0;
 const UNDERTOW_PULL: f32 = 7.0;
+/// How long a chrono can still take back what a hit cost it.
+const WOUND_TIME: f32 = 3.0;
 /// How far apart allies can be for a tether to bind them, how close to it
 /// something has to come to be hurt, and how hard.
 pub const TETHER_RANGE: f32 = 520.0;
@@ -438,6 +441,10 @@ pub struct Player {
     pub echo:           f32,
     pub warped:         f32,
     pub hourglass:      bool,
+    pub wound:          (f32, f32),
+    pub bite:           f32,
+    pub gorged:         f32,
+    pub deja:           Option<(f32, f32)>,
     pub souls:          u32,
     pub stats:          Stats,
     passed:             (Vec<Card>, Vec<Relic>),
@@ -502,6 +509,10 @@ impl Player {
             echo:           0.0,
             warped:         0.0,
             hourglass:      true,
+            wound:          (0.0, 0.0),
+            bite:           0.0,
+            gorged:         0.0,
+            deja:           None,
             souls:          0,
             stats:          Stats::default(),
             passed:         (Vec::new(), Vec::new()),
@@ -716,7 +727,8 @@ impl RunMode {
 /// canisters of poison bosses lob, each a cloud once it lands. `husks` are bosses dealt their last
 /// blow, blowing up on their way out. `hurled` are the enemies a shield sent flying
 /// into the others: which, for how long yet, and by whose ship. `wings` are the
-/// copies that fly beside a ship for a while and fire along with it.
+/// copies that fly beside a ship for a while and fire along with it, `devices` what
+/// abilities set up, and `echoes` the shots about to fire again, and when.
 pub struct World {
     pub arena:              Arena,
     pub players:            Vec<Player>,
@@ -728,6 +740,8 @@ pub struct World {
     pub blasts:             Vec<Blast>,
     pub decoys:             Vec<Decoy>,
     pub wings:              Vec<Decoy>,
+    pub devices:            Vec<Device>,
+    pub(crate) echoes:      Vec<(f32, Bullet)>,
     pub hazards:            Vec<Hazard>,
     pub mines:              Vec<Vec2>,
     pub hole:               Option<Vec2>,
@@ -826,6 +840,8 @@ impl World {
             blasts: Vec::new(),
             decoys: Vec::new(),
             wings: Vec::new(),
+            devices: Vec::new(),
+            echoes: Vec::new(),
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -1089,6 +1105,8 @@ impl World {
         self.asteroids.clear();
         self.decoys.clear();
         self.wings.clear();
+        self.devices.clear();
+        self.echoes.clear();
         self.blasts.clear();
         self.hazards.clear();
         self.husks.clear();
@@ -1511,6 +1529,8 @@ impl World {
         self.step_asteroids(dt, trail_due);
         self.step_decoys(dt);
         self.step_wings(dt);
+        self.step_echoes(dt);
+        self.step_devices(dt);
         self.step_rules(dt);
         self.step_hazards(dt);
         self.step_pickups(dt);
@@ -1570,7 +1590,7 @@ impl World {
         });
     }
 
-    fn heal(&mut self, pilot: usize, amount: f32) {
+    pub(crate) fn heal(&mut self, pilot: usize, amount: f32) {
         if self.players[pilot].alive() {
             self.players[pilot].health =
                 (self.players[pilot].health + amount).min(self.players[pilot].loadout.max_health());
@@ -1599,6 +1619,8 @@ impl World {
         let taken: f32 = (damage * ferocity(self.wave)).min(self.players[pilot].loadout.max_health() * WORST_HIT);
         self.players[pilot].health -= taken;
         self.players[pilot].stats.taken += taken;
+        let wound: &mut (f32, f32) = &mut self.players[pilot].wound;
+        *wound = (wound.0 + taken, WOUND_TIME);
         if self.players[pilot].loadout.holds(Relic::Voltaic) {
             self.zap(pilot);
         }
@@ -2132,20 +2154,39 @@ impl World {
             self.players[pilot].aegis = true;
         }
         if matches!(pickup.kind, PickupKind::Weapon(_)) && self.players[pilot].loadout.holds(Relic::HairTrigger) {
-            self.fire_at_once(pilot);
+            self.fire_at_once(pilot, 1.0);
         }
     }
 
-    /// Fires the full charged shot of the weapon in hand for nothing, leaving
-    /// whatever charge the ship had as it was.
-    fn fire_at_once(&mut self, pilot: usize) {
+    /// Fires the charged shot of the weapon in hand for nothing, as if charged to
+    /// `charge`, leaving whatever charge the ship had as it was.
+    fn fire_at_once(&mut self, pilot: usize, charge: f32) {
         let player: &mut Player = &mut self.players[pilot];
         let kept: (f32, f32, f32, bool) = (player.charge, player.charge_rest, player.ammo, player.spare_charge);
-        player.charge = 1.0;
+        player.charge = charge;
         player.spare_charge = false;
         self.release_charge(pilot);
         let player: &mut Player = &mut self.players[pilot];
         (player.charge, player.charge_rest, player.ammo, player.spare_charge) = kept;
+    }
+
+    /// Counts down to what a ship does over again by itself: a lamprey's pulse, and
+    /// a charged shot.
+    fn step_repeats(&mut self, pilot: usize, dt: f32) {
+        let player: &mut Player = &mut self.players[pilot];
+        if player.bite > 0.0 {
+            player.bite -= dt;
+            if player.bite <= 0.0 {
+                self.bite(pilot);
+            }
+        }
+        if let Some((charge, left)) = self.players[pilot].deja {
+            self.players[pilot].deja = Some((charge, left - dt));
+            if left <= dt {
+                self.fire_at_once(pilot, charge);
+                self.players[pilot].deja = None;
+            }
+        }
     }
 
     /// Switches between the ship's own weapon and the one carried besides it.
@@ -2165,6 +2206,13 @@ impl World {
         player.rush = (player.rush - dt).max(0.0);
         player.echo = (player.echo - dt).max(0.0);
         player.warped = (player.warped - dt).max(0.0);
+        player.gorged = (player.gorged - dt).max(0.0);
+        player.wound.1 -= dt;
+        if player.wound.1 <= 0.0 {
+            player.wound.0 = 0.0;
+        }
+        self.step_repeats(pilot, dt);
+        let player: &mut Player = &mut self.players[pilot];
 
         if let Some(aim) = input.aim
             && (aim - player.pos).length_sq() > 1.0
@@ -2553,6 +2601,8 @@ impl World {
                     self.warp(pilot, dir);
                 }
             }
+            Ship::Sentinel | Ship::Engineer | Ship::Lamprey | Ship::Chrono if pressed => self.invoke(pilot),
+            Ship::Sentinel | Ship::Engineer | Ship::Lamprey | Ship::Chrono => {}
         }
 
         self.players[pilot].energy_delay -= dt;
@@ -3704,6 +3754,7 @@ impl World {
         if self.players[slayer].loadout.holds(Relic::Bloodlust) {
             self.players[slayer].rush = RUSH_TIME;
         }
+        self.spare_devices(slayer);
         if self.players[slayer].loadout.holds(Relic::SoulLantern) {
             self.players[slayer].souls += 1;
             if self.players[slayer].souls >= SOULS {
@@ -4011,7 +4062,7 @@ pub mod tests {
             let ships: &[Ship] = if rules.len() == 1 {
                 &Ship::ALL
             } else {
-                &Ship::ALL[i % 3..=i % 3]
+                std::slice::from_ref(&Ship::ALL[i % Ship::ALL.len()])
             };
             for &ship in ships {
                 let mut world: World = World::beyond(i as u64, ship);

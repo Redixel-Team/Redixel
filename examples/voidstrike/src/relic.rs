@@ -27,6 +27,18 @@ use crate::{common::Rng, ship::Ship};
 /// - `Wingman`: a vanguard's boost brings a copy that fires along with it.
 /// - `LightningRod`: a bulwark's shield draws enemy shots into it.
 /// - `Undertow`: a phantom's warp drags the enemies around it along.
+/// - `Pilgrim`: a sentinel's dome goes after it.
+/// - `Bramble`: a sentinel's dome sends shots back.
+/// - `Hearth`: a sentinel's dome burns the enemies in it.
+/// - `Treads`: an engineer's turret goes after it.
+/// - `RepairArm`: an engineer's turret repairs it up close.
+/// - `SpareParts`: an engineer's kills keep its turret running.
+/// - `Hemophage`: a lamprey's hits mend its hull, a little.
+/// - `Brine`: a lamprey's pulse poisons what it catches.
+/// - `Riptide`: a lamprey's pulse swallows enemy shots.
+/// - `HourHand`: a chrono's kills keep its field going.
+/// - `DejaVu`: a chrono's charged shots fire again a moment later.
+/// - `Pendulum`: a chrono's field ends in a blast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Relic {
     CometTrail,
@@ -49,10 +61,22 @@ pub enum Relic {
     Wingman,
     LightningRod,
     Undertow,
+    Pilgrim,
+    Bramble,
+    Hearth,
+    Treads,
+    RepairArm,
+    SpareParts,
+    Hemophage,
+    Brine,
+    Riptide,
+    HourHand,
+    DejaVu,
+    Pendulum,
 }
 
 impl Relic {
-    pub const ALL: [Relic; 20] = [
+    pub const ALL: [Relic; 32] = [
         Relic::CometTrail,
         Relic::Slipstream,
         Relic::Bastion,
@@ -73,6 +97,18 @@ impl Relic {
         Relic::Wingman,
         Relic::LightningRod,
         Relic::Undertow,
+        Relic::Pilgrim,
+        Relic::Bramble,
+        Relic::Hearth,
+        Relic::Treads,
+        Relic::RepairArm,
+        Relic::SpareParts,
+        Relic::Hemophage,
+        Relic::Brine,
+        Relic::Riptide,
+        Relic::HourHand,
+        Relic::DejaVu,
+        Relic::Pendulum,
     ];
 
     pub fn name(self) -> &'static str {
@@ -97,6 +133,18 @@ impl Relic {
             Relic::Wingman => "WINGMAN",
             Relic::LightningRod => "LIGHTNING ROD",
             Relic::Undertow => "UNDERTOW",
+            Relic::Pilgrim => "PILGRIM",
+            Relic::Bramble => "BRAMBLE",
+            Relic::Hearth => "HEARTH",
+            Relic::Treads => "TREADS",
+            Relic::RepairArm => "REPAIR ARM",
+            Relic::SpareParts => "SPARE PARTS",
+            Relic::Hemophage => "HEMOPHAGE",
+            Relic::Brine => "BRINE",
+            Relic::Riptide => "RIPTIDE",
+            Relic::HourHand => "HOUR HAND",
+            Relic::DejaVu => "DEJA VU",
+            Relic::Pendulum => "PENDULUM",
         }
     }
 
@@ -122,6 +170,18 @@ impl Relic {
             Relic::Wingman => "BOOSTING CALLS A COPY THAT FIRES TOO",
             Relic::LightningRod => "YOUR SHIELD DRAWS ENEMY SHOTS IN",
             Relic::Undertow => "WARPING DRAGS ENEMIES ALONG",
+            Relic::Pilgrim => "YOUR DOME FOLLOWS YOU",
+            Relic::Bramble => "YOUR DOME SENDS SHOTS BACK",
+            Relic::Hearth => "YOUR DOME BURNS WHAT ENTERS IT",
+            Relic::Treads => "YOUR TURRET FOLLOWS YOU",
+            Relic::RepairArm => "YOUR TURRET REPAIRS YOU UP CLOSE",
+            Relic::SpareParts => "KILLS KEEP YOUR TURRET RUNNING",
+            Relic::Hemophage => "WHAT YOU HIT MENDS YOUR HULL",
+            Relic::Brine => "YOUR PULSE POISONS WHAT IT CATCHES",
+            Relic::Riptide => "YOUR PULSE SWALLOWS ENEMY SHOTS",
+            Relic::HourHand => "KILLS KEEP YOUR FIELD GOING",
+            Relic::DejaVu => "CHARGED SHOTS FIRE AGAIN BY THEMSELVES",
+            Relic::Pendulum => "YOUR FIELD ENDS IN A BLAST",
         }
     }
 
@@ -131,6 +191,10 @@ impl Relic {
             Relic::CometTrail | Relic::Slipstream | Relic::Wingman => Some(Ship::Vanguard),
             Relic::Bastion | Relic::Shockplate | Relic::LightningRod => Some(Ship::Bulwark),
             Relic::Rift | Relic::Echo | Relic::Undertow => Some(Ship::Phantom),
+            Relic::Pilgrim | Relic::Bramble | Relic::Hearth => Some(Ship::Sentinel),
+            Relic::Treads | Relic::RepairArm | Relic::SpareParts => Some(Ship::Engineer),
+            Relic::Hemophage | Relic::Brine | Relic::Riptide => Some(Ship::Lamprey),
+            Relic::HourHand | Relic::DejaVu | Relic::Pendulum => Some(Ship::Chrono),
             _ => None,
         }
     }

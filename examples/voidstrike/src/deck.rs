@@ -124,8 +124,8 @@ impl Card {
             Card::Repair => 0,
             Card::Tune(weapon, tuning) => 1 + weapon as usize * 2 + tuning as usize,
             Card::Fusion(upgrade) | Card::Ability(upgrade) => 40 + upgrade as usize,
-            Card::Mastery(weapon) => 120 + weapon as usize,
-            Card::Ascension(ascent) => 140 + ascent as usize,
+            Card::Mastery(weapon) => 200 + weapon as usize,
+            Card::Ascension(ascent) => 220 + ascent as usize,
         }
     }
 }

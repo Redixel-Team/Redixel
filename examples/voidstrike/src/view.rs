@@ -40,54 +40,37 @@ fn whole_scale(size: Vec2) -> f32 {
     (size.x / RESOLUTION.0 as f32).min(size.y / RESOLUTION.1 as f32).floor()
 }
 
-/// How far back the game is seen from: near, with its pixels as big as fit, or
-/// far, with them smaller and about half as much again of the map in view. The
-/// interface is drawn in the same pixels as the map, and as it holds to the
-/// edges of what is in view, it only spreads out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Distance {
-    #[default]
-    Near,
-    Far,
+/// Whether the interface is drawn small, set from the options: its camera, its
+/// bounds and the cursor over it all follow it. The map stays the same size.
+static SMALL_INTERFACE: AtomicBool = AtomicBool::new(false);
+
+/// Draws the interface small from now on, or as big as it fits.
+pub fn set_small_interface(small: bool) {
+    SMALL_INTERFACE.store(small, Ordering::Relaxed);
 }
 
-/// How far back the game is seen from, set from the options: every camera and
-/// cursor follows it, so that the map and the interface always share pixels.
-static DISTANCE: AtomicBool = AtomicBool::new(false);
-
-/// Sees the game from `distance` back from now on.
-pub fn set_distance(distance: Distance) {
-    DISTANCE.store(distance == Distance::Far, Ordering::Relaxed);
+/// Whether the interface is drawn small.
+pub fn small_interface() -> bool {
+    SMALL_INTERFACE.load(Ordering::Relaxed)
 }
 
-/// How far back the game is seen from.
-pub fn distance() -> Distance {
-    if DISTANCE.load(Ordering::Relaxed) {
-        Distance::Far
-    } else {
-        Distance::Near
-    }
-}
-
-/// How big the game's pixels are from far away, as a share of how big they are
-/// up close, before rounding down to whole pixels.
-const FAR_SHARE: f32 = 0.75;
+/// How big the pixels of a small interface are, as a share of the map's, before
+/// rounding down to whole ones, and the smallest that still show fine text.
+const SMALL_SHARE: f32 = 0.75;
+const SMALL_LEAST: f32 = 2.0;
 
 /// The resolution to draw at in a `window`-sized window: the largest whole
 /// scale that fits twice [`RESOLUTION`], so that every pixel of the game is the
 /// same size and has room for the interface to be drawn finer, with more of the
-/// map showing where there is room to spare; from `distance` far, half that
-/// scale, so that the map can be drawn in smaller whole pixels. A window too
-/// small for that gets the bare resolution, squeezed.
-pub fn resolution_for(window: Vec2, distance: Distance) -> InternalResolution {
-    let near: f32 = (whole_scale(window) / 2.0).floor();
-    if near < 1.0 {
+/// map showing where there is room to spare. With a `small` interface it is half
+/// that scale, for the interface to have smaller whole pixels than the map. A
+/// window too small for that gets the bare resolution, squeezed.
+pub fn resolution_for(window: Vec2, small: bool) -> InternalResolution {
+    let fits: f32 = (whole_scale(window) / 2.0).floor();
+    if fits < 1.0 {
         return InternalResolution::new(2 * RESOLUTION.0, 2 * RESOLUTION.1);
     }
-    let scale: f32 = match distance {
-        Distance::Near => near,
-        Distance::Far => (near / 2.0).floor().max(1.0),
-    };
+    let scale: f32 = if small { (fits / 2.0).floor().max(1.0) } else { fits };
 
     let even = |length: f32| -> u32 { (length / scale) as u32 / 2 * 2 };
     InternalResolution {
@@ -96,31 +79,25 @@ pub fn resolution_for(window: Vec2, distance: Distance) -> InternalResolution {
     }
 }
 
-/// How many of the surface's pixels an arena unit covers, seen from as far back
-/// as the options say.
+/// How many of the surface's pixels an arena unit covers, always a whole number
+/// for each of the game's.
 fn fit_zoom(surface: Vec2) -> f32 {
-    zoom(surface, distance())
+    whole_scale(surface).max(1.0) / PIXEL
 }
 
-/// How much of the map, and of the interface's space, a `surface`-sized
-/// surface shows.
+/// How much of the map a `surface`-sized surface shows.
 pub fn visible_size(surface: Vec2) -> Vec2 {
     surface / fit_zoom(surface)
 }
 
-/// How many of the surface's pixels an arena unit covers from `distance` away:
-/// as many as fit up close, and from far away fewer, but always a whole number
-/// for each of the game's and never so few that more than the whole map shows.
-fn zoom(surface: Vec2, distance: Distance) -> f32 {
-    let near: f32 = whole_scale(surface).max(1.0);
-    let pixels: f32 = match distance {
-        Distance::Near => near,
-        Distance::Far => {
-            let fewest: f32 = (surface.x * PIXEL / ARENA_SIZE.x)
-                .max(surface.y * PIXEL / ARENA_SIZE.y)
-                .ceil();
-            (near * FAR_SHARE).floor().max(fewest).clamp(1.0, near)
-        }
+/// How many of the surface's pixels a unit of the interface covers: as many as
+/// one of the map, or fewer if it is `small`, whole for each of the game's.
+fn interface_zoom(surface: Vec2, small: bool) -> f32 {
+    let fits: f32 = whole_scale(surface).max(1.0);
+    let pixels: f32 = if small {
+        (fits * SMALL_SHARE).floor().max(SMALL_LEAST).min(fits)
+    } else {
+        fits
     };
     pixels / PIXEL
 }
@@ -128,7 +105,7 @@ fn zoom(surface: Vec2, distance: Distance) -> f32 {
 /// The fixed camera menus and the HUD are drawn through, [`VIEW_SIZE`] big.
 pub fn ui_camera(surface: Vec2) -> Camera2d {
     Camera2d {
-        zoom: fit_zoom(surface),
+        zoom: interface_zoom(surface, small_interface()),
         ..Camera2d::new(VIEW_SIZE / 2.0)
     }
 }
@@ -144,7 +121,7 @@ pub struct Bounds {
 impl Bounds {
     /// The bounds seen through [`ui_camera`].
     pub fn new(surface: Vec2) -> Self {
-        let half: Vec2 = visible_size(surface) / 2.0;
+        let half: Vec2 = surface / interface_zoom(surface, small_interface()) / 2.0;
         Self {
             min: VIEW_SIZE / 2.0 - half,
             max: VIEW_SIZE / 2.0 + half,
@@ -624,7 +601,7 @@ mod tests {
             (1283, 727),
         ] {
             let window: Vec2 = Vec2::new(width as f32, height as f32);
-            let resolution: InternalResolution = resolution_for(window, Distance::Near);
+            let resolution: InternalResolution = resolution_for(window, false);
             let surface: Vec2 = Vec2::new(resolution.width as f32, resolution.height as f32);
             assert!(
                 resolution.width >= RESOLUTION.0 && resolution.height >= RESOLUTION.1,
@@ -651,12 +628,12 @@ mod tests {
             assert!(bounds.max.x >= VIEW_SIZE.x - 0.5 && bounds.max.y >= VIEW_SIZE.y - 0.5);
         }
 
-        let tiny: InternalResolution = resolution_for(Vec2::ZERO, Distance::Far);
+        let tiny: InternalResolution = resolution_for(Vec2::ZERO, true);
         assert_eq!((tiny.width, tiny.height), (2 * RESOLUTION.0, 2 * RESOLUTION.1));
     }
 
     #[test]
-    fn far_away_shows_more_in_smaller_whole_pixels_and_still_fits_the_interface() {
+    fn a_small_interface_has_smaller_whole_pixels_and_leaves_the_map_alone() {
         for (width, height) in [
             (1280, 720),
             (1366, 768),
@@ -666,23 +643,21 @@ mod tests {
             (3840, 2160),
         ] {
             let window: Vec2 = Vec2::new(width as f32, height as f32);
-            let drawn = |distance: Distance| -> (Vec2, f32, f32) {
-                let resolution: InternalResolution = resolution_for(window, distance);
+            let pixels = |small: bool| -> (f32, f32) {
+                let resolution: InternalResolution = resolution_for(window, small);
                 let surface: Vec2 = Vec2::new(resolution.width as f32, resolution.height as f32);
-                let scale: f32 = (resolution.viewport(window).size / surface.x).x;
-                (surface / zoom(surface, distance), zoom(surface, distance) * PIXEL, scale)
+                let scale: f32 = (resolution.viewport(window).size / surface.x).x * PIXEL;
+                (fit_zoom(surface) * scale, interface_zoom(surface, small) * scale)
             };
-            let (seen_near, pixel_near, scale_near): (Vec2, f32, f32) = drawn(Distance::Near);
-            let (seen_far, pixel_far, scale_far): (Vec2, f32, f32) = drawn(Distance::Far);
+            let (map, interface): (f32, f32) = pixels(false);
+            let (map_still, small): (f32, f32) = pixels(true);
 
-            assert!(pixel_far.fract() < 1e-4 && pixel_far * scale_far >= 2.0, "{width}x{height}");
-            assert!(pixel_far * scale_far < pixel_near * scale_near, "{width}x{height}");
             assert!(
-                seen_far.x > seen_near.x * 1.1,
-                "{width}x{height} shows {seen_far:?} against {seen_near:?}"
+                (map - interface).abs() < 1e-3 && (map - map_still).abs() < 1e-3,
+                "{width}x{height}"
             );
-            assert!(seen_far.x <= ARENA_SIZE.x + 0.5 && seen_far.y <= ARENA_SIZE.y + 0.5);
-            assert!(seen_far.x >= VIEW_SIZE.x - 0.5 && seen_far.y >= VIEW_SIZE.y - 0.5);
+            assert!(small < interface && small >= SMALL_LEAST, "{width}x{height}: {small}");
+            assert!((small - small.round()).abs() < 1e-3, "{width}x{height}: {small}");
         }
     }
 

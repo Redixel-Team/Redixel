@@ -449,7 +449,7 @@ pub struct OptionsView {
     pub effects:   f32,
     pub shake:     bool,
     pub scanlines: bool,
-    pub far:       bool,
+    pub small:     bool,
 }
 
 pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &OptionsView, time: f32) {
@@ -460,7 +460,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
         percent("EFFECTS", options.effects),
         switch("SCREEN SHAKE", options.shake),
         switch("SCANLINES", options.scanlines),
-        format!("VIEW: {}", if options.far { "FAR" } else { "NEAR" }),
+        format!("HUD SIZE: {}", if options.small { "SMALL" } else { "NORMAL" }),
         "BACK".into(),
     ];
 

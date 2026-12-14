@@ -752,13 +752,13 @@ pub fn draw_pointer(canvas: &mut Canvas, pos: Vec2) {
     }
 }
 
-/// Darkens every other row of pixels by `strength`, as on an old monitor.
-pub fn draw_scanlines(canvas: &mut Canvas, bounds: Bounds, strength: f32) {
+/// Darkens every other row, each `thick`, by `strength`, as on an old monitor.
+pub fn draw_scanlines(canvas: &mut Canvas, bounds: Bounds, thick: f32, strength: f32) {
     let mut y: f32 = bounds.min.y;
     while y < bounds.max.y {
-        let row: Vec2 = Vec2::new(bounds.size().x, PIXEL);
+        let row: Vec2 = Vec2::new(bounds.size().x, thick);
         canvas.rect(Vec2::new(bounds.min.x, y), row, Color::rgba(0.0, 0.0, 0.0, strength));
-        y += 2.0 * PIXEL;
+        y += 2.0 * thick;
     }
 }
 

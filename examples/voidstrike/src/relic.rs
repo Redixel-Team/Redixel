@@ -95,51 +95,63 @@ impl Relic {
     }
 }
 
-/// The two relics a boss leaves `ship` to choose from: one for its ability and
-/// one for any ship, as long as there are any left it does not have, and none
-/// that needs a `crew` without one.
-pub fn offer(ship: Ship, held: &[Relic], crew: bool, rng: &mut Rng) -> Vec<Relic> {
-    let fresh = |r: &Relic| -> bool { !held.contains(r) && (crew || !r.needs_crew()) };
-    let own: Vec<Relic> = Relic::ALL
+/// The relics there still are for `ship`, its own and those for any: none it has
+/// already, and none that needs a `crew` without one.
+pub fn left(ship: Ship, held: &[Relic], crew: bool) -> Vec<Relic> {
+    Relic::ALL
         .into_iter()
-        .filter(|r: &Relic| r.ship() == Some(ship) && fresh(r))
-        .collect();
-    let any: Vec<Relic> = Relic::ALL
-        .into_iter()
-        .filter(|r: &Relic| r.ship().is_none() && fresh(r))
-        .collect();
-
-    let mut picked: Vec<Relic> = Vec::new();
-    for pool in [own, any] {
-        if !pool.is_empty() {
-            picked.push(pool[rng.index(pool.len())]);
-        }
-    }
-    let rest: Vec<Relic> = Relic::ALL
-        .into_iter()
-        .filter(|r: &Relic| fresh(r) && r.ship().is_none_or(|s: Ship| s == ship) && !picked.contains(r))
-        .collect();
-    if picked.len() < 2 && !rest.is_empty() {
-        picked.push(rest[rng.index(rest.len())]);
-    }
-    picked
+        .filter(|r: &Relic| r.ship().is_none_or(|s: Ship| s == ship))
+        .filter(|r: &Relic| !held.contains(r) && (crew || !r.needs_crew()))
+        .collect()
 }
+
+/// The two relics a boss leaves `ship` to choose from, of those there still are,
+/// and none of those `passed` on last time as long as there are two others.
+pub fn offer(ship: Ship, held: &[Relic], passed: &[Relic], crew: bool, rng: &mut Rng) -> Vec<Relic> {
+    let mut left: Vec<Relic> = left(ship, held, crew);
+    if left.iter().filter(|r: &&Relic| !passed.contains(r)).count() >= OFFER_SIZE {
+        left.retain(|r: &Relic| !passed.contains(r));
+    }
+    (0..OFFER_SIZE.min(left.len()))
+        .map(|_: usize| left.swap_remove(rng.index(left.len())))
+        .collect()
+}
+
+/// How many relics there are to choose from at a time.
+const OFFER_SIZE: usize = 2;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_boss_leaves_one_relic_for_the_ship_and_one_for_any() {
+    fn every_relic_a_ship_can_use_turns_up_and_none_passed_on_right_after() {
         let mut rng: Rng = Rng::new(2);
         for ship in Ship::ALL {
-            for _ in 0..50 {
-                let relics: Vec<Relic> = offer(ship, &[], false, &mut rng);
+            let mut met: Vec<Relic> = Vec::new();
+            let mut passed: Vec<Relic> = Vec::new();
+            for _ in 0..200 {
+                let relics: Vec<Relic> = offer(ship, &[], &passed, false, &mut rng);
                 assert_eq!(relics.len(), 2);
-                assert_eq!(relics[0].ship(), Some(ship));
-                assert_eq!(relics[1].ship(), None);
-                assert!(relics.iter().all(|r: &Relic| !r.needs_crew()), "{relics:?}");
+                assert_ne!(relics[0], relics[1]);
+                for relic in &relics {
+                    assert!(relic.ship().is_none_or(|s: Ship| s == ship) && !relic.needs_crew());
+                    assert!(!passed.contains(relic), "{relic:?} again");
+                }
+                met.extend(
+                    relics
+                        .iter()
+                        .filter(|r: &&Relic| !met.contains(r))
+                        .copied()
+                        .collect::<Vec<Relic>>(),
+                );
+                passed = relics;
             }
+            let usable: usize = Relic::ALL
+                .into_iter()
+                .filter(|r: &Relic| r.ship().is_none_or(|s: Ship| s == ship) && !r.needs_crew())
+                .count();
+            assert_eq!(met.len(), usable, "{ship:?} {met:?}");
         }
     }
 
@@ -148,14 +160,14 @@ mod tests {
         let mut rng: Rng = Rng::new(3);
         let mut held: Vec<Relic> = Vec::new();
         for _ in 0..20 {
-            let relics: Vec<Relic> = offer(Ship::Phantom, &held, true, &mut rng);
+            let relics: Vec<Relic> = offer(Ship::Phantom, &held, &[], true, &mut rng);
             assert!(relics.iter().all(|r: &Relic| !held.contains(r)));
             match relics.first() {
                 Some(relic) => held.push(*relic),
                 None => break,
             }
         }
-        assert!(offer(Ship::Phantom, &held, true, &mut rng).is_empty());
+        assert!(offer(Ship::Phantom, &held, &[], true, &mut rng).is_empty());
         assert!(
             held.iter()
                 .all(|r: &Relic| r.ship().is_none_or(|s: Ship| s == Ship::Phantom))

@@ -675,6 +675,10 @@ impl Voidstrike {
 
         self.world.relic_due =
             self.world.risk_wave || (self.world.event == WaveEvent::Boss && self.world.roll_boss_relic());
+        if self.world.relic_due {
+            self.world.make_up_for_relics();
+            self.share_loadouts(ctx);
+        }
         self.deal_crew(ctx);
         self.sound(ctx, Sfx::Deal, 0.6);
         Phase::Cards {
@@ -703,11 +707,8 @@ impl Voidstrike {
             self.play_card(table.cards[index]);
             self.pick_card(ctx, index);
             if std::mem::take(&mut self.world.relic_due) {
-                let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
-                if !relics.is_empty() {
-                    self.sound(ctx, Sfx::Reveal, 0.7);
-                    return Phase::relics(relics);
-                }
+                self.sound(ctx, Sfx::Reveal, 0.7);
+                return Phase::relics(self.world.relics_for(self.me));
             }
             return Phase::between_waves();
         }
@@ -783,9 +784,10 @@ impl Voidstrike {
             self.sound(ctx, Sfx::Move, 0.4);
         }
         if let Some(pick) = pick.filter(|p: &Pick| p.pressed) {
-            let relic: crate::relic::Relic = relics[pick.item];
-            self.world.take_relic(self.me, relic);
-            self.ask_relic(ctx, relic);
+            if let Some(&relic) = relics.get(pick.item) {
+                self.world.take_relic(self.me, relic);
+                self.ask_relic(ctx, relic);
+            }
             let (pos, color): (Vec2, Rgb) = (self.world.players[self.me].pos, self.world.ship_color(self.me));
             self.world.fx.spawn_ring(pos, 160.0, color);
             self.sound(ctx, Sfx::Upgrade, 0.8);
@@ -910,13 +912,11 @@ impl Voidstrike {
             }
             Some(Stop::Altar) => {
                 self.world.sacrifice();
+                self.world.make_up_for_relics();
                 self.share_loadouts(ctx);
                 self.tell_stop(ctx, Stop::Altar);
-                let relics: Vec<crate::relic::Relic> = self.world.relics_for(self.me);
-                if !relics.is_empty() {
-                    self.sound(ctx, Sfx::Reveal, 0.7);
-                    return Phase::relics(relics);
-                }
+                self.sound(ctx, Sfx::Reveal, 0.7);
+                return Phase::relics(self.world.relics_for(self.me));
             }
             None => {}
         }

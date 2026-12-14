@@ -21,7 +21,7 @@ use crate::{
     upgrade::Loadout,
     view::{Bounds, Canvas, surface_size, ui_camera},
     weapon::WeaponType,
-    world::{Stats, World},
+    world::{SPARE_RELIC, Stats, World},
 };
 
 pub const BLUE: Rgb = (122, 202, 255);
@@ -87,12 +87,16 @@ impl Menu {
         self.run(ctx, dt, Ship::ALL.len(), hovered, turn, 0)
     }
 
-    /// Runs the relics to choose from.
+    /// Runs the relics to choose from, or if there are none, what there is
+    /// instead, picked from anywhere.
     pub fn relics(&mut self, ctx: &dyn GameContext<Action>, dt: f32, count: usize) -> Option<Pick> {
-        let hovered: Option<usize> = ui_cursor(ctx).and_then(|pos: Vec2| relic_at(pos, count));
+        let hovered: Option<usize> = match count {
+            0 => Some(0),
+            _ => ui_cursor(ctx).and_then(|pos: Vec2| relic_at(pos, count)),
+        };
         let turn: i32 =
             i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
-        self.run(ctx, dt, count, hovered, turn, 0)
+        self.run(ctx, dt, count.max(1), hovered, turn, 0)
     }
 
     /// Runs a merchant's stall of `count` wares, the way out after them.
@@ -718,6 +722,13 @@ pub fn draw_relics(
     (age, time): (f32, f32),
 ) {
     draw_overlay(canvas, bounds, 0.9);
+    if relics.is_empty() {
+        Headline::new("NO RELICS LEFT", 210.0, Style::Large, GOLD).draw(canvas, age, time);
+        let spare: String = format!("YOU HAVE THEM ALL: +{SPARE_RELIC} UPGRADE POINTS INSTEAD");
+        canvas.text_centered(&spare, MID, 330.0, Style::Small, Color::WHITE);
+        canvas.text_centered("ENTER, OR CLICK, TO GO ON", MID, 560.0, Style::Fine, DIM);
+        return;
+    }
     Headline::new("A RELIC LEFT BEHIND", 108.0, Style::Large, GOLD).draw(canvas, age, time);
     let shown: f32 = (age * 2.5).min(1.0);
     for (i, relic) in relics.iter().enumerate() {

@@ -98,6 +98,8 @@ const TETHER_DAMAGE: f32 = 80.0;
 /// all.
 const ALTAR_TOLL: f32 = 0.2;
 const ALTAR_LIMIT: f32 = 0.6;
+/// How many points make up for a relic when there is none left to give.
+pub const SPARE_RELIC: u32 = 2;
 
 /// How far apart twins show up, how long one that goes down alone takes to come
 /// back, and with how much of its health.
@@ -385,6 +387,7 @@ pub struct Player {
     pub rush:           f32,
     pub echo:           f32,
     pub stats:          Stats,
+    passed:             (Vec<Card>, Vec<Relic>),
 }
 
 /// What a ship did over a run: the damage each weapon dealt, and `other` what
@@ -445,6 +448,7 @@ impl Player {
             rush:           0.0,
             echo:           0.0,
             stats:          Stats::default(),
+            passed:         (Vec::new(), Vec::new()),
         }
     }
 
@@ -833,8 +837,23 @@ impl World {
     /// The relics a boss leaves the ship `pilot` to choose one of.
     pub fn relics_for(&mut self, pilot: usize) -> Vec<Relic> {
         let crew: bool = self.players.len() > 1;
-        let loadout: &Loadout = &self.players[pilot].loadout;
-        crate::relic::offer(loadout.ship, &loadout.relics, crew, &mut self.rng)
+        let player: &mut Player = &mut self.players[pilot];
+        let (ship, held, passed): (Ship, &[Relic], &[Relic]) =
+            (player.loadout.ship, &player.loadout.relics, &player.passed.1);
+        let relics: Vec<Relic> = crate::relic::offer(ship, held, passed, crew, &mut self.rng);
+        player.passed.1 = relics.clone();
+        relics
+    }
+
+    /// Makes up with points for a relic that is due to whoever has every one
+    /// there is for them already.
+    pub fn make_up_for_relics(&mut self) {
+        let crew: bool = self.players.len() > 1;
+        for player in &mut self.players {
+            if crate::relic::left(player.loadout.ship, &player.loadout.relics, crew).is_empty() {
+                player.loadout.points += SPARE_RELIC;
+            }
+        }
     }
 
     /// Gives the ship `pilot` a relic, unless it has it already or it is another
@@ -1233,12 +1252,16 @@ impl World {
             WaveEvent::Boss => Some(best),
             _ => None,
         };
-        deck::deal(&self.players[pilot].loadout, self.players[pilot].special, prize, &mut self.rng)
+        let player: &mut Player = &mut self.players[pilot];
+        let hand: Vec<Card> = deck::deal(&player.loadout, player.special, prize, &player.passed.0, &mut self.rng);
+        player.passed.0 = hand.clone();
+        hand
     }
 
     /// Plays one of them.
     pub fn play(&mut self, pilot: usize, card: Card) {
         self.players[pilot].loadout.play(card);
+        self.players[pilot].passed.0.retain(|c: &Card| *c != card);
         if card == Card::Repair {
             self.heal(pilot, self.players[pilot].loadout.max_health() * CARD_REPAIR);
         }
@@ -4742,6 +4765,19 @@ pub mod tests {
         assert!(!world.take_relic(0, Relic::Echo));
         let offer: Vec<Relic> = world.relics_for(0);
         assert!(offer.iter().all(|r: &Relic| *r != Relic::Bloodlust));
+    }
+
+    #[test]
+    fn points_make_up_for_relics_once_there_are_none_left() {
+        let mut world: World = World::crew(6, &[Ship::Vanguard, Ship::Phantom], 1);
+        let before: Vec<u32> = world.players.iter().map(|p: &Player| p.loadout.points).collect();
+        for relic in Relic::ALL {
+            world.take_relic(0, relic);
+        }
+        assert!(world.relics_for(0).is_empty() && !world.relics_for(1).is_empty());
+        world.make_up_for_relics();
+        assert_eq!(world.players[0].loadout.points, before[0] + SPARE_RELIC);
+        assert_eq!(world.players[1].loadout.points, before[1]);
     }
 
     #[test]

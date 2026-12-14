@@ -207,6 +207,7 @@ pub struct Snapshot {
     pub asteroids:   Vec<(Point, f32)>,
     pub hazards:     Vec<HazardState>,
     pub decoys:      Vec<(Point, f32)>,
+    pub wings:       Vec<(Point, f32)>,
 }
 
 /// What there is to see of a ship.
@@ -496,6 +497,7 @@ impl World {
                 })
                 .collect(),
             decoys:      self.decoys.iter().map(|d: &Decoy| (point(d.pos), d.facing)).collect(),
+            wings:       self.wings.iter().map(|w: &Decoy| (point(w.pos), w.facing)).collect(),
         }
     }
 
@@ -647,16 +649,19 @@ impl World {
                 strike: h.strike,
             })
             .collect();
-        self.decoys = snapshot
-            .decoys
-            .iter()
-            .map(|&(pos, facing): &(Point, f32)| Decoy {
-                pos: vec(pos),
-                facing,
-                timer: 0.0,
-                owner: 0,
-            })
-            .collect();
+        let copies = |states: &[(Point, f32)]| -> Vec<Decoy> {
+            states
+                .iter()
+                .map(|&(pos, facing): &(Point, f32)| Decoy {
+                    pos: vec(pos),
+                    facing,
+                    timer: 0.0,
+                    owner: 0,
+                })
+                .collect()
+        };
+        self.decoys = copies(&snapshot.decoys);
+        self.wings = copies(&snapshot.wings);
     }
 
     /// Carries a crew member's own copy of the run on between snapshots: what
@@ -722,6 +727,7 @@ impl World {
         self.asteroids.clear();
         self.hazards.clear();
         self.decoys.clear();
+        self.wings.clear();
         self.mines.clear();
     }
 }

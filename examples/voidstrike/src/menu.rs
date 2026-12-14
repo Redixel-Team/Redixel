@@ -796,26 +796,38 @@ fn draw_orbit(canvas: &mut Canvas, art: &Art, (center, tint): (Vec2, Rgb), time:
 }
 
 /// Where the relics a ship holds are listed on the pause screen, down both sides
-/// of the menu: how far in from each side, from how far down, and how far apart.
+/// of the menu: how far in from each side, from how far down, or from how high up
+/// when there are many, how far down at most, and how far apart.
 const HELD_SIDE: f32 = 50.0;
 const HELD_TOP: f32 = 290.0;
+const HELD_HIGHEST: f32 = 146.0;
+const HELD_BOTTOM: f32 = 706.0;
 const HELD_SPACING: f32 = 80.0;
 const HELD_WIDTH: f32 = 330.0;
+
+/// Where the list of `count` relics starts and how far apart its rows are, so
+/// that all of them fit.
+fn held_rows(count: usize) -> (f32, f32) {
+    let rows: f32 = count.div_ceil(2).max(1) as f32;
+    let spacing: f32 = HELD_SPACING.min((HELD_BOTTOM - HELD_HIGHEST) / rows);
+    (HELD_TOP.min(HELD_BOTTOM - rows * spacing), spacing)
+}
 
 /// Draws the relics a ship holds, each with what it does, down both sides of the
 /// pause menu.
 pub fn draw_held_relics(canvas: &mut Canvas, art: &Art, relics: &[Relic], time: f32) {
+    let (start, spacing): (f32, f32) = held_rows(relics.len());
     for (i, relic) in relics.iter().enumerate() {
         let left: f32 = if i % 2 == 0 {
             HELD_SIDE
         } else {
             VIEW_SIZE.x - HELD_SIDE - HELD_WIDTH
         };
-        let top: f32 = HELD_TOP + (i / 2) as f32 * HELD_SPACING;
+        let top: f32 = start + (i / 2) as f32 * spacing;
         let tint: Rgb = relic.ship().map_or(GOLD, |ship: Ship| ship.stats().color);
         let icon: Vec2 = Vec2::new(left + 36.0, top + 30.0);
         canvas.blend(Blend::Additive);
-        let room: f32 = HELD_SPACING / 2.0;
+        let room: f32 = spacing / 2.0;
         canvas.halo_in(
             &art.glow,
             icon,
@@ -876,6 +888,16 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_relic_held_fits_on_the_pause_screen() {
+        for count in 0..=Relic::ALL.len() {
+            let (start, spacing): (f32, f32) = held_rows(count);
+            assert!(start >= HELD_HIGHEST - 0.1, "{count}");
+            assert!(start + count.div_ceil(2) as f32 * spacing <= HELD_BOTTOM + 0.1, "{count}");
+        }
+        assert_eq!(held_rows(4), (HELD_TOP, HELD_SPACING));
+    }
 
     #[test]
     fn every_item_and_ship_can_be_pointed_at() {

@@ -17,6 +17,16 @@ use crate::{common::Rng, ship::Ship};
 /// - `Voltaic`: being hit sends lightning into the nearest enemy.
 /// - `TetherLink`: allies close to each other are bound by a beam that hurts
 ///   whatever crosses it.
+/// - `Hourglass`: once a wave, falling low on hull stops every enemy for a
+///   moment.
+/// - `Lodestone`: enemy shots bend a little away from the ship.
+/// - `HairTrigger`: picking up a weapon fires its charged shot at once.
+/// - `SoulLantern`: every so many kills send lightning into the enemies around.
+/// - `Anchor`: shots fired standing still go through more enemies.
+/// - `Satellite`: a rock goes around the ship and hurts what it touches.
+/// - `Wingman`: a vanguard's boost brings a copy that fires along with it.
+/// - `LightningRod`: a bulwark's shield draws enemy shots into it.
+/// - `Undertow`: a phantom's warp drags the enemies around it along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Relic {
     CometTrail,
@@ -30,10 +40,19 @@ pub enum Relic {
     Bloodlust,
     Voltaic,
     TetherLink,
+    Hourglass,
+    Lodestone,
+    HairTrigger,
+    SoulLantern,
+    Anchor,
+    Satellite,
+    Wingman,
+    LightningRod,
+    Undertow,
 }
 
 impl Relic {
-    pub const ALL: [Relic; 11] = [
+    pub const ALL: [Relic; 20] = [
         Relic::CometTrail,
         Relic::Slipstream,
         Relic::Bastion,
@@ -45,6 +64,15 @@ impl Relic {
         Relic::Bloodlust,
         Relic::Voltaic,
         Relic::TetherLink,
+        Relic::Hourglass,
+        Relic::Lodestone,
+        Relic::HairTrigger,
+        Relic::SoulLantern,
+        Relic::Anchor,
+        Relic::Satellite,
+        Relic::Wingman,
+        Relic::LightningRod,
+        Relic::Undertow,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +88,15 @@ impl Relic {
             Relic::Bloodlust => "BLOODLUST",
             Relic::Voltaic => "VOLTAIC",
             Relic::TetherLink => "TETHER LINK",
+            Relic::Hourglass => "HOURGLASS",
+            Relic::Lodestone => "LODESTONE",
+            Relic::HairTrigger => "HAIR TRIGGER",
+            Relic::SoulLantern => "SOUL LANTERN",
+            Relic::Anchor => "ANCHOR",
+            Relic::Satellite => "SATELLITE",
+            Relic::Wingman => "WINGMAN",
+            Relic::LightningRod => "LIGHTNING ROD",
+            Relic::Undertow => "UNDERTOW",
         }
     }
 
@@ -76,15 +113,24 @@ impl Relic {
             Relic::Bloodlust => "KILLS MAKE YOU FASTER",
             Relic::Voltaic => "GETTING HIT ZAPS AN ENEMY",
             Relic::TetherLink => "A BEAM BINDS ALLIES CLOSE BY",
+            Relic::Hourglass => "RUNNING LOW ON HULL STOPS THEM ONCE A WAVE",
+            Relic::Lodestone => "ENEMY SHOTS BEND AWAY FROM YOU",
+            Relic::HairTrigger => "A WEAPON PICKED UP FIRES CHARGED AT ONCE",
+            Relic::SoulLantern => "LIGHTNING FALLS AROUND EVERY 20 KILLS",
+            Relic::Anchor => "STANDING STILL YOUR SHOTS PIERCE",
+            Relic::Satellite => "A ROCK CIRCLES YOU AND HITS ENEMIES",
+            Relic::Wingman => "BOOSTING CALLS A COPY THAT FIRES TOO",
+            Relic::LightningRod => "YOUR SHIELD DRAWS ENEMY SHOTS IN",
+            Relic::Undertow => "WARPING DRAGS ENEMIES ALONG",
         }
     }
 
     /// The ship whose ability it changes, for those that change one.
     pub fn ship(self) -> Option<Ship> {
         match self {
-            Relic::CometTrail | Relic::Slipstream => Some(Ship::Vanguard),
-            Relic::Bastion | Relic::Shockplate => Some(Ship::Bulwark),
-            Relic::Rift | Relic::Echo => Some(Ship::Phantom),
+            Relic::CometTrail | Relic::Slipstream | Relic::Wingman => Some(Ship::Vanguard),
+            Relic::Bastion | Relic::Shockplate | Relic::LightningRod => Some(Ship::Bulwark),
+            Relic::Rift | Relic::Echo | Relic::Undertow => Some(Ship::Phantom),
             _ => None,
         }
     }

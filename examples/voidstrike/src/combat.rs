@@ -11,7 +11,7 @@ use crate::{
     relic::Relic,
     upgrade::Upgrade,
     weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
-    world::{Blast, Cue, GRAVITON_AHEAD, GRAVITON_LIFE, Player, World},
+    world::{Blast, Cue, Decoy, GRAVITON_AHEAD, GRAVITON_LIFE, Player, World},
 };
 
 /// How far ahead of the ship's middle its guns are.
@@ -81,6 +81,10 @@ const RECLAIMED: f32 = 2.0;
 
 /// The share of a pickup's ammo that a full charge takes.
 const CHARGED_AMMO: f32 = 0.2;
+/// How many more enemies a shot fired standing still goes through with an anchor.
+const ANCHOR_PIERCE: u32 = 2;
+/// How hard the copy beside a ship hits for what the ship does.
+const WING_SHARE: f32 = 0.6;
 
 /// How far lightning reaches from the ship, and then from enemy to enemy.
 const ARC_REACH: f32 = 340.0;
@@ -195,6 +199,10 @@ impl World {
         if let Some(Quirk { perk, .. }) = self.players[pilot].quirk() {
             perk.lend(&mut bullet);
         }
+        let player: &Player = &self.players[pilot];
+        if player.loadout.holds(Relic::Anchor) && player.thrust == Vec2::ZERO && !player.boosting {
+            bullet.pierce += ANCHOR_PIERCE;
+        }
         bullet
     }
 
@@ -277,6 +285,20 @@ impl World {
         } else {
             self.volley(pilot, weapon, muzzle);
         }
+        let first: usize = self.bullets.len();
+        let wings: Vec<Vec2> = self
+            .wings
+            .iter()
+            .filter(|w: &&Decoy| w.owner == pilot)
+            .map(|w: &Decoy| w.pos)
+            .collect();
+        for wing in wings {
+            self.volley(pilot, weapon, wing + facing * PLAYER_SIZE);
+        }
+        for bullet in &mut self.bullets[first..] {
+            bullet.damage *= WING_SHARE;
+            bullet.blast_damage *= WING_SHARE;
+        }
 
         let rush: f32 = if self.players[pilot].boosting && self.players[pilot].loadout.has(Upgrade::Afterburner) {
             1.4
@@ -354,7 +376,7 @@ impl World {
     }
 
     /// Lightning from the ship to every enemy around, walls or not.
-    fn storm(&mut self, pilot: usize, targets: usize, damage: f32) {
+    pub(crate) fn storm(&mut self, pilot: usize, targets: usize, damage: f32) {
         let from: Vec2 = self.players[pilot].pos;
         let bolt: Bullet = self.forge(pilot, from, Vec2::ZERO);
         let mut struck: Vec<u32> = Vec::new();

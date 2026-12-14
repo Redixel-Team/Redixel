@@ -611,6 +611,10 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
         let tint: Color = opaque(world.ship_color(me)).with_alpha(0.7);
         canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
     }
+    for wing in &world.wings {
+        let tint: Color = opaque(Ship::Vanguard.stats().color).with_alpha(0.8);
+        canvas.image(art.ship(Ship::Vanguard, wing.facing), wing.pos, 1.0, tint);
+    }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
         draw_pull(canvas, art, boss);
@@ -1184,6 +1188,9 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     }
     if player.aegis {
         canvas.ring(player.pos, 39.0, color.with_alpha(0.7));
+    }
+    if let Some(rock) = world.satellite(pilot) {
+        canvas.image(art.asteroid(world.time), rock, 1.0, Color::WHITE);
     }
     if player.energy < 1.0 {
         let pos: Vec2 = snapped(player.pos + Vec2::new(-PLAYER_SIZE, PLAYER_SIZE + 12.0));

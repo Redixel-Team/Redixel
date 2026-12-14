@@ -434,6 +434,60 @@ const RELICS: [[&str; 4]; Relic::ALL.len()] = [
         png!("relic_tether_link_2"),
         png!("relic_tether_link_3"),
     ],
+    [
+        png!("relic_hourglass_0"),
+        png!("relic_hourglass_1"),
+        png!("relic_hourglass_2"),
+        png!("relic_hourglass_3"),
+    ],
+    [
+        png!("relic_lodestone_0"),
+        png!("relic_lodestone_1"),
+        png!("relic_lodestone_2"),
+        png!("relic_lodestone_3"),
+    ],
+    [
+        png!("relic_hair_trigger_0"),
+        png!("relic_hair_trigger_1"),
+        png!("relic_hair_trigger_2"),
+        png!("relic_hair_trigger_3"),
+    ],
+    [
+        png!("relic_soul_lantern_0"),
+        png!("relic_soul_lantern_1"),
+        png!("relic_soul_lantern_2"),
+        png!("relic_soul_lantern_3"),
+    ],
+    [
+        png!("relic_anchor_0"),
+        png!("relic_anchor_1"),
+        png!("relic_anchor_2"),
+        png!("relic_anchor_3"),
+    ],
+    [
+        png!("relic_satellite_0"),
+        png!("relic_satellite_1"),
+        png!("relic_satellite_2"),
+        png!("relic_satellite_3"),
+    ],
+    [
+        png!("relic_wingman_0"),
+        png!("relic_wingman_1"),
+        png!("relic_wingman_2"),
+        png!("relic_wingman_3"),
+    ],
+    [
+        png!("relic_lightning_rod_0"),
+        png!("relic_lightning_rod_1"),
+        png!("relic_lightning_rod_2"),
+        png!("relic_lightning_rod_3"),
+    ],
+    [
+        png!("relic_undertow_0"),
+        png!("relic_undertow_1"),
+        png!("relic_undertow_2"),
+        png!("relic_undertow_3"),
+    ],
 ];
 
 /// The icon of each [`Stop`], glinting a frame at a time.

@@ -182,7 +182,7 @@ const AGONY: f32 = 3.0;
 const AGONY_BEAT: f32 = 0.11;
 
 /// The color of the dust a boss raises.
-const DUST: Rgb = (170, 140, 110);
+const DUST: Rgb = (150, 147, 155);
 
 /// How many sparks the shield over a safe spot throws off a wall of fire.
 const SHIELD_SPARKS: usize = 16;
@@ -1725,7 +1725,7 @@ impl World {
                 player_damage: ASTEROID_DAMAGE,
                 color:         (190, 130, 90),
                 owner:         None,
-                burn:          Burn::Dust,
+                burn:          Burn::Meteor,
                 weapon:        None,
             });
         }
@@ -1882,7 +1882,7 @@ impl World {
             let (color, burn): (Rgb, Burn) = match hazard.strike {
                 Strike::Bolt => (BOLT_COLOR, Burn::Fire),
                 Strike::Exhaust => (EXHAUST_COLOR, Burn::Fire),
-                Strike::Rift => (RIFT_COLOR, Burn::Dust),
+                Strike::Rift => (RIFT_COLOR, Burn::Rift),
             };
             match hazard.strike {
                 Strike::Bolt => self.fx.spawn_strike(hazard.pos, color),

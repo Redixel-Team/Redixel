@@ -185,11 +185,14 @@ impl Size {
     }
 }
 
-/// What blows up: something burning, rock, or something alive.
+/// What blows up: something burning, rock, a meteor, its smoke browner, a rift,
+/// its smoke purple, or something alive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Burn {
     Fire,
     Dust,
+    Meteor,
+    Rift,
     Goo,
 }
 
@@ -400,7 +403,9 @@ impl Effects {
 
         let (glare, chunk, haze): (Rgb, Rgb, Option<(Rgb, f32)>) = match burn {
             Burn::Fire => (FIRE[0], (70, 60, 55), Some(((60, 55, 55), 0.56))),
-            Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.48))),
+            Burn::Dust => ((255, 230, 190), (120, 90, 65), Some(((135, 132, 140), 0.48))),
+            Burn::Meteor => ((255, 230, 190), (120, 90, 65), Some(((150, 120, 90), 0.48))),
+            Burn::Rift => (lighter(color), darker(color), Some(((115, 75, 165), 0.48))),
             Burn::Goo => (lighter(color), darker(color), None),
         };
         self.flashes.push(Flash {

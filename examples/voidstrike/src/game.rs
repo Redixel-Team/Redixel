@@ -266,6 +266,7 @@ pub struct Voidstrike {
     best:       u32,
     shake:      bool,
     scanlines:  bool,
+    fps_limit:  Option<u32>,
     art:        Option<Art>,
     audio:      Option<Audio>,
     wheel_rest: f32,
@@ -291,6 +292,7 @@ impl Voidstrike {
             best:       0,
             shake:      true,
             scanlines:  true,
+            fps_limit:  None,
             art:        None,
             audio:      None,
             wheel_rest: 0.0,
@@ -1004,6 +1006,8 @@ impl Voidstrike {
                     let on: bool = ctx.vsync();
                     ctx.set_vsync(!on);
                 }
+                6 if !ctx.vsync() => self.fps_limit = menu::turn_limit(self.fps_limit, pick.step),
+                6 => {}
                 _ if pick.pressed => return *under,
                 _ => {}
             }
@@ -1186,6 +1190,7 @@ impl Game for Voidstrike {
     type Action = Action;
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        self.fps_limit = ctx.frame_rate_limit().map(|fps: f64| fps.round() as u32);
         for (action, key) in [
             (Action::Up, KeyCode::KeyW),
             (Action::Up, KeyCode::ArrowUp),
@@ -1225,6 +1230,8 @@ impl Game for Voidstrike {
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         Self::fit_window(ctx);
+        let screen: bool = ctx.vsync();
+        ctx.set_frame_rate_limit(self.fps_limit.filter(|_: &u32| !screen).map(f64::from));
 
         let dt: f32 = (ctx.delta_time() as f32).min(MAX_STEP);
         let scrolling: bool = ctx.input().scroll_delta().y != 0.0;
@@ -1282,6 +1289,7 @@ impl Game for Voidstrike {
                 scanlines: self.scanlines,
                 small:     small_interface(),
                 vsync:     ctx.vsync(),
+                limit:     self.fps_limit,
             },
         };
         let shake: Vec2 = if self.shake {

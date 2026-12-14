@@ -488,10 +488,28 @@ pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Opt
     }
 }
 
-pub const OPTIONS_COUNT: usize = 7;
+pub const OPTIONS_COUNT: usize = 8;
 pub const OPTIONS_TOP: f32 = 270.0;
 
-/// What the options menu shows: volumes from 0 to 1, and what is turned on.
+/// The frame rates the options menu limits the game to, besides no limit at all.
+const LIMITS: [u32; 7] = [60, 75, 100, 120, 144, 165, 240];
+
+/// The next limit up from `limit`, or down if `step` is below zero, none being
+/// the highest, and round to the other end from there. One of its own, from the
+/// settings, goes to the closest that way.
+pub fn turn_limit(limit: Option<u32>, step: i32) -> Option<u32> {
+    let now: u32 = limit.unwrap_or(u32::MAX);
+    if step < 0 {
+        LIMITS.into_iter().rev().find(|l: &u32| *l < now)
+    } else if limit.is_none() {
+        Some(LIMITS[0])
+    } else {
+        LIMITS.into_iter().find(|l: &u32| *l > now)
+    }
+}
+
+/// What the options menu shows: volumes from 0 to 1, what is turned on, and how
+/// many frames a second there are at most while the screen does not say.
 pub struct OptionsView {
     pub music:     f32,
     pub effects:   f32,
@@ -499,6 +517,7 @@ pub struct OptionsView {
     pub scanlines: bool,
     pub small:     bool,
     pub vsync:     bool,
+    pub limit:     Option<u32>,
 }
 
 pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &OptionsView, time: f32) {
@@ -511,6 +530,11 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
         switch("SCANLINES", options.scanlines),
         format!("HUD SIZE: {}", if options.small { "SMALL" } else { "NORMAL" }),
         switch("VSYNC", options.vsync),
+        match options.limit {
+            _ if options.vsync => "FPS LIMIT: SCREEN".into(),
+            Some(limit) => format!("FPS LIMIT: {limit}"),
+            None => "FPS LIMIT: NONE".into(),
+        },
         "BACK".into(),
     ];
 
@@ -518,7 +542,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
     Headline::new("OPTIONS", 186.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     let labels: [&str; OPTIONS_COUNT] = std::array::from_fn(|i: usize| items[i].as_str());
     draw_list(canvas, &labels, OPTIONS_TOP, menu.selected);
-    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 570.0, Style::Fine, DIM);
+    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 609.0, Style::Fine, DIM);
 }
 
 /// Draws the ships to choose from around a carousel, the chosen one at the front
@@ -1006,6 +1030,20 @@ mod tests {
             .map(|w: WeaponType| Style::Fine.width(w.name()))
             .fold(0.0, f32::max);
         assert!(STATS_WIDTH - 36.0 - widest - STATS_GAP - STATS_NUMBER >= 60.0);
+    }
+
+    #[test]
+    fn the_frame_limit_goes_round_both_ways_through_no_limit() {
+        let round = |step: i32| -> Vec<Option<u32>> {
+            std::iter::successors(Some(Some(60)), |limit: &Option<u32>| Some(turn_limit(*limit, step)))
+                .take(LIMITS.len() + 2)
+                .collect()
+        };
+        let up: Vec<Option<u32>> = LIMITS.into_iter().map(Some).chain([None, Some(60)]).collect();
+        assert_eq!(round(1), up);
+        assert_eq!(round(-1), up.into_iter().rev().collect::<Vec<Option<u32>>>());
+        assert_eq!(turn_limit(Some(90), 1), Some(100));
+        assert_eq!(turn_limit(Some(90), -1), Some(75));
     }
 
     #[test]

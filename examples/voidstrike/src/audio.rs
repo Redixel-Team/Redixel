@@ -1,7 +1,8 @@
 use redixel::prelude::{GameContext, MusicOptions, SoundId};
 
 use crate::{
-    enemy::Enemy,
+    common::BOSS_EVERY,
+    enemy::{Enemy, WaveEvent},
     game::Action,
     weapon::WeaponType,
     world::{Cue, World},
@@ -41,32 +42,53 @@ const FURY_FLOOR: f32 = 0.85;
 const RISE: f32 = 0.5;
 const FALL: f32 = 3.0;
 
-/// Background music.
+/// Background music. Beyond known space the fights have tracks of their own, and
+/// so do the stars between one sector and the next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Track {
     Title,
     BattleA,
     BattleB,
     Boss,
+    BeyondA,
+    BeyondB,
+    BeyondBoss,
+    Map,
 }
 
 impl Track {
+    /// The music for what `world` is up to.
+    pub fn of(world: &World) -> Self {
+        let beyond: bool = world.voyage.is_some();
+        let first: bool = (world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2);
+        match (world.event, first) {
+            (WaveEvent::Boss, _) if beyond => Track::BeyondBoss,
+            (WaveEvent::Boss, _) => Track::Boss,
+            (_, true) if beyond => Track::BeyondA,
+            (_, false) if beyond => Track::BeyondB,
+            (_, true) => Track::BattleA,
+            (_, false) => Track::BattleB,
+        }
+    }
+
     /// How loud each of its layers is when the fight is as intense as
     /// `intensity`, from 0 to 1: the base always, a battle's drums and then its
     /// tension coming in as it heats up, and a boss's fury near the end.
     fn gains(self, intensity: f32) -> Vec<f32> {
         let ramp = |from: f32, to: f32| -> f32 { ((intensity - from) / (to - from)).clamp(0.0, 1.0) };
         match self {
-            Track::Title => vec![1.0],
-            Track::BattleA | Track::BattleB => vec![1.0, ramp(0.2, 0.5), ramp(0.55, 0.85)],
-            Track::Boss => vec![1.0, if intensity > 0.8 { 1.0 } else { 0.0 }],
+            Track::Title | Track::Map => vec![1.0],
+            Track::BattleA | Track::BattleB | Track::BeyondA | Track::BeyondB => {
+                vec![1.0, ramp(0.2, 0.5), ramp(0.55, 0.85)]
+            }
+            Track::Boss | Track::BeyondBoss => vec![1.0, if intensity > 0.8 { 1.0 } else { 0.0 }],
         }
     }
 }
 
 /// The layers of each [`Track`], all of a track as long as each other, its
 /// base first.
-const TRACKS: [&[&[u8]]; 4] = [
+const TRACKS: [&[&[u8]]; 8] = [
     &[clip!("music_title")],
     &[
         clip!("music_battle_a_base"),
@@ -79,6 +101,18 @@ const TRACKS: [&[&[u8]]; 4] = [
         clip!("music_battle_b_tension"),
     ],
     &[clip!("music_boss_base"), clip!("music_boss_fury")],
+    &[
+        clip!("music_beyond_a_base"),
+        clip!("music_beyond_a_drums"),
+        clip!("music_beyond_a_tension"),
+    ],
+    &[
+        clip!("music_beyond_b_base"),
+        clip!("music_beyond_b_drums"),
+        clip!("music_beyond_b_tension"),
+    ],
+    &[clip!("music_beyond_boss_base"), clip!("music_beyond_boss_fury")],
+    &[clip!("music_map")],
 ];
 
 /// How intense the fight is for the ship of `me`, from 0 to 1: how many enemies
@@ -368,6 +402,25 @@ mod tests {
         assert!(intensity(&crowd, 0) >= 0.75);
         let far: World = with(&[EnemyKind::Skitter; 12], THREAT_REACH + 200.0);
         assert_eq!(intensity(&far, 0), 0.0);
+    }
+
+    #[test]
+    fn beyond_known_space_nothing_sounds_as_it_did_and_every_track_has_its_layers() {
+        let tracks = |mut world: World| -> Vec<Track> {
+            let mut heard: Vec<Track> = Vec::new();
+            for (wave, event) in [(2, WaveEvent::None), (7, WaveEvent::None), (5, WaveEvent::Boss)] {
+                (world.wave, world.event) = (wave, event);
+                heard.push(Track::of(&world));
+            }
+            heard
+        };
+        let known: Vec<Track> = tracks(empty_world());
+        let beyond: Vec<Track> = tracks(World::beyond(1, crate::ship::Ship::Vanguard));
+        assert_eq!(known, vec![Track::BattleA, Track::BattleB, Track::Boss]);
+        assert_eq!(beyond, vec![Track::BeyondA, Track::BeyondB, Track::BeyondBoss]);
+        for track in known.into_iter().chain(beyond).chain([Track::Title, Track::Map]) {
+            assert_eq!(track.gains(1.0).len(), TRACKS[track as usize].len(), "{track:?}");
+        }
     }
 
     #[test]

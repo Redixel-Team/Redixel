@@ -9,7 +9,7 @@ use crate::{
     audio::{Audio, Sfx, Track},
     beyond,
     cards::{self, PICK_TIME, Table},
-    common::{BOSS_EVERY, PIXEL, Rgb},
+    common::{PIXEL, Rgb},
     deck::{Card, Tier},
     enemy::WaveEvent,
     hud::{self, Crosshair},
@@ -411,9 +411,8 @@ impl Voidstrike {
             | Phase::Lobby { .. }
             | Phase::Hangar { .. } => Some(Track::Title),
             Phase::Ended { .. } | Phase::Overture { .. } => None,
-            _ if self.world.event == WaveEvent::Boss => Some(Track::Boss),
-            _ if (self.world.wave.saturating_sub(1) / BOSS_EVERY).is_multiple_of(2) => Some(Track::BattleA),
-            _ => Some(Track::BattleB),
+            Phase::Routes { .. } | Phase::Shop { .. } if self.world.voyage.is_some() => Some(Track::Map),
+            _ => Some(Track::of(&self.world)),
         }
     }
 

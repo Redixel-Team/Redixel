@@ -444,7 +444,7 @@ pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Opt
     }
 }
 
-pub const OPTIONS_COUNT: usize = 6;
+pub const OPTIONS_COUNT: usize = 7;
 pub const OPTIONS_TOP: f32 = 270.0;
 
 /// What the options menu shows: volumes from 0 to 1, and what is turned on.
@@ -454,6 +454,7 @@ pub struct OptionsView {
     pub shake:     bool,
     pub scanlines: bool,
     pub small:     bool,
+    pub vsync:     bool,
 }
 
 pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &OptionsView, time: f32) {
@@ -465,6 +466,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
         switch("SCREEN SHAKE", options.shake),
         switch("SCANLINES", options.scanlines),
         format!("HUD SIZE: {}", if options.small { "SMALL" } else { "NORMAL" }),
+        switch("VSYNC", options.vsync),
         "BACK".into(),
     ];
 
@@ -472,7 +474,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
     Headline::new("OPTIONS", 186.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     let labels: [&str; OPTIONS_COUNT] = std::array::from_fn(|i: usize| items[i].as_str());
     draw_list(canvas, &labels, OPTIONS_TOP, menu.selected);
-    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 531.0, Style::Fine, DIM);
+    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 570.0, Style::Fine, DIM);
 }
 
 /// Draws the ships to choose from, side by side.

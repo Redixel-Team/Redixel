@@ -1001,6 +1001,10 @@ impl Voidstrike {
                 4 => {
                     set_small_interface(!small_interface());
                 }
+                5 => {
+                    let on: bool = ctx.vsync();
+                    ctx.set_vsync(!on);
+                }
                 _ if pick.pressed => return *under,
                 _ => {}
             }
@@ -1278,6 +1282,7 @@ impl Game for Voidstrike {
                 shake:     self.shake,
                 scanlines: self.scanlines,
                 small:     small_interface(),
+                vsync:     ctx.vsync(),
             },
         };
         let shake: Vec2 = if self.shake {

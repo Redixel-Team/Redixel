@@ -354,7 +354,6 @@ impl<G: Game> Runtime<G> {
         }
 
         let mut time: TimeManager = TimeManager::new();
-        time.set_target_fps(self.config.target_fps);
         time.set_tickrate(self.config.tickrate);
 
         let initial_size: PhysicalSize<u32> = window.surface_size();
@@ -363,6 +362,7 @@ impl<G: Game> Runtime<G> {
         context.update_state(initial_size.width, initial_size.height);
         context.set_internal_resolution(self.config.renderer.internal_resolution);
         context.set_vsync(renderer.vsync());
+        context.set_frame_rate_limit(Some(self.config.target_fps));
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
@@ -628,6 +628,8 @@ impl<G: Game> Runtime<G> {
 
         profile::phase("frame_end");
         state.sim.context.reset_frame();
+        let limit: f64 = state.sim.context.frame_rate_limit.unwrap_or(0.0);
+        state.sim.time.set_target_fps(limit);
         state.sim.time.end_frame();
 
         state
@@ -1011,6 +1013,20 @@ mod tests {
         assert!(!ctx.vsync());
         ctx.set_vsync(true);
         assert!(ctx.vsync());
+    }
+
+    #[test]
+    fn a_frame_rate_limit_lasts_until_changed_and_none_below_zero_counts() {
+        let mut ctx: Context<()> = Context::new();
+        assert_eq!(ctx.frame_rate_limit(), None);
+        ctx.set_frame_rate_limit(Some(144.0));
+        ctx.reset_frame();
+        assert_eq!(ctx.frame_rate_limit(), Some(144.0));
+        for none in [None, Some(0.0), Some(-60.0), Some(f64::NAN)] {
+            ctx.set_frame_rate_limit(Some(60.0));
+            ctx.set_frame_rate_limit(none);
+            assert_eq!(ctx.frame_rate_limit(), None);
+        }
     }
 
     #[test]

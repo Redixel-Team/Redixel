@@ -170,11 +170,24 @@ pub trait GameContext<A: InputAction> {
     ///
     /// A screen that offers no way to do without it stays in sync, which
     /// [`vsync`](Self::vsync) reports from the next frame on. That is always so in
-    /// browsers. The frame rate the engine is limited to applies either way.
+    /// browsers. [`set_frame_rate_limit`](Self::set_frame_rate_limit) applies either
+    /// way.
     fn set_vsync(&mut self, on: bool);
 
     /// Whether frames wait for the screen's refresh.
     fn vsync(&self) -> bool;
+
+    /// Shows at most `limit` frames a second from the next frame on, or as many as
+    /// there can be with `None`, or with a limit that is not above zero. It
+    /// persists until changed again; the engine's settings choose the initial one.
+    ///
+    /// With [`vsync`](Self::vsync) on, the screen paces the frames too, and the
+    /// slower of both wins. Does nothing in browsers, which pace every page
+    /// themselves.
+    fn set_frame_rate_limit(&mut self, limit: Option<f64>);
+
+    /// The most frames shown a second, if there is a limit.
+    fn frame_rate_limit(&self) -> Option<f64>;
 
     /// Keeps the screen from dimming and locking while the game is open in the
     /// foreground, for as long as `on` is set: a phone or tablet left untouched

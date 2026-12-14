@@ -39,6 +39,28 @@ impl Default for RendererConfig {
     }
 }
 
+/// Whether a surface in `mode` has every frame wait for the screen's refresh.
+pub(crate) fn is_vsync(mode: PresentMode) -> bool {
+    matches!(mode, PresentMode::AutoVsync | PresentMode::Fifo | PresentMode::FifoRelaxed)
+}
+
+/// The mode, of those a surface has `offered`, that comes closest to the one
+/// `wanted`: itself, or for an automatic one the first that does what it asks,
+/// or else whichever the surface lists first.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_present_mode(offered: &[PresentMode], wanted: PresentMode) -> PresentMode {
+    let choices: &[PresentMode] = match wanted {
+        PresentMode::AutoVsync => &[PresentMode::Fifo, PresentMode::FifoRelaxed],
+        PresentMode::AutoNoVsync => &[PresentMode::Immediate, PresentMode::Mailbox],
+        _ => std::slice::from_ref(&wanted),
+    };
+    choices
+        .iter()
+        .copied()
+        .find(|mode: &PresentMode| offered.contains(mode))
+        .unwrap_or(offered[0])
+}
+
 /// Builds the uniform block of a 2D layer seen through `camera`, on a `w`×`h`
 /// surface at `time`.
 pub(crate) fn uniforms_2d(w: u32, h: u32, time: f32, camera: Option<Camera2d>) -> GlobalUniforms {
@@ -79,6 +101,26 @@ fn uniforms(surface: Vec2, time: f32, view: Mat4, projection: Mat4) -> GlobalUni
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn automatic_present_modes_do_what_they_ask_whatever_the_surface_lists_first() {
+        let all: [PresentMode; 4] = [
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+            PresentMode::Fifo,
+            PresentMode::FifoRelaxed,
+        ];
+        assert_eq!(resolve_present_mode(&all, PresentMode::AutoVsync), PresentMode::Fifo);
+        assert_eq!(resolve_present_mode(&all, PresentMode::AutoNoVsync), PresentMode::Immediate);
+        assert_eq!(resolve_present_mode(&all, PresentMode::FifoRelaxed), PresentMode::FifoRelaxed);
+
+        let synced: [PresentMode; 1] = [PresentMode::Fifo];
+        let stuck: PresentMode = resolve_present_mode(&synced, PresentMode::AutoNoVsync);
+        assert!(is_vsync(stuck));
+        assert_eq!(resolve_present_mode(&synced, PresentMode::Immediate), PresentMode::Fifo);
+        assert!(!is_vsync(PresentMode::Mailbox) && !is_vsync(PresentMode::Immediate));
+    }
 
     #[test]
     fn without_cameras_2d_is_pixels_and_3d_is_view_space() {

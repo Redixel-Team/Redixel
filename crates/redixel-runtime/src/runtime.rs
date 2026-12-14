@@ -362,6 +362,7 @@ impl<G: Game> Runtime<G> {
             Context::with_network(self.config.build_network()).with_audio(self.config.audio);
         context.update_state(initial_size.width, initial_size.height);
         context.set_internal_resolution(self.config.renderer.internal_resolution);
+        context.set_vsync(renderer.vsync());
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
@@ -557,6 +558,8 @@ impl<G: Game> Runtime<G> {
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
         state.renderer.set_bloom(state.sim.context.bloom);
+        let vsync: bool = state.renderer.set_vsync(state.sim.context.vsync);
+        state.sim.context.set_vsync(vsync);
         state.awake.set(event_loop, state.sim.context.keep_screen_on);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
@@ -997,6 +1000,17 @@ mod tests {
         assert!(ctx.keep_screen_on);
         ctx.set_keep_screen_on(false);
         assert!(!ctx.keep_screen_on);
+    }
+
+    #[test]
+    fn vsync_starts_on_and_lasts_until_changed() {
+        let mut ctx: Context<()> = Context::new();
+        assert!(ctx.vsync());
+        ctx.set_vsync(false);
+        ctx.reset_frame();
+        assert!(!ctx.vsync());
+        ctx.set_vsync(true);
+        assert!(ctx.vsync());
     }
 
     #[test]

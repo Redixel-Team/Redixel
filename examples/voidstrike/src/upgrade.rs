@@ -1,6 +1,6 @@
 use crate::{
     common::{BOOST_DRAIN, BOOST_REGEN, CHARGE_REST, CHARGE_TIME, Rgb},
-    deck::{Card, TUNING_CAP, Tuning},
+    deck::{Ascent, Card, TUNING_CAP, Tuning},
     relic::Relic,
     ship::Ship,
     weapon::WeaponType,
@@ -499,15 +499,18 @@ pub struct Loadout {
     pub sacrificed: f32,
     ranks:          [u32; Upgrade::ALL.len()],
     tunings:        [[u32; Tuning::ALL.len()]; WeaponType::ALL.len()],
+    ascents:        [u32; Ascent::ALL.len()],
 }
 
-/// A [`Loadout`] as it crosses the network: its ranks and tunings laid out flat.
+/// A [`Loadout`] as it crosses the network: its ranks, tunings and ascensions
+/// laid out flat.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LoadoutState {
     pub points:     u32,
     pub ship:       Ship,
     pub ranks:      Vec<u32>,
     pub tunings:    Vec<u32>,
+    pub ascents:    Vec<u32>,
     pub relics:     Vec<Relic>,
     pub sacrificed: f32,
 }
@@ -519,6 +522,7 @@ impl From<&Loadout> for LoadoutState {
             ship:       loadout.ship,
             ranks:      loadout.ranks.to_vec(),
             tunings:    loadout.tunings.iter().flatten().copied().collect(),
+            ascents:    loadout.ascents.to_vec(),
             relics:     loadout.relics.clone(),
             sacrificed: loadout.sacrificed,
         }
@@ -537,6 +541,9 @@ impl From<&LoadoutState> for Loadout {
         for (tuned, sent) in loadout.tunings.iter_mut().flatten().zip(&state.tunings) {
             *tuned = *sent;
         }
+        for (ascent, sent) in loadout.ascents.iter_mut().zip(&state.ascents) {
+            *ascent = *sent;
+        }
         loadout
     }
 }
@@ -550,6 +557,7 @@ impl Loadout {
             sacrificed: 0.0,
             ranks: [0; Upgrade::ALL.len()],
             tunings: [[0; Tuning::ALL.len()]; WeaponType::ALL.len()],
+            ascents: [0; Ascent::ALL.len()],
         }
     }
 
@@ -609,6 +617,28 @@ impl Loadout {
         self.tunings[weapon as usize][tuning as usize]
     }
 
+    /// How many times over the ship has ascended a certain way.
+    pub fn ascended(&self, ascent: Ascent) -> u32 {
+        self.ascents[ascent as usize]
+    }
+
+    /// What ascending a certain way multiplies by so far.
+    pub fn ascension(&self, ascent: Ascent) -> f32 {
+        (1.0 + ASCENSION).powi(self.ascended(ascent) as i32)
+    }
+
+    /// What ascending once more does to the figure it is about.
+    pub fn ascent_gain(&self, ascent: Ascent) -> String {
+        let (_, _, what): (&str, &str, &str) = ascent.about();
+        let now: f32 = self.ascension(ascent);
+        let next: f32 = now * (1.0 + ASCENSION);
+        if self.ascended(ascent) == 0 {
+            format!("{what} X{next:.2}")
+        } else {
+            format!("{what} X{now:.2} > X{next:.2}")
+        }
+    }
+
     fn can_use(&self, weapon: WeaponType) -> bool {
         weapon == self.ship.weapon() || WeaponType::PICKUPS.contains(&weapon)
     }
@@ -618,7 +648,7 @@ impl Loadout {
         let fused =
             |weapon: WeaponType| -> usize { weapon.fusions().into_iter().filter(|u: &Upgrade| self.has(*u)).count() };
         match card {
-            Card::Repair => true,
+            Card::Repair | Card::Ascension(_) => true,
             Card::Tune(weapon, tuning) => self.can_use(weapon) && self.tuned(weapon, tuning) < TUNING_CAP,
             Card::Fusion(upgrade) => upgrade
                 .weapon()
@@ -632,6 +662,7 @@ impl Loadout {
     pub fn play(&mut self, card: Card) {
         match card {
             Card::Repair => {}
+            Card::Ascension(ascent) => self.ascents[ascent as usize] += 1,
             Card::Tune(weapon, tuning) => self.tunings[weapon as usize][tuning as usize] += 1,
             Card::Fusion(upgrade) | Card::Ability(upgrade) => self.ranks[upgrade as usize] = 1,
             Card::Mastery(weapon) => {
@@ -722,7 +753,7 @@ impl Loadout {
     pub fn max_health(&self) -> f32 {
         let plating: f32 = self.rank(Upgrade::Plating) as f32 * 25.0;
         let whole: f32 = self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 25.0 + plating;
-        whole * (1.0 - self.sacrificed)
+        whole * (1.0 - self.sacrificed) * self.ascension(Ascent::Hull)
     }
 
     pub fn repair(&self) -> f32 {
@@ -782,6 +813,9 @@ pub fn growth(what: &str, rank: u32, each: u32, unit: &str) -> String {
         format!("{what} +{}{unit} > +{next}{unit}", rank * each)
     }
 }
+
+/// What every ascension adds to all there was before it, as a fraction of it.
+const ASCENSION: f32 = 0.2;
 
 /// How much faster a hypercycled gun fires.
 const HYPERCYCLE_RATE: f32 = 1.6;

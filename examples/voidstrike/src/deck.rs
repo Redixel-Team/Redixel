@@ -62,11 +62,33 @@ impl Tuning {
     pub const ALL: [Tuning; 2] = [Tuning::Damage, Tuning::Supply];
 }
 
-/// Something to be picked for a weapon.
+/// What gets better with every ascension, without limit: all the damage a ship
+/// does, or how much its hull takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Ascent {
+    Guns,
+    Hull,
+}
+
+impl Ascent {
+    pub const ALL: [Ascent; 2] = [Ascent::Guns, Ascent::Hull];
+
+    /// What it is called and does, and what that raises.
+    pub fn about(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Ascent::Guns => ("ASCENDED GUNS", "YOUR SHOTS AND ABILITY HIT HARDER", "DAMAGE"),
+            Ascent::Hull => ("ASCENDED HULL", "YOUR HULL TAKES MORE", "HULL"),
+        }
+    }
+}
+
+/// Something to be picked for a weapon, or for the whole ship.
 ///
 /// - `Tune`: makes it a little better.
 /// - `Fusion`: changes how it works.
 /// - `Mastery`: fuses it both ways at once, which otherwise rule each other out.
+/// - `Ability`: teaches the ship's ability a trick.
+/// - `Ascension`: makes the whole ship better, as many times over as it is picked.
 /// - `Repair`: for when there is nothing left to pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Card {
@@ -74,6 +96,7 @@ pub enum Card {
     Fusion(Upgrade),
     Mastery(WeaponType),
     Ability(Upgrade),
+    Ascension(Ascent),
     Repair,
 }
 
@@ -82,7 +105,7 @@ impl Card {
         match self {
             Card::Tune(..) | Card::Repair => Tier::Steel,
             Card::Fusion(_) | Card::Ability(_) => Tier::Solar,
-            Card::Mastery(_) => Tier::Void,
+            Card::Mastery(_) | Card::Ascension(_) => Tier::Void,
         }
     }
 
@@ -91,7 +114,7 @@ impl Card {
         match self {
             Card::Tune(weapon, _) | Card::Mastery(weapon) => Some(weapon),
             Card::Fusion(upgrade) => upgrade.weapon(),
-            Card::Ability(_) | Card::Repair => None,
+            Card::Ability(_) | Card::Ascension(_) | Card::Repair => None,
         }
     }
 
@@ -102,6 +125,7 @@ impl Card {
             Card::Tune(weapon, tuning) => 1 + weapon as usize * 2 + tuning as usize,
             Card::Fusion(upgrade) | Card::Ability(upgrade) => 40 + upgrade as usize,
             Card::Mastery(weapon) => 120 + weapon as usize,
+            Card::Ascension(ascent) => 140 + ascent as usize,
         }
     }
 }
@@ -123,17 +147,20 @@ fn cards_for(loadout: &Loadout, weapon: WeaponType, tier: Tier, passed: &[Card])
 const TRICK_ODDS: f32 = 0.5;
 
 /// Deals a hand of cards, each for a different weapon, one of them at least for
-/// the ship's ability, its own weapon or the one `carried`. If there is a `prize`, one at least is of
-/// that tier or better, for as long as there are any. Cards `passed` on are left
-/// out, unless the hand would come up short without them, or with nothing for
-/// the ship.
+/// the ship's ability, its own weapon or the one `carried`. If there is a
+/// `prize`, one at least is of that tier or better, for as long as there are any.
+/// Cards `passed` on are left out, unless the hand would come up short without
+/// them, or with nothing for the ship. One card of it is an ascension if it
+/// `ascends`, on top of all that.
 pub fn deal(
     loadout: &Loadout,
     carried: Option<WeaponType>,
     prize: Option<Tier>,
     passed: &[Card],
+    ascends: bool,
     rng: &mut Rng,
 ) -> Vec<Card> {
+    let size: usize = HAND_SIZE - usize::from(ascends);
     let own: WeaponType = loadout.ship.weapon();
     let favored = |weapon: &WeaponType| -> bool { *weapon == own || Some(*weapon) == carried };
     let mut weapons: Vec<WeaponType> = std::iter::once(own)
@@ -154,7 +181,7 @@ pub fn deal(
         hand.push(tricks[rng.index(tricks.len())]);
     }
     let favor: usize = if hand.is_empty() { FAVOR } else { 1 };
-    while hand.len() < HAND_SIZE && !weapons.is_empty() {
+    while hand.len() < size && !weapons.is_empty() {
         let first: bool = hand.is_empty() && weapons.iter().any(favored);
         let lots: Vec<usize> = (0..weapons.len())
             .filter(|&i: &usize| !first || favored(&weapons[i]))
@@ -172,11 +199,18 @@ pub fn deal(
         Card::Ability(_) => true,
         _ => card.weapon().is_some_and(|w: WeaponType| favored(&w)),
     });
-    if !passed.is_empty() && (hand.len() < HAND_SIZE || unprized || estranged) {
-        return deal(loadout, carried, prize, &[], rng);
+    let (ascended, others): (Vec<Card>, Vec<Card>) =
+        passed.iter().partition(|c: &&Card| matches!(c, Card::Ascension(_)));
+    if !others.is_empty() && (hand.len() < size || unprized || estranged) {
+        return deal(loadout, carried, prize, &ascended, ascends, rng);
     }
-    if hand.len() < HAND_SIZE {
+    if hand.len() < size {
         hand.push(Card::Repair);
+    }
+    if ascends {
+        let fresh = |card: &Card| -> bool { !passed.contains(card) };
+        let ascents: Vec<Card> = Ascent::ALL.map(Card::Ascension).into_iter().filter(fresh).collect();
+        hand.push(ascents[rng.index(ascents.len())]);
     }
     let cut: usize = rng.index(hand.len());
     hand.rotate_left(cut);
@@ -203,7 +237,8 @@ fn draw(loadout: &Loadout, weapon: WeaponType, tier: Tier, passed: &[Card], rng:
     Some(cards[rng.index(cards.len())])
 }
 
-/// Turns one of the cards in a hand into one of `tier`, if that is possible.
+/// Turns one of the cards in a hand into one of `tier`, or if none of their
+/// weapons has any left, gives up the last of them for another weapon's.
 fn promote(loadout: &Loadout, hand: &mut [Card], tier: Tier, passed: &[Card], rng: &mut Rng) {
     let start: usize = rng.index(hand.len().max(1));
     for i in 0..hand.len() {
@@ -215,6 +250,13 @@ fn promote(loadout: &Loadout, hand: &mut [Card], tier: Tier, passed: &[Card], rn
             hand[index] = better[rng.index(better.len())];
             return;
         }
+    }
+    let better: Vec<Card> = std::iter::once(loadout.ship.weapon())
+        .chain(WeaponType::PICKUPS)
+        .flat_map(|w: WeaponType| cards_for(loadout, w, tier, passed))
+        .collect();
+    if !better.is_empty() && hand.len() > 1 {
+        hand[hand.len() - 1] = better[rng.index(better.len())];
     }
 }
 
@@ -234,7 +276,7 @@ mod tests {
                 loop {
                     let carried: WeaponType = WeaponType::PICKUPS[rng.index(6)];
                     let prize: Option<Tier> = [None, Some(Tier::Solar), Some(Tier::Void)][rng.index(3)];
-                    let hand: Vec<Card> = deal(&loadout, Some(carried), prize, &passed, &mut rng);
+                    let hand: Vec<Card> = deal(&loadout, Some(carried), prize, &passed, false, &mut rng);
                     assert!((1..=HAND_SIZE).contains(&hand.len()));
                     for (i, card) in hand.iter().enumerate() {
                         assert!(loadout.can_play(*card), "{card:?}");
@@ -275,7 +317,7 @@ mod tests {
         let voids = |prize: Tier| -> usize {
             (0..300)
                 .flat_map(|seed: u64| {
-                    let hand: Vec<Card> = deal(&loadout, None, Some(prize), &[], &mut Rng::new(seed));
+                    let hand: Vec<Card> = deal(&loadout, None, Some(prize), &[], false, &mut Rng::new(seed));
                     assert!(hand.iter().any(|card: &Card| card.tier() >= prize));
                     hand
                 })
@@ -292,10 +334,10 @@ mod tests {
         for seed in 0..300 {
             let loadout: Loadout = Loadout::new(Ship::Vanguard);
             let mut rng: Rng = Rng::new(seed);
-            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &[], &mut rng);
+            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &[], false, &mut rng);
             assert!(hand.iter().any(|c: &Card| c.tier() == Tier::Void), "{hand:?}");
 
-            let hand: Vec<Card> = deal(&loadout, None, None, &[], &mut rng);
+            let hand: Vec<Card> = deal(&loadout, None, None, &[], false, &mut rng);
             mixed += usize::from(hand.iter().any(|c: &Card| c.tier() != hand[0].tier()));
             voids += usize::from(hand.iter().any(|c: &Card| c.tier() == Tier::Void));
         }
@@ -310,7 +352,7 @@ mod tests {
         let mut passed: Vec<Card> = Vec::new();
         for turn in 0..300 {
             let prize: Option<Tier> = (turn % 2 == 0).then_some(Tier::Void);
-            let hand: Vec<Card> = deal(&loadout, None, prize, &passed, &mut rng);
+            let hand: Vec<Card> = deal(&loadout, None, prize, &passed, false, &mut rng);
             assert_eq!(hand.len(), HAND_SIZE);
             assert!(hand.iter().all(|c: &Card| !passed.contains(c)), "{hand:?} after {passed:?}");
             assert!(prize.is_none() || hand.iter().any(|c: &Card| c.tier() == Tier::Void));
@@ -325,7 +367,7 @@ mod tests {
             let mut rng: Rng = Rng::new(8);
             let mut learnt: usize = 0;
             for _ in 0..200 {
-                let hand: Vec<Card> = deal(&loadout, None, None, &[], &mut rng);
+                let hand: Vec<Card> = deal(&loadout, None, None, &[], false, &mut rng);
                 let tricks: Vec<&Card> = hand.iter().filter(|c: &&Card| matches!(c, Card::Ability(_))).collect();
                 assert!(tricks.len() <= 1, "{hand:?}");
                 if let Some(trick) = tricks.first() {
@@ -340,11 +382,34 @@ mod tests {
     }
 
     #[test]
+    fn an_ascending_hand_has_one_ascension_on_top_of_its_prize_for_ever() {
+        let mut loadout: Loadout = Loadout::new(Ship::Bulwark);
+        let mut rng: Rng = Rng::new(6);
+        let mut passed: Vec<Card> = Vec::new();
+        for _ in 0..200 {
+            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &passed, true, &mut rng);
+            assert!(hand.len() <= HAND_SIZE);
+            let (ascensions, others): (Vec<Card>, Vec<Card>) =
+                hand.iter().partition(|c: &&Card| matches!(c, Card::Ascension(_)));
+            assert_eq!(ascensions.len(), 1, "{hand:?}");
+            assert!(!passed.contains(&ascensions[0]), "{hand:?} after {passed:?}");
+            let voids: bool = WeaponType::ALL
+                .into_iter()
+                .any(|w: WeaponType| loadout.can_play(Card::Mastery(w)));
+            assert!(!voids || others.iter().any(|c: &Card| c.tier() == Tier::Void), "{hand:?}");
+            let card: Card = hand[rng.index(hand.len())];
+            loadout.play(card);
+            passed = hand.into_iter().filter(|c: &Card| *c != card).collect();
+        }
+        assert!(Ascent::ALL.into_iter().all(|a: Ascent| loadout.ascended(a) > 10));
+    }
+
+    #[test]
     fn every_place_in_a_hand_gets_every_tier() {
         let loadout: Loadout = Loadout::new(Ship::Phantom);
         let mut seen: Vec<(usize, Tier)> = Vec::new();
         for seed in 0..200 {
-            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &[], &mut Rng::new(seed));
+            let hand: Vec<Card> = deal(&loadout, None, Some(Tier::Void), &[], false, &mut Rng::new(seed));
             seen.extend(hand.iter().enumerate().map(|(i, c): (usize, &Card)| (i, c.tier())));
         }
         for place in 0..HAND_SIZE {
@@ -362,6 +427,7 @@ mod tests {
             ids.extend(Tuning::ALL.map(|t: Tuning| Card::Tune(weapon, t).id()));
             ids.extend(weapon.fusions().map(|u: Upgrade| Card::Fusion(u).id()));
         }
+        ids.extend(Ascent::ALL.map(|a: Ascent| Card::Ascension(a).id()));
         for ship in Ship::ALL {
             ids.extend(Upgrade::tricks(ship).map(|u: Upgrade| Card::Ability(u).id()));
         }

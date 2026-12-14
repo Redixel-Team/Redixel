@@ -5,6 +5,7 @@ use redixel::prelude::Vec2;
 use crate::{
     combo::{Combo, Traits},
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
+    deck::Ascent,
     effects::{Burn, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
     quirk::{Flaw, Quirk},
@@ -178,12 +179,17 @@ impl World {
         if self.players[pilot].ambush > 0.0 {
             factor += self.players[pilot].loadout.ambush_bonus();
         }
-        factor
+        factor * self.might(pilot)
+    }
+
+    /// What everything a ship does is multiplied by for how far it ascended.
+    pub fn might(&self, pilot: usize) -> f32 {
+        self.players[pilot].loadout.ascension(Ascent::Guns)
     }
 
     /// What everything the player does with `weapon` is multiplied by right now.
     fn weapon_multiplier(&self, pilot: usize, weapon: WeaponType) -> f32 {
-        self.damage_multiplier(pilot) + self.players[pilot].loadout.weapon_bonus(weapon)
+        self.damage_multiplier(pilot) + self.players[pilot].loadout.weapon_bonus(weapon) * self.might(pilot)
     }
 
     /// How long the weapon in hand takes between shots, in seconds.
@@ -408,8 +414,9 @@ impl World {
         };
         let growth: f32 = if charge >= 1.0 { CHARGE_FULL_BONUS } else { charge };
         let weapon: WeaponType = self.players[pilot].weapon();
-        let multiplier: f32 = (self.weapon_multiplier(pilot, weapon) + self.players[pilot].loadout.charged_bonus())
-            * self.players[pilot].share(Flaw::Power);
+        let charged: f32 = self.players[pilot].loadout.charged_bonus() * self.might(pilot);
+        let multiplier: f32 =
+            (self.weapon_multiplier(pilot, weapon) + charged) * self.players[pilot].share(Flaw::Power);
         let each: f32 = growth * multiplier;
         let power: f32 = each * charge;
         let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };

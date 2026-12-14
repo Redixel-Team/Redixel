@@ -4,7 +4,7 @@ use redixel::prelude::{Color, GameContext, TextureId, TextureRegion, Vec2};
 
 use crate::{
     common::{BOSS_EVERY, PIXEL, Rgb, VIEW_SIZE, from_angle, opaque},
-    deck::Tuning,
+    deck::{Ascent, Tuning},
     enemy::{Ailment, EnemyKind},
     font::{self, Style},
     game::Action,
@@ -489,6 +489,9 @@ const RELICS: [[&str; 4]; Relic::ALL.len()] = [
         png!("relic_undertow_3"),
     ],
 ];
+
+/// The icon of each [`Ascent`].
+const ASCENTS: [&str; Ascent::ALL.len()] = [png!("icon_ascended_guns"), png!("icon_ascended_hull")];
 
 /// The icon of each [`Stop`], glinting a frame at a time.
 const STOPS: [[&str; 4]; Stop::ALL.len()] = [
@@ -1013,6 +1016,7 @@ pub struct Art {
     pub orb:        Vec<Sprite>,
     pub shield:     Sprite,
     pub repair:     Sprite,
+    ascents:        [Sprite; Ascent::ALL.len()],
     ammo:           Sprite,
     heal:           Sprite,
     missile:        Vec<Sprite>,
@@ -1066,6 +1070,7 @@ impl Art {
             cryo: CRYO.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             shield: one(png!("shield")),
             repair: one(png!("icon_repair")),
+            ascents: ASCENTS.map(&mut one),
             ammo: one(png!("icon_ammo")),
             enemies: ENEMIES.map(|names: [&str; 3]| names.map(&mut one).into()).into(),
             icons: ICONS.map(&mut one).into(),
@@ -1223,6 +1228,10 @@ impl Art {
         &self.icons[upgrade as usize]
     }
 
+    pub fn ascent(&self, ascent: Ascent) -> &Sprite {
+        &self.ascents[ascent as usize]
+    }
+
     pub fn ailment(&self, ailment: Ailment) -> &Sprite {
         &self.ailments[ailment as usize]
     }
@@ -1301,7 +1310,10 @@ mod tests {
 
     #[test]
     fn no_icon_is_too_big_for_its_place() {
-        for icon in ICONS.into_iter().chain([png!("icon_repair"), png!("icon_ammo")]) {
+        for icon in ICONS
+            .into_iter()
+            .chain([png!("icon_repair"), png!("icon_ammo")].into_iter().chain(ASCENTS))
+        {
             let size: Vec2 = picture_size(icon);
             assert!(size.x.max(size.y) <= ICON_PIXELS as f32, "{size:?}");
         }
@@ -1350,6 +1362,8 @@ mod tests {
             "shield",
             "icon_repair",
             "icon_ammo",
+            ASCENTS[0],
+            ASCENTS[1],
             "darkness",
             "relic_pedestal",
             "relic_shaft",

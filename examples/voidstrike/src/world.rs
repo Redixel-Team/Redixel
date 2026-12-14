@@ -1025,7 +1025,7 @@ impl World {
     /// What a merchant has for the ship of `pilot`: cards from its deck, and a
     /// repair.
     pub fn wares(&mut self, pilot: usize) -> Vec<Ware> {
-        let mut wares: Vec<Ware> = self.deal(pilot).into_iter().map(Ware::Card).collect();
+        let mut wares: Vec<Ware> = self.hand(pilot, false).into_iter().map(Ware::Card).collect();
         wares.push(Ware::Repair);
         wares
     }
@@ -1309,8 +1309,14 @@ impl World {
         self.event == WaveEvent::Boss || self.risk_wave || self.wave % BOSS_EVERY == CARD_WAVE
     }
 
-    /// The cards to choose from after the wave just cleared.
+    /// The cards to choose from after the wave just cleared. Beyond known space a
+    /// boss always leaves an ascension among them.
     pub fn deal(&mut self, pilot: usize) -> Vec<Card> {
+        let boss: bool = self.event == WaveEvent::Boss || self.risk_wave;
+        self.hand(pilot, self.voyage.is_some() && boss)
+    }
+
+    fn hand(&mut self, pilot: usize, ascends: bool) -> Vec<Card> {
         let best: Tier = self.voyage.as_ref().map_or(Tier::Void, |v: &Voyage| v.sector.prize);
         let prize: Option<Tier> = match self.event {
             _ if self.risk_wave => Some(Tier::Void),
@@ -1318,14 +1324,17 @@ impl World {
             _ => None,
         };
         let player: &mut Player = &mut self.players[pilot];
-        let hand: Vec<Card> = deck::deal(&player.loadout, player.special, prize, &player.passed.0, &mut self.rng);
+        let hand: Vec<Card> =
+            deck::deal(&player.loadout, player.special, prize, &player.passed.0, ascends, &mut self.rng);
         player.passed.0 = hand.clone();
         hand
     }
 
     /// Plays one of them.
     pub fn play(&mut self, pilot: usize, card: Card) {
+        let before: f32 = self.players[pilot].loadout.max_health();
         self.players[pilot].loadout.play(card);
+        self.heal(pilot, self.players[pilot].loadout.max_health() - before);
         self.players[pilot].passed.0.retain(|c: &Card| *c != card);
         if card == Card::Repair {
             self.heal(pilot, self.players[pilot].loadout.max_health() * CARD_REPAIR);
@@ -2314,10 +2323,11 @@ impl World {
         self.embers.retain(|e: &(Vec2, f32, usize)| e.1 > 0.0);
         let mut burnt: Vec<(usize, f32)> = Vec::new();
         for &(pos, _, owner) in &self.embers {
+            let damage: f32 = EMBER_DAMAGE * self.might(owner) * dt;
             for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
                 if (enemy.pos - pos).length() < EMBER_REACH + enemy.kind.stats().size / 2.0 {
                     let before: f32 = enemy.health.max(0.0);
-                    if enemy.hurt(EMBER_DAMAGE * dt, pos) {
+                    if enemy.hurt(damage, pos) {
                         enemy.slayer = owner;
                         enemy.burn = enemy.burn.max(0.5);
                         burnt.push((owner, before - enemy.health.max(0.0)));
@@ -2343,11 +2353,12 @@ impl World {
         }
         let mut hurt: Vec<(usize, f32)> = Vec::new();
         for (holder, from, to) in bound {
+            let damage: f32 = TETHER_DAMAGE * self.might(holder) * dt;
             for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
                 let reach: f32 = TETHER_WIDTH + enemy.kind.stats().size / 2.0;
                 if distance_to_segment(enemy.pos, from, to) < reach {
                     let before: f32 = enemy.health.max(0.0);
-                    if enemy.hurt(TETHER_DAMAGE * dt, from) {
+                    if enemy.hurt(damage, from) {
                         enemy.slayer = holder;
                         hurt.push((holder, before - enemy.health.max(0.0)));
                     }
@@ -2688,7 +2699,7 @@ impl World {
             self.blasts.push(Blast {
                 pos: self.players[pilot].pos,
                 radius: BLAST_RADIUS,
-                enemy_damage: NOVA_DAMAGE * nova as f32,
+                enemy_damage: NOVA_DAMAGE * nova as f32 * self.might(pilot),
                 player_damage: 0.0,
                 color,
                 owner: Some(pilot),
@@ -2702,7 +2713,9 @@ impl World {
     /// sending them back where they came from if it can.
     fn guard(&mut self, pilot: usize, dt: f32) {
         let pos: Vec2 = self.players[pilot].pos;
-        let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
+        let damage: f32 = RAM_DAMAGE
+            * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus() * self.might(pilot))
+            * dt;
         let mut rammed: f32 = 0.0;
         let shocks: bool = self.players[pilot].loadout.holds(Relic::Shockplate);
         let hurls: bool = self.players[pilot].loadout.has(Upgrade::WreckingBall);
@@ -2887,7 +2900,9 @@ impl World {
             self.blasts.push(Blast {
                 pos:           decoy.pos,
                 radius:        BLAST_RADIUS,
-                enemy_damage:  DECOY_DAMAGE * self.players[decoy.owner].loadout.rank(Upgrade::Decoy) as f32,
+                enemy_damage:  DECOY_DAMAGE
+                    * self.players[decoy.owner].loadout.rank(Upgrade::Decoy) as f32
+                    * self.might(decoy.owner),
                 player_damage: 0.0,
                 color:         self.ship_color(decoy.owner),
                 owner:         Some(decoy.owner),
@@ -3892,6 +3907,7 @@ pub mod tests {
     use super::*;
     use crate::{
         common::{ARENA_SIZE, GUARD_RADIUS},
+        deck::Ascent,
         quirk::Perk,
         stop::Stop,
     };
@@ -5748,6 +5764,46 @@ pub mod tests {
         assert_eq!(world.players[0].loadout.points, 1);
         assert!(world.take_upgrade(0, Upgrade::PowerCore));
         assert!(!world.take_upgrade(0, Upgrade::PowerCore));
+    }
+
+    #[test]
+    fn only_bosses_beyond_known_space_leave_an_ascension_and_merchants_never_sell_one() {
+        let rises =
+            |hand: &[Card]| -> usize { hand.iter().filter(|c: &&Card| matches!(c, Card::Ascension(_))).count() };
+        for seed in 0..40 {
+            for (mut world, beyond) in [
+                (World::new(seed, Ship::Phantom, 1), false),
+                (World::beyond(seed, Ship::Phantom), true),
+            ] {
+                world.event = WaveEvent::None;
+                assert_eq!(rises(&world.deal(0)), 0);
+                world.event = WaveEvent::Boss;
+                assert_eq!(rises(&world.deal(0)), usize::from(beyond));
+                let wares: Vec<Ware> = world.wares(0);
+                assert!(!wares.iter().any(|w: &Ware| matches!(w, Ware::Card(Card::Ascension(_)))));
+            }
+        }
+    }
+
+    #[test]
+    fn ascensions_multiply_and_keep_piling_up() {
+        let mut world: World = World::beyond(3, Ship::Vanguard);
+        let damage = |w: &World| -> f32 { w.plain_shot(0, WeaponType::Pulse, center(), Vec2::X).damage };
+        world.play(0, Card::Tune(WeaponType::Pulse, crate::deck::Tuning::Damage));
+        let (hit, hull): (f32, f32) = (damage(&world), world.players[0].loadout.max_health());
+        for _ in 0..10 {
+            world.play(0, Card::Ascension(Ascent::Guns));
+            world.play(0, Card::Ascension(Ascent::Hull));
+        }
+        let most: f32 = 1.2_f32.powi(10);
+        assert!((damage(&world) / hit - most).abs() < 0.01);
+        assert!((world.players[0].loadout.max_health() / hull - most).abs() < 0.01);
+        assert!((world.players[0].health - world.players[0].loadout.max_health()).abs() < 0.1);
+
+        let state: crate::upgrade::LoadoutState = (&world.players[0].loadout).into();
+        let copy: Loadout = (&state).into();
+        assert_eq!(copy.ascended(Ascent::Guns), 10);
+        assert_eq!(copy.max_health(), world.players[0].loadout.max_health());
     }
 
     #[test]

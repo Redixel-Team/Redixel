@@ -378,6 +378,15 @@ impl<'a> Face<'a> {
                 let weapon: WeaponType = upgrade.weapon().unwrap_or(WeaponType::Pulse);
                 about(weapon, vec![art.icon(upgrade)], info.name, info.description.into())
             }
+            Card::Ascension(ascent) => {
+                let (name, description, _): (&str, &str, &str) = ascent.about();
+                Self {
+                    label: "ASCENSION",
+                    color: GOLD,
+                    gain: Some(loadout.ascent_gain(ascent)),
+                    ..about(WeaponType::Pulse, vec![art.ascent(ascent)], name, description.into())
+                }
+            }
             Card::Ability(trick) => {
                 let info: Info = trick.info();
                 Self {

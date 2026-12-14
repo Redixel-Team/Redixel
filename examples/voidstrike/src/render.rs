@@ -50,19 +50,10 @@ const FENCE_REVEAL: f32 = 4.0 * CELL;
 const FENCE_SPAN: f32 = 4.0 * CELL;
 const FENCE_STEP: f32 = 4.0 * PIXEL;
 
-/// How bright the fence is from afar, where only it shows that the map ends, and
-/// the band along it on the far side, and how wide that is.
-const FENCE_AFAR: (f32, f32) = (0.6, 0.12);
-const FENCE_BAND: f32 = 4.0 * PIXEL;
-
 /// How dark space beyond the map gets, and how close the ship comes before it
 /// starts to darken.
 const BEYOND_SHADE: f32 = 0.35;
 const BEYOND_REVEAL: f32 = 2.0 * FENCE_REVEAL;
-
-/// How dark it is past a map that ends short of the arena's borders, however far
-/// the ship is.
-const BEYOND_LEAST: f32 = 0.45;
 
 /// How dark it gets out of the ship's sight.
 /// How dark a boss's smog makes everything round a ship inside it, how wide
@@ -861,14 +852,12 @@ fn scatter(seed: usize) -> Vec2 {
     Vec2::new(offset(37), offset(53)) * PIXEL
 }
 
-/// Draws the energy fence where the map ends, brightest where the ship comes near
-/// it: a stretch of running dashes, fading away to each side, and thicker once
-/// the ship is up against it. A map that ends short of the arena's borders shows
-/// it from afar too, all the way round.
+/// Draws the energy fence where the map ends, only where the ship comes near it: a
+/// stretch of running dashes, brightest in front of the ship and fading away to
+/// each side, and thicker once the ship is up against it.
 fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place, view: Camera2d, visible: Vec2, me: usize) {
     let ship: Vec2 = world.players[me].pos;
     let start: f32 = ((world.time * FENCE_SPEED) % FENCE_DASH / PIXEL).floor() * PIXEL - FENCE_DASH;
-    let cut: bool = !world.arena.beyond.is_empty();
 
     for edge in &world.arena.rim {
         let end: Vec2 = edge.from + edge.along * edge.length;
@@ -889,14 +878,6 @@ fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place, view: Camera2d,
             let corner: Vec2 = edge.from + edge.along * from + edge.inward.min(Vec2::ZERO) * width;
             (corner, edge.along * (to - from) + edge.inward.abs() * width)
         };
-        if cut {
-            let (corner, size): (Vec2, Vec2) = strip(0.0, edge.length, PIXEL);
-            let afar: Color = place.edge.lerp(Color::WHITE, 0.3);
-            canvas.rect(corner, size, afar.with_alpha(FENCE_AFAR.0));
-            let (corner, size): (Vec2, Vec2) = strip(0.0, edge.length, FENCE_BAND);
-            canvas.rect(corner - edge.inward * FENCE_BAND, size, afar.with_alpha(FENCE_AFAR.1));
-        }
-
         let near: f32 = 1.0 - gap / FENCE_REVEAL;
         if near <= 0.0 {
             continue;
@@ -917,8 +898,7 @@ fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place, view: Camera2d,
 }
 
 /// Shades what `view` shows of space beyond the map, so that it reads as out of
-/// reach: the closer the `ship` is to where it ends, the darker, and never light
-/// if that is short of the arena's borders.
+/// reach: the closer the `ship` is to where it ends, the darker.
 fn draw_beyond(world: &World, canvas: &mut Canvas, ship: Vec2, view: Camera2d, visible: Vec2) {
     let gap: f32 = world
         .arena
@@ -927,22 +907,17 @@ fn draw_beyond(world: &World, canvas: &mut Canvas, ship: Vec2, view: Camera2d, v
         .map(|edge: &Edge| edge.gap(ship))
         .fold(f32::MAX, f32::min);
     let near: f32 = (1.0 - gap / BEYOND_REVEAL).clamp(0.0, 1.0);
-    let least: f32 = if world.arena.beyond.is_empty() {
-        0.0
-    } else {
-        BEYOND_LEAST
-    };
-    let shade: Color = Color::rgba(0.0, 0.0, 0.0, least + BEYOND_SHADE * near);
+    if near <= 0.0 {
+        return;
+    }
+
+    let shade: Color = Color::rgba(0.0, 0.0, 0.0, BEYOND_SHADE * near);
     for (corner, size) in &world.arena.beyond {
         let shown: Vec2 = (view.position - (*corner + *size / 2.0)).abs() - *size / 2.0;
         if shown.x < visible.x && shown.y < visible.y {
             canvas.rect(*corner, *size, shade);
         }
     }
-    if shade.a <= 0.0 {
-        return;
-    }
-
     let reach: Vec2 = view.position.abs() + visible + ARENA_SIZE;
     canvas.rect(-reach, Vec2::new(reach.x, 2.0 * reach.y + ARENA_SIZE.y), shade);
     canvas.rect(

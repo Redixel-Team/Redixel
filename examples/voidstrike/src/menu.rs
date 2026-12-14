@@ -19,7 +19,7 @@ use crate::{
     ship::{Ship, ShipStats},
     stop::Ware,
     upgrade::Loadout,
-    view::{Bounds, Canvas, surface_size, ui_camera},
+    view::{Bounds, Canvas, snapped, surface_size, ui_camera},
     weapon::WeaponType,
     world::{SPARE_RELIC, Stats, World},
 };
@@ -33,8 +33,16 @@ const ITEM_SIZE: Vec2 = Vec2::new(480.0, 36.0);
 const ITEM_SPACING: f32 = 39.0;
 
 const CARD_SIZE: Vec2 = Vec2::new(300.0, 387.0);
-const CARD_SPACING: f32 = 336.0;
 const CARD_TOP: f32 = 171.0;
+
+/// How big the ships to each side of the one at the front of the carousel are
+/// shown, how far aside the first is, how far apart the others are, how many
+/// there are on each side, and how quickly it turns.
+const SIDE_SIZE: Vec2 = Vec2::new(174.0, 240.0);
+const SIDE_NEAR: f32 = 255.0;
+const SIDE_SPACING: f32 = 189.0;
+const CAROUSEL_REACH: i32 = 2;
+const CAROUSEL_PACE: f32 = 11.0;
 
 /// Where the cursor is on the interface, if it is inside the window.
 pub fn ui_cursor(ctx: &dyn GameContext<Action>) -> Option<Vec2> {
@@ -53,11 +61,13 @@ pub struct Pick {
 }
 
 /// A menu, worked with the keyboard or the mouse. Takes no input until `lock`
-/// runs out, so that a click meant as a shot does nothing.
+/// runs out, so that a click meant as a shot does nothing. `turned` is how many
+/// places a carousel has yet to turn to bring what is selected to the front.
 pub struct Menu {
     pub selected: usize,
     lock:         f32,
     cursor:       Option<Vec2>,
+    turned:       f32,
 }
 
 impl Menu {
@@ -66,6 +76,7 @@ impl Menu {
             selected: 0,
             lock,
             cursor: None,
+            turned: 0.0,
         }
     }
 
@@ -79,12 +90,31 @@ impl Menu {
         self.run(ctx, dt, count, hovered, turn, step)
     }
 
-    /// Runs the row of ships to choose from.
+    /// Runs the carousel of ships to choose from: clicking one to the side brings
+    /// it to the front, and clicking the one there picks it.
     pub fn ships(&mut self, ctx: &dyn GameContext<Action>, dt: f32) -> Option<Pick> {
-        let hovered: Option<usize> = ui_cursor(ctx).and_then(card_at);
-        let turn: i32 =
-            i32::from(ctx.input().just_pressed(Action::Right)) - i32::from(ctx.input().just_pressed(Action::Left));
-        self.run(ctx, dt, Ship::ALL.len(), hovered, turn, 0)
+        self.turned *= (-dt * CAROUSEL_PACE).exp();
+        self.lock -= dt;
+        if self.lock > 0.0 {
+            return None;
+        }
+
+        let clicked: Option<i32> = ui_cursor(ctx)
+            .filter(|_: &Vec2| ctx.input().just_pressed(Action::Shoot))
+            .and_then(slot_at);
+        let turn: i32 = i32::from(ctx.input().just_pressed(Action::Right))
+            - i32::from(ctx.input().just_pressed(Action::Left))
+            + clicked.unwrap_or_default();
+        if turn != 0 {
+            self.selected = (self.selected as i32 + turn).rem_euclid(Ship::ALL.len() as i32) as usize;
+            self.turned += turn as f32;
+            return None;
+        }
+        (clicked.is_some() || ctx.input().just_pressed(Action::Confirm)).then_some(Pick {
+            item:    self.selected,
+            pressed: true,
+            step:    1,
+        })
     }
 
     /// Runs the relics to choose from, or if there are none, what there is
@@ -182,15 +212,29 @@ fn item_at(cursor: Vec2, count: usize, top: f32) -> Option<usize> {
     inside.then_some(row as usize)
 }
 
-fn card_pos(index: usize) -> Vec2 {
-    let column: f32 = index as f32 - (Ship::ALL.len() - 1) as f32 / 2.0;
-    Vec2::new(MID + column * CARD_SPACING - CARD_SIZE.x / 2.0, CARD_TOP)
+/// How many places to the right of the front the ship at `index` is around the
+/// carousel, the short way round, with `front` there.
+fn slot(index: usize, front: usize) -> i32 {
+    let count: i32 = Ship::ALL.len() as i32;
+    (index as i32 - front as i32 + count / 2).rem_euclid(count) - count / 2
 }
 
-fn card_at(cursor: Vec2) -> Option<usize> {
-    (0..Ship::ALL.len()).find(|&i: &usize| {
-        let offset: Vec2 = cursor - card_pos(i);
-        (0.0..CARD_SIZE.x).contains(&offset.x) && (0.0..CARD_SIZE.y).contains(&offset.y)
+/// Where the card of a ship `at` so many places from the front is, and how big.
+fn berth(at: f32) -> (Vec2, Vec2) {
+    let away: f32 = at.abs();
+    let size: Vec2 = CARD_SIZE.lerp(SIDE_SIZE, away.min(1.0));
+    let aside: f32 = away.min(1.0) * SIDE_NEAR + (away - 1.0).max(0.0) * SIDE_SPACING;
+    let middle: Vec2 = Vec2::new(MID + at.signum() * aside, CARD_TOP + CARD_SIZE.y / 2.0);
+    (snapped(middle - size / 2.0), snapped(size))
+}
+
+/// How many places from the front the ship under the cursor is, if one is.
+fn slot_at(cursor: Vec2) -> Option<i32> {
+    let reach: i32 = CAROUSEL_REACH.min((Ship::ALL.len() as i32 - 1) / 2);
+    (0..=reach).flat_map(|away: i32| [away, -away]).find(|at: &i32| {
+        let (pos, size): (Vec2, Vec2) = berth(*at as f32);
+        let offset: Vec2 = cursor - pos;
+        (0.0..size.x).contains(&offset.x) && (0.0..size.y).contains(&offset.y)
     })
 }
 
@@ -477,45 +521,74 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
     canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 570.0, Style::Fine, DIM);
 }
 
-/// Draws the ships to choose from, side by side.
+/// Draws the ships to choose from around a carousel, the chosen one at the front
+/// with all there is to know about it.
 pub fn draw_hangar(canvas: &mut Canvas, art: &Art, bounds: Bounds, menu: &Menu, time: f32) {
     draw_overlay(canvas, bounds, MENU_SHADE);
     Headline::new("CHOOSE YOUR SHIP", 78.0, Style::Medium, BLUE).draw(canvas, f32::MAX, time);
 
-    for (i, ship) in Ship::ALL.into_iter().enumerate() {
-        let stats: ShipStats = ship.stats();
-        let (pos, lit): (Vec2, bool) = (card_pos(i), menu.selected == i);
-        let middle: f32 = pos.x + CARD_SIZE.x / 2.0;
-        let color: Color = opaque(stats.color);
-        let shade: Color = if lit { color } else { color.lerp(Color::BLACK, 0.6) };
-        let facing: f32 = if lit { time * 2.0 } else { -std::f32::consts::FRAC_PI_2 };
+    let mut berths: Vec<(Ship, f32)> = Ship::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, ship): (usize, Ship)| (ship, slot(i, menu.selected) as f32 + menu.turned))
+        .filter(|(_, at): &(Ship, f32)| at.abs() < CAROUSEL_REACH as f32 + 0.5)
+        .collect();
+    berths.sort_by(|a: &(Ship, f32), b: &(Ship, f32)| b.1.abs().total_cmp(&a.1.abs()));
+    for (ship, at) in berths {
+        let (pos, size): (Vec2, Vec2) = berth(at);
+        let front: bool = at.abs() < 0.2;
+        let middle: f32 = pos.x + size.x / 2.0;
+        let color: Color = opaque(ship.stats().color);
+        let shade: Color = if front { color } else { color.lerp(Color::BLACK, 0.6) };
+        let facing: f32 = if front {
+            time * 2.0
+        } else {
+            -std::f32::consts::FRAC_PI_2
+        };
 
-        canvas.rect(pos, CARD_SIZE, PANEL);
-        canvas.frame(pos, CARD_SIZE, if lit { Color::WHITE } else { EDGE });
-        canvas.image(art.ship(ship, facing), Vec2::new(middle, pos.y + 87.0), 2.0, Color::WHITE);
-        canvas.text_centered(ship.name(), middle, pos.y + 165.0, Style::Medium, shade);
-        canvas.text_centered(ship.summary(), middle, pos.y + 213.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
-
-        for (row, (label, fraction)) in [("HULL", stats.health / 160.0), ("SPEED", stats.speed / 365.0)]
-            .into_iter()
-            .enumerate()
-        {
-            let y: f32 = pos.y + 252.0 + row as f32 * 24.0;
-            canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
-            canvas.bar(Vec2::new(pos.x + 102.0, y + PIXEL), Vec2::new(165.0, 6.0), fraction, shade);
-        }
-        canvas.rect(pos + Vec2::new(33.0, 306.0), Vec2::new(CARD_SIZE.x - 66.0, PIXEL), EDGE);
-        for (row, (label, what)) in [("WEAPON", ship.weapon().name()), ("SPACE", ship.ability())]
-            .into_iter()
-            .enumerate()
-        {
-            let y: f32 = pos.y + 327.0 + row as f32 * 24.0;
-            canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
-            canvas.text_right(what, Vec2::new(pos.x + CARD_SIZE.x - 33.0, y), Style::Fine, Color::WHITE);
+        canvas.rect(pos, size, PANEL);
+        canvas.frame(pos, size, if front { Color::WHITE } else { EDGE });
+        let (scale, tint): (f32, Color) = if front {
+            (2.0, Color::WHITE)
+        } else {
+            (1.0, Color::rgb(0.5, 0.5, 0.55))
+        };
+        canvas.image(art.ship(ship, facing), Vec2::new(middle, pos.y + size.y * 0.225), scale, tint);
+        if front {
+            draw_berth(canvas, ship, pos, shade);
+        } else {
+            canvas.text_centered(ship.name(), middle, pos.y + size.y * 0.5, Style::Small, shade);
+            canvas.text_centered(ship.summary(), middle, pos.y + size.y * 0.5 + 33.0, Style::Fine, DIM);
         }
     }
 
     canvas.text_centered("A AND D, THEN ENTER, OR CLICK", MID, 597.0, Style::Fine, DIM);
+}
+
+/// Draws all there is to know about `ship` on its card at `pos`.
+fn draw_berth(canvas: &mut Canvas, ship: Ship, pos: Vec2, shade: Color) {
+    let stats: ShipStats = ship.stats();
+    let middle: f32 = pos.x + CARD_SIZE.x / 2.0;
+    canvas.text_centered(ship.name(), middle, pos.y + 165.0, Style::Medium, shade);
+    canvas.text_centered(ship.summary(), middle, pos.y + 213.0, Style::Fine, DIM.lerp(Color::WHITE, 0.3));
+
+    for (row, (label, fraction)) in [("HULL", stats.health / 160.0), ("SPEED", stats.speed / 365.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let y: f32 = pos.y + 252.0 + row as f32 * 24.0;
+        canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
+        canvas.bar(Vec2::new(pos.x + 102.0, y + PIXEL), Vec2::new(165.0, 6.0), fraction, shade);
+    }
+    canvas.rect(pos + Vec2::new(33.0, 306.0), Vec2::new(CARD_SIZE.x - 66.0, PIXEL), EDGE);
+    for (row, (label, what)) in [("WEAPON", ship.weapon().name()), ("SPACE", ship.ability())]
+        .into_iter()
+        .enumerate()
+    {
+        let y: f32 = pos.y + 327.0 + row as f32 * 24.0;
+        canvas.text(label, Vec2::new(pos.x + 33.0, y), Style::Fine, DIM);
+        canvas.text_right(what, Vec2::new(pos.x + CARD_SIZE.x - 33.0, y), Style::Fine, Color::WHITE);
+    }
 }
 
 pub const END_ITEMS: [&str; 2] = ["PLAY AGAIN", "TITLE"];
@@ -910,10 +983,19 @@ mod tests {
         assert_eq!(item_at(Vec2::new(MID, OPTIONS_TOP - 5.0), OPTIONS_COUNT, OPTIONS_TOP), None);
         assert_eq!(item_at(Vec2::new(0.0, OPTIONS_TOP + 5.0), OPTIONS_COUNT, OPTIONS_TOP), None);
 
-        for i in 0..Ship::ALL.len() {
-            let pos: Vec2 = card_pos(i);
-            assert_eq!(card_at(pos + CARD_SIZE / 2.0), Some(i));
-            assert!(pos.x >= 0.0 && pos.x + CARD_SIZE.x <= VIEW_SIZE.x);
+        for at in -CAROUSEL_REACH..=CAROUSEL_REACH {
+            let (pos, size): (Vec2, Vec2) = berth(at as f32);
+            assert!(pos.x >= 0.0 && pos.x + size.x <= VIEW_SIZE.x);
+            if at.abs() <= (Ship::ALL.len() as i32 - 1) / 2 {
+                assert_eq!(slot_at(pos + size / 2.0), Some(at));
+            }
+        }
+        for front in 0..Ship::ALL.len() {
+            let mut slots: Vec<i32> = (0..Ship::ALL.len()).map(|i: usize| slot(i, front)).collect();
+            assert_eq!(slots[front], 0);
+            slots.sort_unstable();
+            slots.dedup();
+            assert_eq!(slots.len(), Ship::ALL.len());
         }
     }
 

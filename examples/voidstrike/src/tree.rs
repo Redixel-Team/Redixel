@@ -41,18 +41,22 @@ const ARSENAL_ROW_HEIGHT: f32 = 51.0;
 const LAST_ROW: usize = 4;
 const PAIR_SIDE: f32 = 39.0;
 
+/// How far apart what a ship's ability learnt from cards is shown.
+const TRICK_SPACING: f32 = 48.0;
+
 const INFO_POS: Vec2 = Vec2::new(MID - 360.0, 558.0);
 const INFO_SIZE: Vec2 = Vec2::new(720.0, 96.0);
 
 const BUTTON_POS: Vec2 = Vec2::new(MID - 120.0, 672.0);
 const BUTTON_SIZE: Vec2 = Vec2::new(240.0, 30.0);
 
-/// What is under the cursor on the upgrade tree. Fusions and tunings come from
-/// cards, so there they are only to look at.
+/// What is under the cursor on the upgrade tree. Fusions, tunings and tricks come
+/// from cards, so there they are only to look at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeSpot {
     Upgrade(Upgrade),
     Fusion(WeaponType, Upgrade),
+    Trick(Upgrade),
     Tuning(WeaponType, Tuning),
     Button,
 }
@@ -89,6 +93,15 @@ fn node_center(upgrade: Upgrade) -> Vec2 {
     )
 }
 
+/// What `ship`'s ability can learn, and where each is shown, in a row under what
+/// the tree has for it.
+fn tricks(ship: Ship) -> impl Iterator<Item = (Upgrade, Vec2)> {
+    Upgrade::tricks(ship).enumerate().map(|(i, trick): (usize, Upgrade)| {
+        let x: f32 = SHIP_COLUMN + (i as f32 - 1.0) * TRICK_SPACING;
+        (trick, Vec2::new(x, FIRST_ROW + LAST_ROW as f32 * ROW_HEIGHT))
+    })
+}
+
 /// What `cursor` points at on `ship`'s upgrade tree.
 pub fn tree_spot(ship: Ship, cursor: Vec2) -> Option<TreeSpot> {
     let within = |pos: Vec2, size: Vec2| -> bool {
@@ -110,6 +123,10 @@ pub fn tree_spot(ship: Ship, cursor: Vec2) -> Option<TreeSpot> {
                 return Some(TreeSpot::Tuning(weapon, tuning));
             }
         }
+    }
+    let slot: Vec2 = Vec2::splat(ARSENAL_SLOT);
+    if let Some((trick, _)) = tricks(ship).find(|(_, at): &(Upgrade, Vec2)| within(*at - slot / 2.0, slot)) {
+        return Some(TreeSpot::Trick(trick));
     }
     Upgrade::tree(ship)
         .find(|t: &Upgrade| within(node_center(*t) - Vec2::splat(NODE_SIZE / 2.0), Vec2::splat(NODE_SIZE)))
@@ -158,6 +175,9 @@ pub fn draw_tree(
 
     let hovered: Option<TreeSpot> = cursor.and_then(|pos: Vec2| tree_spot(ship, pos));
     draw_arsenal(canvas, art, loadout, hovered);
+    for (trick, at) in tricks(ship) {
+        draw_slot(canvas, art, loadout, (trick, at), hovered == Some(TreeSpot::Trick(trick)));
+    }
     for upgrade in Upgrade::tree(ship) {
         draw_link(canvas, loadout, upgrade);
     }
@@ -230,19 +250,27 @@ fn draw_arsenal(canvas: &mut Canvas, art: &Art, loadout: &Loadout, hovered: Opti
             }
         }
         for (column, fusion) in ARSENAL_COLUMNS.into_iter().zip(weapon.fusions()) {
-            let corner: Vec2 = Vec2::new(column, y) - Vec2::splat(ARSENAL_SLOT / 2.0);
-            let has: bool = loadout.has(fusion);
-            canvas.rect(corner, Vec2::splat(ARSENAL_SLOT), PANEL);
-            let border: Color = match has {
-                _ if hovered == Some(TreeSpot::Fusion(weapon, fusion)) => Color::WHITE,
-                true => color,
-                false => LOCKED,
-            };
-            canvas.frame(corner, Vec2::splat(ARSENAL_SLOT), border);
-            if has {
-                canvas.icon(art.icon(fusion), Vec2::new(column, y), 1.0, color);
-            }
+            let pointed: bool = hovered == Some(TreeSpot::Fusion(weapon, fusion));
+            draw_slot(canvas, art, loadout, (fusion, Vec2::new(column, y)), pointed);
         }
+    }
+}
+
+/// Draws the place of something that comes from cards, `at` its middle: empty
+/// until the ship has it.
+fn draw_slot(canvas: &mut Canvas, art: &Art, loadout: &Loadout, (upgrade, at): (Upgrade, Vec2), hovered: bool) {
+    let corner: Vec2 = at - Vec2::splat(ARSENAL_SLOT / 2.0);
+    let color: Color = opaque(upgrade.info().group.color());
+    let has: bool = loadout.has(upgrade);
+    canvas.rect(corner, Vec2::splat(ARSENAL_SLOT), PANEL);
+    let border: Color = match has {
+        _ if hovered => Color::WHITE,
+        true => color,
+        false => LOCKED,
+    };
+    canvas.frame(corner, Vec2::splat(ARSENAL_SLOT), border);
+    if has {
+        canvas.icon(art.icon(upgrade), at, 1.0, color);
     }
 }
 
@@ -342,6 +370,19 @@ fn details(loadout: &Loadout, spot: TreeSpot) -> Option<Details> {
                 "COMES FROM SOLAR OR VOID CARDS".into()
             },
         }),
+        TreeSpot::Trick(trick) => {
+            let info: Info = trick.info();
+            Some(Details {
+                title:  format!("{} - {}", info.group.name(), info.name),
+                color:  info.group.color(),
+                words:  info.description.into(),
+                status: if loadout.has(trick) {
+                    "LEARNT".into()
+                } else {
+                    "COMES FROM SOLAR CARDS".into()
+                },
+            })
+        }
         TreeSpot::Tuning(weapon, tuning) => {
             let (name, description, what, each): (&str, &str, &str, u32) = tuning.about(weapon);
             let rank: u32 = loadout.tuned(weapon, tuning);
@@ -420,6 +461,7 @@ mod tests {
             loadout.points = u32::MAX;
             for _ in 0..8 {
                 let mut spots: Vec<TreeSpot> = Upgrade::tree(ship).map(TreeSpot::Upgrade).collect();
+                spots.extend(Upgrade::tricks(ship).map(TreeSpot::Trick));
                 for (weapon, _) in arsenal(ship) {
                     spots.extend(weapon.fusions().map(|fusion: Upgrade| TreeSpot::Fusion(weapon, fusion)));
                     spots.extend(Tuning::ALL.map(|tuning: Tuning| TreeSpot::Tuning(weapon, tuning)));
@@ -451,8 +493,12 @@ mod tests {
     }
 
     #[test]
-    fn everything_in_the_arsenal_can_be_pointed_at() {
+    fn everything_from_cards_can_be_pointed_at() {
         for ship in Ship::ALL {
+            for (trick, at) in tricks(ship) {
+                assert_eq!(tree_spot(ship, at), Some(TreeSpot::Trick(trick)));
+                assert!(at.x - ARSENAL_SLOT / 2.0 >= 0.0 && at.y + ARSENAL_SLOT / 2.0 < INFO_POS.y);
+            }
             for (weapon, y) in arsenal(ship) {
                 for (x, fusion) in ARSENAL_COLUMNS.into_iter().zip(weapon.fusions()) {
                     let spot: Option<TreeSpot> = tree_spot(ship, Vec2::new(x, y));

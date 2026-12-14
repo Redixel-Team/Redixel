@@ -189,6 +189,15 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_gravity"),
     png!("icon_stasis"),
     png!("icon_relay"),
+    png!("icon_refuel"),
+    png!("icon_broadside"),
+    png!("icon_hot_core"),
+    png!("icon_absorber"),
+    png!("icon_repulsor"),
+    png!("icon_wrecking_ball"),
+    png!("icon_cold_jump"),
+    png!("icon_needle_storm"),
+    png!("icon_harvest"),
 ];
 
 /// A portal, as it spins, at each of its sizes.

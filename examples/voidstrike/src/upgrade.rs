@@ -15,6 +15,7 @@ pub enum Group {
     Hull,
     Charge,
     Arsenal(WeaponType),
+    Ability(Ship),
 }
 
 impl Group {
@@ -25,6 +26,7 @@ impl Group {
             Group::Hull => "HULL",
             Group::Charge => "CHARGE",
             Group::Arsenal(weapon) => weapon.name(),
+            Group::Ability(ship) => ship.ability(),
         }
     }
 
@@ -35,6 +37,7 @@ impl Group {
             Group::Hull => (110, 240, 140),
             Group::Charge => (255, 205, 90),
             Group::Arsenal(weapon) => weapon.color(),
+            Group::Ability(ship) => ship.stats().color,
         }
     }
 }
@@ -88,7 +91,7 @@ impl Info {
 }
 
 /// A permanent bonus, in ranks: bought from the tree with points, or for a
-/// weapon's fusions played as a card.
+/// weapon's fusions and what a ship's ability can learn played as a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Upgrade {
     FuelCell,
@@ -138,11 +141,20 @@ pub enum Upgrade {
     Gravity,
     Stasis,
     Relay,
+    Refuel,
+    Broadside,
+    HotCore,
+    Absorber,
+    Repulsor,
+    WreckingBall,
+    ColdJump,
+    NeedleStorm,
+    Harvest,
 }
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 47] = [
+    pub const ALL: [Upgrade; 56] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -190,6 +202,15 @@ impl Upgrade {
         Upgrade::Gravity,
         Upgrade::Stasis,
         Upgrade::Relay,
+        Upgrade::Refuel,
+        Upgrade::Broadside,
+        Upgrade::HotCore,
+        Upgrade::Absorber,
+        Upgrade::Repulsor,
+        Upgrade::WreckingBall,
+        Upgrade::ColdJump,
+        Upgrade::NeedleStorm,
+        Upgrade::Harvest,
     ];
 
     /// What each upgrade is.
@@ -382,6 +403,55 @@ impl Upgrade {
             }
             Upgrade::Relay => Info::new("RELAY", "LIGHTNING JUMPS 3 MORE TIMES", 1, Group::Arsenal(WeaponType::Ion))
                 .or(Upgrade::Stasis),
+            Upgrade::Refuel => Info::new(
+                "REFUEL",
+                "KILLS WHILE BOOSTING GIVE FUEL BACK",
+                1,
+                Group::Ability(Ship::Vanguard),
+            ),
+            Upgrade::Broadside => Info::new(
+                "BROADSIDE",
+                "A BOOST ENDS IN A RING OF SHOTS",
+                1,
+                Group::Ability(Ship::Vanguard),
+            ),
+            Upgrade::HotCore => Info::new("HOT CORE", "BOOSTING CHARGES YOUR SHOT", 1, Group::Ability(Ship::Vanguard)),
+            Upgrade::Absorber => Info::new(
+                "ABSORBER",
+                "SHOTS YOUR SHIELD STOPS GIVE ENERGY",
+                1,
+                Group::Ability(Ship::Bulwark),
+            ),
+            Upgrade::Repulsor => Info::new(
+                "REPULSOR",
+                "DROPPING THE SHIELD THROWS ENEMIES BACK",
+                1,
+                Group::Ability(Ship::Bulwark),
+            ),
+            Upgrade::WreckingBall => Info::new(
+                "WRECKING BALL",
+                "WHAT YOU RAM FLIES INTO THE OTHERS",
+                1,
+                Group::Ability(Ship::Bulwark),
+            ),
+            Upgrade::ColdJump => Info::new(
+                "COLD JUMP",
+                "WARPING LETS YOU CHARGE AGAIN AT ONCE",
+                1,
+                Group::Ability(Ship::Phantom),
+            ),
+            Upgrade::NeedleStorm => Info::new(
+                "NEEDLE STORM",
+                "YOU ARRIVE IN A BURST OF NEEDLES",
+                1,
+                Group::Ability(Ship::Phantom),
+            ),
+            Upgrade::Harvest => Info::new(
+                "HARVEST",
+                "KILLS RIGHT AFTER A WARP GIVE ENERGY",
+                1,
+                Group::Ability(Ship::Phantom),
+            ),
         }
     }
 
@@ -397,9 +467,16 @@ impl Upgrade {
     pub fn tree(ship: Ship) -> impl Iterator<Item = Upgrade> {
         Self::ALL.into_iter().filter(move |u: &Upgrade| match u.info().group {
             Group::Ship(other) => other == ship,
-            Group::Arsenal(_) => false,
+            Group::Arsenal(_) | Group::Ability(_) => false,
             _ => true,
         })
+    }
+
+    /// What `ship`'s ability can learn from cards.
+    pub fn tricks(ship: Ship) -> impl Iterator<Item = Upgrade> {
+        Self::ALL
+            .into_iter()
+            .filter(move |u: &Upgrade| u.info().group == Group::Ability(ship))
     }
 }
 
@@ -547,15 +624,16 @@ impl Loadout {
                 .weapon()
                 .is_some_and(|weapon: WeaponType| self.can_use(weapon) && fused(weapon) == 0),
             Card::Mastery(weapon) => self.can_use(weapon) && fused(weapon) < 2,
+            Card::Ability(trick) => trick.info().group == Group::Ability(self.ship) && !self.has(trick),
         }
     }
 
-    /// Plays `card`, for what it does to the ship's weapons.
+    /// Plays `card`, for what it does to the ship's weapons or its ability.
     pub fn play(&mut self, card: Card) {
         match card {
             Card::Repair => {}
             Card::Tune(weapon, tuning) => self.tunings[weapon as usize][tuning as usize] += 1,
-            Card::Fusion(upgrade) => self.ranks[upgrade as usize] = 1,
+            Card::Fusion(upgrade) | Card::Ability(upgrade) => self.ranks[upgrade as usize] = 1,
             Card::Mastery(weapon) => {
                 for upgrade in weapon.fusions() {
                     self.ranks[upgrade as usize] = 1;

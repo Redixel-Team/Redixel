@@ -73,6 +73,7 @@ pub enum Card {
     Tune(WeaponType, Tuning),
     Fusion(Upgrade),
     Mastery(WeaponType),
+    Ability(Upgrade),
     Repair,
 }
 
@@ -80,7 +81,7 @@ impl Card {
     pub fn tier(self) -> Tier {
         match self {
             Card::Tune(..) | Card::Repair => Tier::Steel,
-            Card::Fusion(_) => Tier::Solar,
+            Card::Fusion(_) | Card::Ability(_) => Tier::Solar,
             Card::Mastery(_) => Tier::Void,
         }
     }
@@ -90,7 +91,7 @@ impl Card {
         match self {
             Card::Tune(weapon, _) | Card::Mastery(weapon) => Some(weapon),
             Card::Fusion(upgrade) => upgrade.weapon(),
-            Card::Repair => None,
+            Card::Ability(_) | Card::Repair => None,
         }
     }
 
@@ -99,7 +100,7 @@ impl Card {
         match self {
             Card::Repair => 0,
             Card::Tune(weapon, tuning) => 1 + weapon as usize * 2 + tuning as usize,
-            Card::Fusion(upgrade) => 40 + upgrade as usize,
+            Card::Fusion(upgrade) | Card::Ability(upgrade) => 40 + upgrade as usize,
             Card::Mastery(weapon) => 120 + weapon as usize,
         }
     }
@@ -117,8 +118,12 @@ fn cards_for(loadout: &Loadout, weapon: WeaponType, tier: Tier, passed: &[Card])
         .collect()
 }
 
+/// How often the card kept for the ship is for its ability rather than for its
+/// weapon, while there are any of both.
+const TRICK_ODDS: f32 = 0.5;
+
 /// Deals a hand of cards, each for a different weapon, one of them at least for
-/// the ship's own or the one `carried`. If there is a `prize`, one at least is of
+/// the ship's ability, its own weapon or the one `carried`. If there is a `prize`, one at least is of
 /// that tier or better, for as long as there are any. Cards `passed` on are left
 /// out, unless the hand would come up short without them, or with nothing for
 /// the ship.
@@ -140,12 +145,20 @@ pub fn deal(
         })
         .collect();
 
+    let tricks: Vec<Card> = Upgrade::tricks(loadout.ship)
+        .map(Card::Ability)
+        .filter(|card: &Card| loadout.can_play(*card) && !passed.contains(card))
+        .collect();
     let mut hand: Vec<Card> = Vec::new();
+    if !tricks.is_empty() && (rng.unit() < TRICK_ODDS || !weapons.iter().any(favored)) {
+        hand.push(tricks[rng.index(tricks.len())]);
+    }
+    let favor: usize = if hand.is_empty() { FAVOR } else { 1 };
     while hand.len() < HAND_SIZE && !weapons.is_empty() {
         let first: bool = hand.is_empty() && weapons.iter().any(favored);
         let lots: Vec<usize> = (0..weapons.len())
             .filter(|&i: &usize| !first || favored(&weapons[i]))
-            .flat_map(|i: usize| std::iter::repeat_n(i, if favored(&weapons[i]) { FAVOR } else { 1 }))
+            .flat_map(|i: usize| std::iter::repeat_n(i, if favored(&weapons[i]) { favor } else { 1 }))
             .collect();
         let weapon: WeaponType = weapons.swap_remove(lots[rng.index(lots.len())]);
         hand.extend(draw(loadout, weapon, roll(prize, rng), passed, rng));
@@ -155,9 +168,10 @@ pub fn deal(
         promote(loadout, &mut hand, prize, passed, rng);
     }
     let unprized: bool = prize.is_some_and(|p: Tier| hand.iter().all(|card: &Card| card.tier() < p));
-    let estranged: bool = !hand
-        .iter()
-        .any(|card: &Card| card.weapon().is_some_and(|w: WeaponType| favored(&w)));
+    let estranged: bool = !hand.iter().any(|card: &Card| match card {
+        Card::Ability(_) => true,
+        _ => card.weapon().is_some_and(|w: WeaponType| favored(&w)),
+    });
     if !passed.is_empty() && (hand.len() < HAND_SIZE || unprized || estranged) {
         return deal(loadout, carried, prize, &[], rng);
     }
@@ -225,20 +239,22 @@ mod tests {
                     for (i, card) in hand.iter().enumerate() {
                         assert!(loadout.can_play(*card), "{card:?}");
                         for other in &hand[..i] {
-                            assert_ne!(other.weapon(), card.weapon(), "{hand:?}");
+                            assert!(other.weapon().is_none() || other.weapon() != card.weapon(), "{hand:?}");
                         }
                     }
 
                     let favored = |card: &Card| -> bool {
-                        card.weapon()
-                            .is_some_and(|w: WeaponType| w == ship.weapon() || w == carried)
+                        matches!(card, Card::Ability(_))
+                            || card
+                                .weapon()
+                                .is_some_and(|w: WeaponType| w == ship.weapon() || w == carried)
                     };
                     let any_left: bool = [ship.weapon(), carried].into_iter().any(|w: WeaponType| {
                         Tier::ALL
                             .into_iter()
                             .any(|t: Tier| !cards_for(&loadout, w, t, &[]).is_empty())
                     });
-                    assert_eq!(hand.iter().any(favored), any_left, "{hand:?}");
+                    assert!(hand.iter().any(favored) || !any_left, "{hand:?}");
 
                     let card: Card = hand[rng.index(hand.len())];
                     if card == Card::Repair {
@@ -303,6 +319,27 @@ mod tests {
     }
 
     #[test]
+    fn a_ship_learns_every_trick_of_its_own_and_no_other() {
+        for ship in Ship::ALL {
+            let mut loadout: Loadout = Loadout::new(ship);
+            let mut rng: Rng = Rng::new(8);
+            let mut learnt: usize = 0;
+            for _ in 0..200 {
+                let hand: Vec<Card> = deal(&loadout, None, None, &[], &mut rng);
+                let tricks: Vec<&Card> = hand.iter().filter(|c: &&Card| matches!(c, Card::Ability(_))).collect();
+                assert!(tricks.len() <= 1, "{hand:?}");
+                if let Some(trick) = tricks.first() {
+                    assert!(loadout.can_play(**trick));
+                    loadout.play(**trick);
+                    learnt += 1;
+                }
+            }
+            assert_eq!(learnt, Upgrade::tricks(ship).count(), "{ship:?}");
+            assert!(learnt > 0 && Upgrade::tricks(ship).all(|t: Upgrade| loadout.has(t)));
+        }
+    }
+
+    #[test]
     fn every_place_in_a_hand_gets_every_tier() {
         let loadout: Loadout = Loadout::new(Ship::Phantom);
         let mut seen: Vec<(usize, Tier)> = Vec::new();
@@ -324,6 +361,9 @@ mod tests {
             ids.push(Card::Mastery(weapon).id());
             ids.extend(Tuning::ALL.map(|t: Tuning| Card::Tune(weapon, t).id()));
             ids.extend(weapon.fusions().map(|u: Upgrade| Card::Fusion(u).id()));
+        }
+        for ship in Ship::ALL {
+            ids.extend(Upgrade::tricks(ship).map(|u: Upgrade| Card::Ability(u).id()));
         }
         let count: usize = ids.len();
         ids.sort();

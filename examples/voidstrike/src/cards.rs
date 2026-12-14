@@ -378,6 +378,14 @@ impl<'a> Face<'a> {
                 let weapon: WeaponType = upgrade.weapon().unwrap_or(WeaponType::Pulse);
                 about(weapon, vec![art.icon(upgrade)], info.name, info.description.into())
             }
+            Card::Ability(trick) => {
+                let info: Info = trick.info();
+                Self {
+                    label: info.group.name(),
+                    color: info.group.color(),
+                    ..about(WeaponType::Pulse, vec![art.icon(trick)], info.name, info.description.into())
+                }
+            }
             Card::Mastery(weapon) => {
                 let [first, second]: [Upgrade; 2] = weapon.fusions();
                 let description: String = format!("{} AND {}, BOTH AT ONCE", first.info().name, second.info().name);

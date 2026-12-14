@@ -69,6 +69,25 @@ const CLONE_SPREAD: f32 = 220.0;
 const EMBER_LIFE: f32 = 1.4;
 const EMBER_REACH: f32 = 46.0;
 const EMBER_DAMAGE: f32 = 70.0;
+/// How many shots a boost ends in, and how hard each hits.
+const BROADSIDE_SHOTS: usize = 12;
+const BROADSIDE_SHARE: f32 = 0.7;
+/// How far a dropped shield throws enemies back from, and how hard.
+const REPULSOR_REACH: f32 = 230.0;
+const REPULSOR_PUSH: f32 = 1500.0;
+/// How long what a shield rammed flies for, how hard it is sent off, how close to
+/// the others it has to come, and how hard it hits them.
+const HURL_TIME: f32 = 0.6;
+const HURL_PUSH: f32 = 2000.0;
+const HURL_REACH: f32 = 12.0;
+const HURL_DAMAGE: f32 = 60.0;
+/// How much of the energy bar a shot stopped by a shield gives back, and a kill
+/// while boosting or within so long of a warp.
+const ABSORBED: f32 = 0.04;
+const ENERGY_PER_KILL: f32 = 0.2;
+const HARVEST_WINDOW: f32 = 1.5;
+/// How many needles a warp ends in.
+const STORM_NEEDLES: usize = 14;
 /// How far around a boosting ship enemy shots are wiped out by a slipstream.
 const SLIPSTREAM_REACH: f32 = 54.0;
 /// How much farther a bastion's shield reaches than a plain one.
@@ -386,6 +405,7 @@ pub struct Player {
     pub absent:         bool,
     pub rush:           f32,
     pub echo:           f32,
+    pub warped:         f32,
     pub stats:          Stats,
     passed:             (Vec<Card>, Vec<Relic>),
 }
@@ -447,6 +467,7 @@ impl Player {
             absent:         false,
             rush:           0.0,
             echo:           0.0,
+            warped:         0.0,
             stats:          Stats::default(),
             passed:         (Vec::new(), Vec::new()),
         }
@@ -658,7 +679,8 @@ impl RunMode {
 /// and the safe spots from a cataclysm; `sweeps` are the walls of fire a
 /// cataclysm sends out, where from and how far they reached; `shells` the
 /// canisters of poison bosses lob, each a cloud once it lands. `husks` are bosses dealt their last
-/// blow, blowing up on their way out.
+/// blow, blowing up on their way out. `hurled` are the enemies a shield sent flying
+/// into the others: which, for how long yet, and by whose ship.
 pub struct World {
     pub arena:              Arena,
     pub players:            Vec<Player>,
@@ -682,6 +704,7 @@ pub struct World {
     pub revivals:           Vec<Revival>,
     pub beacon:             Option<Beacon>,
     pub embers:             Vec<(Vec2, f32, usize)>,
+    pub hurled:             Vec<(u32, f32, usize)>,
     pub combos:             Vec<crate::combo::Combo>,
     pub hunt_timer:         f32,
     pub crossing:           Option<bool>,
@@ -784,6 +807,7 @@ impl World {
             relic_due: false,
             boss_relic: false,
             embers: Vec::new(),
+            hurled: Vec::new(),
             combos: Vec::new(),
             fx: Effects::new(),
             cues: Vec::new(),
@@ -1033,6 +1057,7 @@ impl World {
         self.zones.clear();
         self.revivals.clear();
         self.embers.clear();
+        self.hurled.clear();
         self.mines.clear();
 
         let wild: bool = self.wild();
@@ -1444,6 +1469,7 @@ impl World {
         self.step_moves(dt);
         self.step_event(dt);
         self.step_embers(dt);
+        self.step_hurled(dt);
         self.step_tethers(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
@@ -2060,6 +2086,7 @@ impl World {
         player.charge_rest = (player.charge_rest - dt).max(0.0);
         player.rush = (player.rush - dt).max(0.0);
         player.echo = (player.echo - dt).max(0.0);
+        player.warped = (player.warped - dt).max(0.0);
 
         if let Some(aim) = input.aim
             && (aim - player.pos).length_sq() > 1.0
@@ -2381,10 +2408,108 @@ impl World {
         }
 
         let player: &mut Player = &mut self.players[pilot];
+        let before: bool = player.boosting;
         player.boosting &= wanted && player.energy > 0.0;
+        let ended: bool = before && !player.boosting;
         if player.boosting {
             player.energy = (player.energy - player.loadout.energy_drain() * dt).max(0.0);
             player.energy_delay = BOOST_DELAY;
+        }
+        if player.boosting && player.loadout.has(Upgrade::HotCore) {
+            self.warm_charge(pilot, dt);
+        }
+        if ended {
+            self.end_ability(pilot);
+        }
+    }
+
+    /// Charges the shot of a ship boosting with a hot core, as holding the
+    /// trigger would.
+    fn warm_charge(&mut self, pilot: usize, dt: f32) {
+        let player: &mut Player = &mut self.players[pilot];
+        if player.charge >= 1.0 || player.charge_rest > 0.0 {
+            return;
+        }
+        let gain: f32 = dt / player.loadout.charge_time();
+        player.charge += gain;
+        player.charge_kept += gain;
+        if player.charge >= 1.0 {
+            player.charge_spent = true;
+            self.fill_charge(pilot);
+        }
+    }
+
+    /// What a ship learnt to do as its boost ends or its shield drops.
+    fn end_ability(&mut self, pilot: usize) {
+        let (pos, color): (Vec2, Rgb) = (self.players[pilot].pos, self.ship_color(pilot));
+        if self.players[pilot].loadout.has(Upgrade::Broadside) {
+            let weapon: WeaponType = self.players[pilot].weapon();
+            self.volley_round(pilot, (weapon, BROADSIDE_SHOTS), BROADSIDE_SHARE);
+            self.fx.spawn_ring(pos, 90.0, color);
+        }
+        if self.players[pilot].loadout.has(Upgrade::Repulsor) {
+            for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.kind.is_boss()) {
+                let gap: Vec2 = enemy.pos - pos;
+                if gap.length() < REPULSOR_REACH {
+                    enemy.vel += gap.normalise() * REPULSOR_PUSH;
+                }
+            }
+            self.fx.spawn_wave(pos, REPULSOR_REACH, 0.45, color);
+            self.jolt(pilot, 6.0);
+        }
+    }
+
+    /// Fires `count` shots of `weapon` all round a ship, each doing `share` of its
+    /// usual damage.
+    fn volley_round(&mut self, pilot: usize, (weapon, count): (WeaponType, usize), share: f32) {
+        let pos: Vec2 = self.players[pilot].pos;
+        for i in 0..count {
+            let dir: Vec2 = from_angle(self.players[pilot].facing + TAU * i as f32 / count as f32);
+            let mut shot: Bullet = self.plain_shot(pilot, weapon, pos + dir * PLAYER_SIZE, dir);
+            shot.damage *= share;
+            self.bullets.push(shot);
+        }
+    }
+
+    /// Has whatever was rammed and sent flying hit what it flies into, once.
+    fn step_hurled(&mut self, dt: f32) {
+        if self.hurled.is_empty() {
+            return;
+        }
+        let might: Vec<f32> = (0..self.players.len())
+            .map(|pilot: usize| HURL_DAMAGE * self.damage_multiplier(pilot))
+            .collect();
+        let mut landed: Vec<(usize, f32)> = Vec::new();
+        for (id, left, pilot) in &mut self.hurled {
+            *left -= dt;
+            let Some(flying) = self.enemies.iter().find(|e: &&Enemy| e.id == *id) else {
+                *left = 0.0;
+                continue;
+            };
+            let (pos, size): (Vec2, f32) = (flying.pos, flying.kind.stats().size);
+            for other in self
+                .enemies
+                .iter_mut()
+                .filter(|e: &&mut Enemy| e.id != *id && !e.illusion)
+            {
+                let gap: Vec2 = other.pos - pos;
+                if gap.length() > (size + other.kind.stats().size) / 2.0 + HURL_REACH || *left <= 0.0 {
+                    continue;
+                }
+                let before: f32 = other.health.max(0.0);
+                if other.hurt(might[*pilot], pos) {
+                    other.flash = 0.1;
+                    other.slayer = *pilot;
+                    other.vel += gap.normalise() * 300.0;
+                    landed.push((*pilot, before - other.health.max(0.0)));
+                    self.fx.spawn_ring(other.pos, 50.0, (255, 220, 160));
+                    *left = 0.0;
+                }
+            }
+        }
+        self.hurled.retain(|h: &(u32, f32, usize)| h.1 > 0.0);
+        for (pilot, dealt) in landed {
+            self.credit(pilot, None, dealt);
         }
     }
 
@@ -2424,6 +2549,7 @@ impl World {
         let damage: f32 = RAM_DAMAGE * (self.damage_multiplier(pilot) + self.players[pilot].loadout.ram_bonus()) * dt;
         let mut rammed: f32 = 0.0;
         let shocks: bool = self.players[pilot].loadout.holds(Relic::Shockplate);
+        let hurls: bool = self.players[pilot].loadout.has(Upgrade::WreckingBall);
         let cover: f32 = if self.players[pilot].loadout.holds(Relic::Bastion) {
             GUARD_RADIUS * BASTION_REACH
         } else {
@@ -2443,6 +2569,10 @@ impl World {
                 }
                 if !enemy.kind.is_boss() {
                     enemy.vel += gap.normalise() * (2600.0 * dt);
+                    if hurls && !self.hurled.iter().any(|h: &(u32, f32, usize)| h.0 == enemy.id) {
+                        enemy.vel += gap.normalise() * HURL_PUSH;
+                        self.hurled.push((enemy.id, HURL_TIME, pilot));
+                    }
                 }
             }
         }
@@ -2466,6 +2596,10 @@ impl World {
             } else {
                 bullet.destroyed = true;
             }
+        }
+        let player: &mut Player = &mut self.players[pilot];
+        if player.loadout.has(Upgrade::Absorber) {
+            player.energy = (player.energy + ABSORBED * caught.len() as f32).min(1.0);
         }
         for spot in caught {
             self.burst(spot, color, 6, 160.0, 0.3, 5.0);
@@ -2525,8 +2659,15 @@ impl World {
         }
         player.energy_delay = BOOST_DELAY;
         player.invulnerable = player.invulnerable.max(untouchable);
+        player.warped = HARVEST_WINDOW;
+        if player.loadout.has(Upgrade::ColdJump) {
+            player.charge_rest = 0.0;
+        }
         if player.loadout.has(Upgrade::Ambush) {
             player.ambush = AMBUSH_TIME;
+        }
+        if player.loadout.has(Upgrade::NeedleStorm) {
+            self.volley_round(pilot, (WeaponType::Needle, STORM_NEEDLES), 1.0);
         }
         self.cue(Cue::Warp);
     }
@@ -3372,6 +3513,14 @@ impl World {
         self.players[slayer].stats.kills += 1;
         if self.players[slayer].loadout.holds(Relic::Bloodlust) {
             self.players[slayer].rush = RUSH_TIME;
+        }
+        let killer: &mut Player = &mut self.players[slayer];
+        let refuels: bool = killer.boosting && killer.loadout.has(Upgrade::Refuel);
+        let harvests: bool = killer.warped > 0.0 && killer.loadout.has(Upgrade::Harvest);
+        if refuels || harvests {
+            killer.energy = (killer.energy + ENERGY_PER_KILL).min(1.0);
+            let (to, color): (Vec2, Rgb) = (killer.pos, self.ship_color(slayer));
+            self.fx.spawn_wisp(enemy.pos, to, color);
         }
 
         let partnered: bool = enemy.kind == EnemyKind::Twin
@@ -5015,6 +5164,107 @@ pub mod tests {
             assert!(world.enemies[0].health < world.enemies[0].max_health);
             assert!(world.bullets.iter().all(|b: &Bullet| b.friendly));
             assert_eq!(!world.bullets.is_empty(), reflects);
+        }
+    }
+
+    /// A quiet map with a ship that learnt `trick`.
+    fn taught(ship: Ship, trick: Upgrade) -> World {
+        let mut world: World = world_with(ship);
+        world.demo = true;
+        world.play(0, Card::Ability(trick));
+        assert!(world.players[0].loadout.has(trick));
+        world
+    }
+
+    #[test]
+    fn a_vanguard_s_tricks_refuel_charge_and_end_in_a_ring_of_shots() {
+        for (trick, refuels) in [(Upgrade::Refuel, true), (Upgrade::Broadside, false)] {
+            let mut world: World = taught(Ship::Vanguard, trick);
+            world.step(DT, &boosting(Vec2::X));
+            let spot: Vec2 = world.players[0].pos + Vec2::Y * 400.0;
+            add_enemy(&mut world, EnemyKind::Skitter, spot);
+            world.enemies[0].health = 0.0;
+            let before: f32 = world.players[0].energy;
+            world.step(DT, &boosting(Vec2::X));
+            assert_eq!(world.players[0].energy > before, refuels, "{trick:?}");
+        }
+
+        let mut world: World = taught(Ship::Vanguard, Upgrade::Broadside);
+        world.step(DT, &boosting(Vec2::X));
+        assert!(world.bullets.is_empty());
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.bullets.len(), BROADSIDE_SHOTS);
+        world.step(DT, &PlayerInput::default());
+        assert_eq!(world.bullets.len(), BROADSIDE_SHOTS);
+
+        let mut world: World = taught(Ship::Vanguard, Upgrade::HotCore);
+        for _ in 0..20 {
+            world.step(DT, &boosting(Vec2::X));
+        }
+        assert!(world.players[0].charge > 0.1);
+    }
+
+    #[test]
+    fn a_bulwark_s_tricks_feed_throw_back_and_hurl() {
+        let gained = |learnt: bool| -> f32 {
+            let mut world: World = world_with(Ship::Bulwark);
+            if learnt {
+                world.play(0, Card::Ability(Upgrade::Absorber));
+            }
+            world.step(DT, &boosting(Vec2::ZERO));
+            world.players[0].energy = 0.5;
+            for _ in 0..4 {
+                let near: Vec2 = world.players[0].pos + Vec2::Y * 30.0;
+                world.bullets.push(Bullet::hostile(near, Vec2::ZERO, 10.0));
+            }
+            world.step(DT, &boosting(Vec2::ZERO));
+            world.players[0].energy
+        };
+        assert!((gained(true) - gained(false) - ABSORBED * 4.0).abs() < 1e-4);
+
+        let mut world: World = taught(Ship::Bulwark, Upgrade::Repulsor);
+        let spot: Vec2 = world.players[0].pos + Vec2::X * (REPULSOR_REACH * 0.8);
+        add_enemy(&mut world, EnemyKind::Skitter, spot);
+        world.step(DT, &boosting(Vec2::ZERO));
+        world.step(DT, &PlayerInput::default());
+        assert!(world.enemies[0].vel.x > REPULSOR_PUSH * 0.7);
+
+        let mut world: World = taught(Ship::Bulwark, Upgrade::WreckingBall);
+        let ship: Vec2 = world.players[0].pos;
+        add_enemy(&mut world, EnemyKind::Skitter, ship + Vec2::X * 40.0);
+        add_enemy(&mut world, EnemyKind::Behemoth, ship + Vec2::X * 190.0);
+        world.enemies[0].health = 1e6;
+        let full: f32 = world.enemies[1].health;
+        for _ in 0..30 {
+            world.step(DT, &boosting(Vec2::ZERO));
+        }
+        assert!(world.enemies[1].health < full);
+    }
+
+    #[test]
+    fn a_phantom_s_tricks_cool_it_down_burst_and_feed_on_kills() {
+        let mut world: World = taught(Ship::Phantom, Upgrade::ColdJump);
+        world.players[0].charge_rest = 5.0;
+        world.step(DT, &boosting(Vec2::X));
+        assert_eq!(world.players[0].charge_rest, 0.0);
+
+        let mut world: World = taught(Ship::Phantom, Upgrade::NeedleStorm);
+        world.step(DT, &boosting(Vec2::X));
+        assert_eq!(world.bullets.len(), STORM_NEEDLES);
+
+        for (wait, fed) in [(1, true), (120, false)] {
+            let mut world: World = taught(Ship::Phantom, Upgrade::Harvest);
+            world.step(DT, &boosting(Vec2::X));
+            for _ in 0..wait {
+                world.step(DT, &PlayerInput::default());
+            }
+            world.players[0].energy = 0.3;
+            world.players[0].energy_delay = 1.0;
+            let spot: Vec2 = world.players[0].pos + Vec2::Y * 400.0;
+            add_enemy(&mut world, EnemyKind::Skitter, spot);
+            world.enemies[0].health = 0.0;
+            world.step(DT, &PlayerInput::default());
+            assert_eq!(world.players[0].energy > 0.4, fed, "{wait} steps after");
         }
     }
 

@@ -6,8 +6,8 @@ use crate::{
     arena::{Arena, FlowField, Slide},
     boss::{ATTACK_REST, Attack, Cast, FIRST_ATTACK},
     common::{
-        ARENA_SIZE, BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE,
-        PACE_GROWTH, PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
+        BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE, PACE_GROWTH,
+        PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
     },
 };
 
@@ -974,8 +974,7 @@ impl Enemy {
         let size: f32 = self.kind.stats().size;
 
         if self.kind.is_boss() {
-            let margin: Vec2 = Vec2::splat(size / 2.0);
-            self.pos = (self.pos + delta).max(margin).min(ARENA_SIZE - margin);
+            self.pos = arena.confine(self.pos + delta, size / 2.0);
             return;
         }
 
@@ -1020,7 +1019,7 @@ impl Enemy {
             self.turn += off.clamp(-MIRROR_TURN * dt, MIRROR_TURN * dt);
         }
         self.calm_clock += dt;
-        if self.step_cast(dt, target, &mut intent) {
+        if self.step_cast(dt, target, arena, &mut intent) {
             let still: bool = self.cast.is_some_and(|c: Cast| {
                 matches!(
                     c.attack,
@@ -1191,7 +1190,7 @@ impl Enemy {
 
     /// Runs the moves a boss takes turns making, against a ship at `target`, and
     /// says whether one is under way.
-    fn step_cast(&mut self, dt: f32, target: Vec2, intent: &mut Intent) -> bool {
+    fn step_cast(&mut self, dt: f32, target: Vec2, arena: &Arena, intent: &mut Intent) -> bool {
         if self.attacks.is_empty() || self.mode != Mode::Roam {
             return false;
         }
@@ -1217,9 +1216,8 @@ impl Enemy {
                 self.mark = target;
             }
             if cast.airborne() {
-                let margin: Vec2 = Vec2::splat(self.kind.stats().size / 2.0);
                 let toward: Vec2 = (self.mark - self.pos) * (dt * 5.0).min(1.0);
-                self.pos = (self.pos + toward).max(margin).min(ARENA_SIZE - margin);
+                self.pos = arena.confine(self.pos + toward, self.kind.stats().size / 2.0);
             }
         }
         if cast.left > 0.0 {
@@ -1234,7 +1232,7 @@ impl Enemy {
             self.cast = Some(cast);
             return true;
         }
-        self.land(cast.attack, target, intent);
+        self.land(cast.attack, target, arena, intent);
         self.cast = None;
         self.attack_timer = ATTACK_REST * self.haste();
         true
@@ -1279,7 +1277,7 @@ impl Enemy {
     }
 
     /// Has the move `attack` land, the ships being about `target`.
-    fn land(&mut self, attack: Attack, target: Vec2, intent: &mut Intent) {
+    fn land(&mut self, attack: Attack, target: Vec2, arena: &Arena, intent: &mut Intent) {
         intent.struck = Some(attack);
         let aim: Vec2 = (target - self.pos).normalise();
         match attack {
@@ -1303,8 +1301,7 @@ impl Enemy {
                 }
             }
             Attack::Slam => {
-                let margin: Vec2 = Vec2::splat(self.kind.stats().size / 2.0);
-                self.pos = self.mark.max(margin).min(ARENA_SIZE - margin);
+                self.pos = arena.confine(self.mark, self.kind.stats().size / 2.0);
                 intent.shots.extend(Self::radial(16, 0.0, 260.0));
             }
             Attack::Pull => intent.shots.extend(Self::radial(28, 0.0, 300.0)),
@@ -1327,8 +1324,7 @@ impl Enemy {
                 }
             }
             Attack::Dive => {
-                let margin: Vec2 = Vec2::splat(self.kind.stats().size);
-                self.pos = self.mark.max(margin).min(ARENA_SIZE - margin);
+                self.pos = arena.confine(self.mark, self.kind.stats().size);
                 self.trail.iter_mut().for_each(|piece: &mut Vec2| *piece = self.pos);
                 intent.shots.extend(Self::radial(14, 0.0, 280.0));
             }

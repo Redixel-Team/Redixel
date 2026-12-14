@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use redixel::prelude::Vec2;
 
 use crate::{
-    arena::{Arena, CELL, FlowField, Shape, Slide, center},
+    arena::{Arena, CELL, FlowField, Outline, Shape, Slide, center},
     boss::{self, Attack, CLOUD_HIT, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, SHELL_FLIGHT, Shell, ZONE_RADIUS},
     common::{
         AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
@@ -1238,10 +1238,14 @@ impl World {
         self.cue(Cue::Heal);
     }
 
-    /// The map of a wave, in known space or in the sector of `voyage`.
+    /// The map of a wave, in known space or in the sector of `voyage`, whose maps
+    /// all end at the same outline.
     pub(crate) fn lay_arena(voyage: Option<&Voyage>, rng: &mut Rng) -> Arena {
         match voyage {
-            Some(voyage) => Arena::shaped(voyage.sector.shape, rng),
+            Some(voyage) => {
+                let Sector { shape, seed, .. } = voyage.sector;
+                Arena::shaped(shape, Outline::random(shape, &mut Rng::new(seed)), rng)
+            }
             None => Arena::random(rng),
         }
     }
@@ -1441,9 +1445,16 @@ impl World {
             .iter()
             .find(|e: &&Enemy| e.armored())
             .map(|e: &Enemy| e.pos + from_angle(e.turn) * 220.0 - self.players[pilot].pos);
+        let ship: Vec2 = self.players[pilot].pos;
         let chase: Vec2 = flank
             .or(target.filter(|gap: &Vec2| gap.length() > 220.0))
-            .map_or(Vec2::ZERO, Vec2::normalise);
+            .map_or(Vec2::ZERO, |gap: Vec2| {
+                if self.arena.clear_path(ship, ship + gap, PLAYER_SIZE) {
+                    gap.normalise()
+                } else {
+                    FlowField::new(&self.arena, ship + gap).direction(ship) * 1.5
+                }
+            });
 
         PlayerInput {
             direction: from_angle(self.time * 1.5) + chase * 0.9,

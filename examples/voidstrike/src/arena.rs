@@ -53,6 +53,97 @@ impl Shape {
     const KNOWN: usize = 4;
 }
 
+/// Where a map ends, always reaching its every corner from the middle in a
+/// straight line.
+///
+/// - `Full`: at the borders, all the way around.
+/// - `Oval`: in a long round.
+/// - `Facets`: in straight cuts, each corner's its own.
+/// - `Clover`: in so many lobes, turned so far.
+/// - `Cross`: in two bands across each other, this wide and tall.
+/// - `Pinched`: narrower half way along, or half way down if it stands `upright`.
+/// - `Cave`: however it happened to, in waves this far turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outline {
+    Full,
+    Oval,
+    Facets([f32; 4]),
+    Clover(u32, f32),
+    Cross(f32, f32),
+    Pinched { upright: bool, waist: f32 },
+    Cave([f32; 5]),
+}
+
+impl Outline {
+    /// How many kinds of them there are.
+    const KINDS: usize = 7;
+
+    /// Makes one up that leaves room for the rocks of `shape`: those laid across
+    /// the whole map only go with the widest.
+    pub fn random(shape: Shape, rng: &mut Rng) -> Self {
+        let kinds: usize = match shape {
+            Shape::Maze => 1,
+            Shape::Wreck | Shape::Rings => 2,
+            _ => Self::KINDS,
+        };
+        match rng.index(kinds) {
+            0 => Outline::Full,
+            1 => Outline::Oval,
+            2 => Outline::Facets([(); 4].map(|()| 0.35 + 0.5 * rng.unit())),
+            3 => Outline::Clover(3 + rng.index(3) as u32, rng.unit() * TAU),
+            4 => Outline::Cross(0.46 + 0.16 * rng.unit(), 0.46 + 0.16 * rng.unit()),
+            5 => Outline::Pinched {
+                upright: rng.unit() < 0.4,
+                waist:   0.45 + 0.15 * rng.unit(),
+            },
+            _ => Outline::Cave([(); 5].map(|()| rng.unit() * TAU)),
+        }
+    }
+
+    /// Whether `at` is on the map, from -1 to 1 across it and down it.
+    fn holds(self, at: Vec2) -> bool {
+        let (across, down): (f32, f32) = (at.x.abs(), at.y.abs());
+        let (away, angle): (f32, f32) = (at.length(), at.y.atan2(at.x));
+        match self {
+            Outline::Full => true,
+            Outline::Oval => across.powf(2.4) + down.powf(2.4) <= 1.0,
+            Outline::Facets(cuts) => {
+                let corner: usize = usize::from(at.x > 0.0) + 2 * usize::from(at.y > 0.0);
+                across + down <= 2.0 - cuts[corner]
+            }
+            Outline::Clover(lobes, turn) => away <= 0.86 + 0.2 * (angle * lobes as f32 + turn).cos(),
+            Outline::Cross(wide, tall) => across <= wide || down <= tall,
+            Outline::Pinched { upright: true, waist } => across <= waist + (1.0 - waist) * 1.2 * down,
+            Outline::Pinched { upright: false, waist } => down <= waist + (1.0 - waist) * 1.2 * across,
+            Outline::Cave(turns) => {
+                let waves = turns.iter().enumerate();
+                let uneven: f32 = waves
+                    .map(|(i, turn): (usize, &f32)| (angle * (i + 2) as f32 + turn).cos() * 0.2 / (i + 2) as f32)
+                    .sum();
+                away <= 0.95 + uneven
+            }
+        }
+    }
+}
+
+/// A stretch of where a map ends, `length` from `from` along an axis, the map
+/// being on its `inward` side.
+pub struct Edge {
+    pub from:   Vec2,
+    pub along:  Vec2,
+    pub inward: Vec2,
+    pub length: f32,
+}
+
+impl Edge {
+    /// How far it is from `pos`.
+    pub fn gap(&self, pos: Vec2) -> f32 {
+        let off: Vec2 = pos - self.from;
+        let along: f32 = off.dot(self.along).clamp(0.0, self.length);
+        (off - self.along * along).length()
+    }
+}
+
 /// How many cells across the rooms of a maze are, and which of those along a wall
 /// its door takes up.
 const ROOM: usize = 6;
@@ -61,6 +152,9 @@ const DOOR: std::ops::Range<usize> = 2..5;
 /// How likely it is for two rooms of a maze to be joined without need.
 const SHORTCUT: f32 = 0.2;
 
+/// How many times over the way back onto a map is halved to find where it ends.
+const CONFINE_STEPS: usize = 12;
+
 /// Where a body ended up after [`Arena::slide`], and which axes a wall stopped.
 pub struct Slide {
     pub pos:   Vec2,
@@ -68,12 +162,17 @@ pub struct Slide {
     pub hit_y: bool,
 }
 
-/// The walls of the current map. Everything outside the arena counts as wall.
+/// The walls of the current map. Everything past where it ends counts as wall.
 ///
-/// `rocks` are what the walls look like: together they cover every wall cell.
+/// `rocks` are what the walls look like: together they cover every wall cell but
+/// those past where the map ends, which is at its `rim`. `beyond` is what there
+/// is of the arena past it, a corner and a size at a time.
 pub struct Arena {
-    pub rocks: Vec<Rock>,
-    solid:     Vec<bool>,
+    pub rocks:  Vec<Rock>,
+    pub rim:    Vec<Edge>,
+    pub beyond: Vec<(Vec2, Vec2)>,
+    solid:      Vec<bool>,
+    void:       Vec<bool>,
 }
 
 /// A single obstacle, one cell across or two. `variant` picks between looks.
@@ -86,18 +185,19 @@ pub struct Rock {
 impl Arena {
     /// A map with no walls but its borders.
     pub fn open() -> Self {
-        Self::from_solid(vec![false; COLS * ROWS])
+        Self::from_cells(vec![false; COLS * ROWS], vec![false; COLS * ROWS])
     }
 
     /// Makes up a map like those of known space.
     pub fn random(rng: &mut Rng) -> Self {
         let shape: Shape = Shape::ALL[rng.index(Shape::KNOWN)];
-        Self::shaped(shape, rng)
+        let outline: Outline = Outline::random(shape, rng);
+        Self::shaped(shape, outline, rng)
     }
 
-    /// Makes up a map of a certain shape. Every open cell can be reached from
-    /// every other.
-    pub fn shaped(shape: Shape, rng: &mut Rng) -> Self {
+    /// Makes up a map of a certain shape that ends at `outline`. Every open cell
+    /// can be reached from every other.
+    pub fn shaped(shape: Shape, outline: Outline, rng: &mut Rng) -> Self {
         let mut solid: Vec<bool> = vec![false; COLS * ROWS];
 
         match shape {
@@ -122,12 +222,22 @@ impl Arena {
             Shape::Open => Self::scatter(&mut solid, rng, 6, 0.6, 0.6),
         }
 
+        let middle: Vec2 = Vec2::new(COLS as f32, ROWS as f32) / 2.0;
+        let void: Vec<bool> = (0..COLS * ROWS)
+            .map(|i: usize| {
+                let cell: Vec2 = Vec2::new((i % COLS) as f32 + 0.5, (i / COLS) as f32 + 0.5) - middle;
+                !outline.holds(Vec2::new(cell.x / middle.x, cell.y / middle.y))
+            })
+            .collect();
         let sketch: Self = Self {
-            rocks: Vec::new(),
-            solid,
+            rocks:  Vec::new(),
+            rim:    Vec::new(),
+            beyond: Vec::new(),
+            solid:  solid.iter().zip(&void).map(|(s, v): (&bool, &bool)| *s || *v).collect(),
+            void:   Vec::new(),
         };
         let reach: FlowField = FlowField::new(&sketch, center());
-        Self::from_solid(reach.distance.iter().map(|d: &u32| *d == u32::MAX).collect())
+        Self::from_cells(reach.distance.iter().map(|d: &u32| *d == u32::MAX).collect(), void)
     }
 
     /// A map with exactly these walls, by column and row.
@@ -136,16 +246,114 @@ impl Arena {
         let solid: Vec<bool> = (0..COLS * ROWS)
             .map(|i: usize| walls.contains(&(i % COLS, i / COLS)))
             .collect();
-        Self::from_solid(solid)
+        Self::from_cells(solid, vec![false; COLS * ROWS])
     }
 
-    fn from_solid(solid: Vec<bool>) -> Self {
+    /// A map walled at the `solid` cells, of which the `void` ones are past where
+    /// it ends.
+    fn from_cells(solid: Vec<bool>, void: Vec<bool>) -> Self {
         let mut arena: Self = Self {
             rocks: Vec::new(),
+            rim: Vec::new(),
+            beyond: Vec::new(),
             solid,
+            void,
         };
         arena.rocks = arena.lay_rocks();
+        arena.rim = arena.trace_rim();
+        arena.beyond = arena.sweep_beyond();
         arena
+    }
+
+    /// Whether the cell at `(col, row)` is past where the map ends.
+    fn cell_void(&self, col: i32, row: i32) -> bool {
+        Self::cell_index(col, row).is_none_or(|index: usize| self.void[index])
+    }
+
+    /// Follows where the map ends, in stretches as long as they go straight.
+    fn trace_rim(&self) -> Vec<Edge> {
+        let mut rim: Vec<Edge> = Vec::new();
+        for (along, inward, lines, length) in [
+            (Vec2::X, Vec2::Y, ROWS, COLS),
+            (Vec2::X, -Vec2::Y, ROWS, COLS),
+            (Vec2::Y, Vec2::X, COLS, ROWS),
+            (Vec2::Y, -Vec2::X, COLS, ROWS),
+        ] {
+            let flat: bool = along == Vec2::X;
+            let past: i32 = if inward.x + inward.y > 0.0 { -1 } else { 1 };
+            for line in 0..lines as i32 {
+                let ends = |i: i32| -> bool {
+                    let cell = |line: i32| -> bool {
+                        if flat {
+                            self.cell_void(i, line)
+                        } else {
+                            self.cell_void(line, i)
+                        }
+                    };
+                    i < length as i32 && !cell(line) && cell(line + past)
+                };
+                let mut i: i32 = 0;
+                while i < length as i32 {
+                    let start: i32 = i;
+                    while ends(i) {
+                        i += 1;
+                    }
+                    if i > start {
+                        let across: f32 = (line + i32::from(past > 0)) as f32 * CELL;
+                        rim.push(Edge {
+                            from: along * (start as f32 * CELL) + Vec2::new(along.y, along.x) * across,
+                            along,
+                            inward,
+                            length: (i - start) as f32 * CELL,
+                        });
+                    }
+                    i += 1;
+                }
+            }
+        }
+        rim
+    }
+
+    /// Covers what is past where the map ends, a row of cells at a time.
+    fn sweep_beyond(&self) -> Vec<(Vec2, Vec2)> {
+        let mut beyond: Vec<(Vec2, Vec2)> = Vec::new();
+        for (row, cells) in self.void.chunks(COLS).enumerate() {
+            let mut start: usize = 0;
+            for run in cells.chunk_by(|a: &bool, b: &bool| a == b) {
+                if run[0] {
+                    let corner: Vec2 = Vec2::new(start as f32, row as f32) * CELL;
+                    beyond.push((corner, Vec2::new(run.len() as f32, 1.0) * CELL));
+                }
+                start += run.len();
+            }
+        }
+        beyond
+    }
+
+    /// Where something `margin` from its middle to its sides that flies over
+    /// walls may go no further than, on its way to `pos`: there if it is on the
+    /// map, or else straight back towards the middle until it is.
+    pub fn confine(&self, pos: Vec2, margin: f32) -> Vec2 {
+        let pos: Vec2 = pos.max(Vec2::splat(margin)).min(ARENA_SIZE - Vec2::splat(margin));
+        let off = |at: Vec2| -> bool {
+            let half: Vec2 = Vec2::splat(margin - 0.01);
+            let (min_col, min_row): (i32, i32) = Self::cell_of(at - half);
+            let (max_col, max_row): (i32, i32) = Self::cell_of(at + half);
+            (min_row..=max_row).any(|row: i32| (min_col..=max_col).any(|col: i32| self.cell_void(col, row)))
+        };
+        if !off(pos) {
+            return pos;
+        }
+        let (mut on, mut past): (f32, f32) = (0.0, 1.0);
+        for _ in 0..CONFINE_STEPS {
+            let half: f32 = (on + past) / 2.0;
+            if off(center().lerp(pos, half)) {
+                past = half;
+            } else {
+                on = half;
+            }
+        }
+        center().lerp(pos, on)
     }
 
     /// A random point of the map, in cells.
@@ -322,7 +530,8 @@ impl Arena {
         for index in 0..COLS * ROWS {
             let (col, row): (i32, i32) = ((index % COLS) as i32, (index / COLS) as i32);
             let open = |covered: &[bool], col: i32, row: i32| -> bool {
-                self.cell_solid(col, row) && Self::cell_index(col, row).is_some_and(|i: usize| !covered[i])
+                self.cell_solid(col, row)
+                    && Self::cell_index(col, row).is_some_and(|i: usize| !covered[i] && !self.void[i])
             };
             if !open(&covered, col, row) {
                 continue;
@@ -540,6 +749,80 @@ pub fn center() -> Vec2 {
 mod tests {
     use super::*;
 
+    /// How many cells of a map are rocks, rather than past where it ends.
+    fn rocky(arena: &Arena) -> usize {
+        arena.cells(true).count() - arena.void.iter().filter(|v: &&bool| **v).count()
+    }
+
+    /// Outlines of every kind.
+    fn outlines() -> Vec<Outline> {
+        (0..120)
+            .map(|seed: u64| Outline::random(Shape::Field, &mut Rng::new(seed)))
+            .collect()
+    }
+
+    #[test]
+    fn maps_end_wherever_they_please_and_still_leave_room_for_a_fight() {
+        let mut kinds: Vec<std::mem::Discriminant<Outline>> = Vec::new();
+        for (seed, outline) in outlines().into_iter().enumerate() {
+            let arena: Arena = Arena::shaped(Shape::Field, outline, &mut Rng::new(seed as u64));
+            let open: usize = arena.cells(false).count();
+            assert!(open * 100 > COLS * ROWS * 48, "{outline:?} leaves {open} of {}", COLS * ROWS);
+            assert!(!arena.blocked(center(), CELL * 4.0), "{outline:?}");
+            let kind: std::mem::Discriminant<Outline> = std::mem::discriminant(&outline);
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+            assert_eq!(arena.beyond.is_empty(), outline == Outline::Full);
+            assert_eq!(arena.rim.len() == 4, outline == Outline::Full);
+        }
+        assert_eq!(kinds.len(), Outline::KINDS);
+    }
+
+    #[test]
+    fn the_rim_runs_between_the_map_and_what_is_past_it_all_the_way_round() {
+        for (seed, outline) in outlines().into_iter().enumerate() {
+            let arena: Arena = Arena::shaped(Shape::Open, outline, &mut Rng::new(seed as u64));
+            let mut turns: Vec2 = Vec2::ZERO;
+            for edge in &arena.rim {
+                for step in 0..(edge.length / CELL) as usize {
+                    let at: Vec2 = edge.from + edge.along * ((step as f32 + 0.5) * CELL);
+                    let (on, off): (Vec2, Vec2) = (at + edge.inward * 5.0, at - edge.inward * 5.0);
+                    let void = |pos: Vec2| -> bool {
+                        let (col, row): (i32, i32) = Arena::cell_of(pos);
+                        arena.cell_void(col, row)
+                    };
+                    assert!(!void(on) && void(off), "{outline:?} at {at:?}");
+                    assert!(edge.gap(on) < 5.1);
+                }
+                turns += edge.inward * edge.length;
+            }
+            assert!(turns.length() < 0.1, "{outline:?} is left open");
+        }
+    }
+
+    #[test]
+    fn what_flies_over_rocks_stays_on_the_map_and_is_not_moved_while_it_is() {
+        let mut rng: Rng = Rng::new(9);
+        for outline in outlines() {
+            let arena: Arena = Arena::shaped(Shape::Open, outline, &mut rng);
+            for _ in 0..60 {
+                let pos: Vec2 = Vec2::new(rng.unit() * ARENA_SIZE.x, rng.unit() * ARENA_SIZE.y);
+                let held: Vec2 = arena.confine(pos, 50.0);
+                for corner in [
+                    Vec2::new(49.0, 49.0),
+                    Vec2::new(-49.0, 49.0),
+                    Vec2::new(49.0, -49.0),
+                    -Vec2::splat(49.0),
+                ] {
+                    let (col, row): (i32, i32) = Arena::cell_of(held + corner);
+                    assert!(!arena.cell_void(col, row), "{outline:?} let {pos:?} go to {held:?}");
+                }
+                assert!((arena.confine(held, 50.0) - held).length() < 1.0);
+            }
+        }
+    }
+
     #[test]
     fn every_map_is_connected_open_in_the_middle_and_covered_in_rocks() {
         assert_eq!(Vec2::new(COLS as f32 * CELL, ROWS as f32 * CELL), ARENA_SIZE);
@@ -554,8 +837,8 @@ mod tests {
                 assert_ne!(flow.distance_at(col, row), u32::MAX, "map {seed} at {col},{row}");
             }
 
-            let walls: usize = arena.cells(true).count();
-            assert!((20..COLS * ROWS / 3).contains(&walls), "map {seed} has {walls} walls");
+            let walls: usize = rocky(&arena);
+            assert!((10..COLS * ROWS / 3).contains(&walls), "map {seed} has {walls} walls");
 
             let covered: usize = arena.rocks.iter().map(|r: &Rock| if r.large { 4 } else { 1 }).sum();
             assert_eq!(covered, walls, "map {seed}");
@@ -567,7 +850,9 @@ mod tests {
         for shape in Shape::ALL {
             let mut most: usize = 0;
             for seed in 0..200 {
-                let arena: Arena = Arena::shaped(shape, &mut Rng::new(seed));
+                let mut rng: Rng = Rng::new(seed);
+                let outline: Outline = Outline::random(shape, &mut rng);
+                let arena: Arena = Arena::shaped(shape, outline, &mut rng);
                 let flow: FlowField = FlowField::new(&arena, center());
                 assert!(!arena.blocked(center(), CELL * 4.0), "{shape:?} {seed}");
                 for cell in arena.cells(false) {
@@ -575,7 +860,7 @@ mod tests {
                     assert_ne!(flow.distance_at(col, row), u32::MAX, "{shape:?} {seed}");
                 }
 
-                let walls: usize = arena.cells(true).count();
+                let walls: usize = rocky(&arena);
                 assert!(walls < COLS * ROWS / 3, "{shape:?} {seed} has {walls} walls");
                 most = most.max(walls);
             }
@@ -589,9 +874,9 @@ mod tests {
 
         for (index, map) in maps.iter().enumerate() {
             let mirrored: usize = (0..COLS * ROWS)
-                .filter(|i: &usize| map.solid[*i] && map.solid[i / COLS * COLS + COLS - 1 - i % COLS])
+                .filter(|i: &usize| !map.void[*i] && map.solid[*i] && map.solid[i / COLS * COLS + COLS - 1 - i % COLS])
                 .count();
-            assert!(mirrored * 2 < map.cells(true).count(), "map {index} looks mirrored");
+            assert!(mirrored * 3 < rocky(map) * 2, "map {index} looks mirrored");
             assert!(maps[index + 1..].iter().all(|other: &Arena| other.solid != map.solid));
         }
     }

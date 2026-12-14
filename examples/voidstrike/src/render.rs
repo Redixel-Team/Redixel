@@ -3,7 +3,7 @@ use std::f32::consts::{PI, TAU};
 use redixel::prelude::{Blend, Camera2d, Color, Layer, Vec2};
 
 use crate::{
-    arena::{self, CELL},
+    arena::{self, CELL, Edge},
     art::{Art, Place, Sprite},
     boss::{
         Attack, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, JET_LENGTH, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell,
@@ -49,10 +49,19 @@ const FENCE_REVEAL: f32 = 4.0 * CELL;
 const FENCE_SPAN: f32 = 4.0 * CELL;
 const FENCE_STEP: f32 = 4.0 * PIXEL;
 
+/// How bright the fence is from afar, where only it shows that the map ends, and
+/// the band along it on the far side, and how wide that is.
+const FENCE_AFAR: (f32, f32) = (0.6, 0.12);
+const FENCE_BAND: f32 = 4.0 * PIXEL;
+
 /// How dark space beyond the map gets, and how close the ship comes before it
 /// starts to darken.
 const BEYOND_SHADE: f32 = 0.35;
 const BEYOND_REVEAL: f32 = 2.0 * FENCE_REVEAL;
+
+/// How dark it is past a map that ends short of the arena's borders, however far
+/// the ship is.
+const BEYOND_LEAST: f32 = 0.45;
 
 /// How dark it gets out of the ship's sight.
 /// How dark a boss's smog makes everything round a ship inside it, how wide
@@ -113,8 +122,8 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     canvas.camera(Layer::WORLD, view);
     canvas.layer(Layer::WORLD);
     draw_rocks(world, canvas, place, view, visible);
-    draw_beyond(canvas, world.players[me].pos, view, visible);
-    draw_fence(world, canvas, place, me);
+    draw_beyond(world, canvas, world.players[me].pos, view, visible);
+    draw_fence(world, canvas, place, view, visible, me);
     draw_cataclysm(world, canvas, view, visible);
     for asteroid in &world.asteroids {
         let near: f32 = 1.0 - (asteroid.timer / ASTEROID_WARNING).clamp(0.0, 1.0);
@@ -797,62 +806,89 @@ fn scatter(seed: usize) -> Vec2 {
     Vec2::new(offset(37), offset(53)) * PIXEL
 }
 
-/// Draws the energy fence around the map, only where the ship comes near it:
-/// a stretch of running dashes, brightest in front of the ship and fading away
-/// to each side, and thicker once the ship is up against it.
-fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place, me: usize) {
+/// Draws the energy fence where the map ends, brightest where the ship comes near
+/// it: a stretch of running dashes, fading away to each side, and thicker once
+/// the ship is up against it. A map that ends short of the arena's borders shows
+/// it from afar too, all the way round.
+fn draw_fence(world: &World, canvas: &mut Canvas, place: &Place, view: Camera2d, visible: Vec2, me: usize) {
     let ship: Vec2 = world.players[me].pos;
     let start: f32 = ((world.time * FENCE_SPEED) % FENCE_DASH / PIXEL).floor() * PIXEL - FENCE_DASH;
+    let cut: bool = !world.arena.beyond.is_empty();
 
-    for (along, across, length, inset) in [
-        (Vec2::X, Vec2::Y, ARENA_SIZE.x, ARENA_SIZE.y),
-        (Vec2::Y, Vec2::X, ARENA_SIZE.y, ARENA_SIZE.x),
-    ] {
-        for side in [0.0, inset - PIXEL] {
-            let gap: f32 = (ship.dot(across) - side).abs();
-            let near: f32 = 1.0 - gap / FENCE_REVEAL;
-            if near <= 0.0 {
-                continue;
-            }
+    for edge in &world.arena.rim {
+        let end: Vec2 = edge.from + edge.along * edge.length;
+        let shown: Vec2 = (view.position - (edge.from + end) / 2.0).abs() - (end - edge.from) / 2.0;
+        if shown.x > visible.x || shown.y > visible.y {
+            continue;
+        }
 
-            let against: bool = gap < PLAYER_SIZE;
-            let width: f32 = if against { 2.0 * PIXEL } else { PIXEL };
-            let tint: Color = if against {
-                place.edge.lerp(Color::WHITE, 0.3)
-            } else {
-                place.edge
-            };
-            let corner: Vec2 = across * if side == 0.0 { 0.0 } else { inset - width };
-            let middle: f32 = ship.dot(along);
-            let first: f32 = ((middle - FENCE_SPAN).max(0.0) / FENCE_STEP).floor() * FENCE_STEP;
-            let mut from: f32 = first;
-            while from < (middle + FENCE_SPAN).min(length) {
-                let to: f32 = (from + FENCE_STEP).min(length);
-                let taper: f32 = 1.0 - ((from + to) / 2.0 - middle).abs() / FENCE_SPAN;
-                let lit: bool = (from - start).rem_euclid(FENCE_DASH) < FENCE_DASH / 2.0;
-                let glow: f32 = ((near * taper).max(0.0) * 4.0).ceil() / 4.0 * if lit { 1.0 } else { 0.35 };
-                canvas.rect(
-                    corner + along * from,
-                    along * (to - from) + across * width,
-                    tint.with_alpha(glow),
-                );
-                from = to;
-            }
+        let gap: f32 = (ship - edge.from).dot(edge.inward).abs();
+        let against: bool = gap < PLAYER_SIZE;
+        let width: f32 = if against { 2.0 * PIXEL } else { PIXEL };
+        let tint: Color = if against {
+            place.edge.lerp(Color::WHITE, 0.3)
+        } else {
+            place.edge
+        };
+        let strip = |from: f32, to: f32, width: f32| -> (Vec2, Vec2) {
+            let corner: Vec2 = edge.from + edge.along * from + edge.inward.min(Vec2::ZERO) * width;
+            (corner, edge.along * (to - from) + edge.inward.abs() * width)
+        };
+        if cut {
+            let (corner, size): (Vec2, Vec2) = strip(0.0, edge.length, PIXEL);
+            let afar: Color = place.edge.lerp(Color::WHITE, 0.3);
+            canvas.rect(corner, size, afar.with_alpha(FENCE_AFAR.0));
+            let (corner, size): (Vec2, Vec2) = strip(0.0, edge.length, FENCE_BAND);
+            canvas.rect(corner - edge.inward * FENCE_BAND, size, afar.with_alpha(FENCE_AFAR.1));
+        }
+
+        let near: f32 = 1.0 - gap / FENCE_REVEAL;
+        if near <= 0.0 {
+            continue;
+        }
+        let middle: f32 = (ship - edge.from).dot(edge.along);
+        let offset: f32 = edge.from.dot(edge.along);
+        let mut from: f32 = ((middle - FENCE_SPAN).max(0.0) / FENCE_STEP).floor() * FENCE_STEP;
+        while from < (middle + FENCE_SPAN).min(edge.length) {
+            let to: f32 = (from + FENCE_STEP).min(edge.length);
+            let taper: f32 = 1.0 - ((from + to) / 2.0 - middle).abs() / FENCE_SPAN;
+            let lit: bool = (offset + from - start).rem_euclid(FENCE_DASH) < FENCE_DASH / 2.0;
+            let glow: f32 = ((near * taper).max(0.0) * 4.0).ceil() / 4.0 * if lit { 1.0 } else { 0.35 };
+            let (corner, size): (Vec2, Vec2) = strip(from, to, width);
+            canvas.rect(corner, size, tint.with_alpha(glow));
+            from = to;
         }
     }
 }
 
 /// Shades what `view` shows of space beyond the map, so that it reads as out of
-/// reach: the closer the `ship` is to the nearest border, the darker.
-fn draw_beyond(canvas: &mut Canvas, ship: Vec2, view: Camera2d, visible: Vec2) {
-    let gap: Vec2 = ship.min(ARENA_SIZE - ship);
-    let near: f32 = (1.0 - gap.x.min(gap.y) / BEYOND_REVEAL).clamp(0.0, 1.0);
-    if near <= 0.0 {
+/// reach: the closer the `ship` is to where it ends, the darker, and never light
+/// if that is short of the arena's borders.
+fn draw_beyond(world: &World, canvas: &mut Canvas, ship: Vec2, view: Camera2d, visible: Vec2) {
+    let gap: f32 = world
+        .arena
+        .rim
+        .iter()
+        .map(|edge: &Edge| edge.gap(ship))
+        .fold(f32::MAX, f32::min);
+    let near: f32 = (1.0 - gap / BEYOND_REVEAL).clamp(0.0, 1.0);
+    let least: f32 = if world.arena.beyond.is_empty() {
+        0.0
+    } else {
+        BEYOND_LEAST
+    };
+    let shade: Color = Color::rgba(0.0, 0.0, 0.0, least + BEYOND_SHADE * near);
+    for (corner, size) in &world.arena.beyond {
+        let shown: Vec2 = (view.position - (*corner + *size / 2.0)).abs() - *size / 2.0;
+        if shown.x < visible.x && shown.y < visible.y {
+            canvas.rect(*corner, *size, shade);
+        }
+    }
+    if shade.a <= 0.0 {
         return;
     }
 
     let reach: Vec2 = view.position.abs() + visible + ARENA_SIZE;
-    let shade: Color = Color::rgba(0.0, 0.0, 0.0, BEYOND_SHADE * near);
     canvas.rect(-reach, Vec2::new(reach.x, 2.0 * reach.y + ARENA_SIZE.y), shade);
     canvas.rect(
         Vec2::new(ARENA_SIZE.x, -reach.y),

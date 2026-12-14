@@ -604,6 +604,7 @@ impl<G: Game> Runtime<G> {
                 AudioCommand::SetMusicLayerVolume { layer, volume, fade } => {
                     state.audio.set_music_layer_volume(layer, volume, fade);
                 }
+                AudioCommand::SetMusicSpeed { speed, fade } => state.audio.set_music_speed(speed, fade),
                 AudioCommand::StopMusic { fade_out } => {
                     state.audio.stop_music(fade_out);
                 }
@@ -1245,6 +1246,22 @@ mod tests {
             other => panic!("expected a volume change then a play, got {other:?}"),
         }
         assert_eq!(ctx.master_volume(), 0.0);
+    }
+
+    #[test]
+    fn a_music_speed_is_clamped_to_one_that_still_advances() {
+        let mut ctx: Context<()> = Context::new();
+        ctx.set_music_speed(0.0, -1.0);
+        ctx.set_music_speed(f32::NAN, 0.5);
+
+        let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
+        match drained.as_slice() {
+            [
+                AudioCommand::SetMusicSpeed { speed: slowest, fade },
+                AudioCommand::SetMusicSpeed { speed: usual, .. },
+            ] => assert_eq!((*slowest, *fade, *usual), (MIN_PITCH, 0.0, 1.0)),
+            other => panic!("expected two changes of speed, got {other:?}"),
+        }
     }
 
     #[test]

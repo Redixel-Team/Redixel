@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     bloom::glows,
-    config::{RendererConfig, uniforms_2d, uniforms_3d},
+    config::{RendererConfig, is_vsync, uniforms_2d, uniforms_3d},
     layers::Layers,
     shader::GlobalUniforms,
 };
@@ -230,6 +230,17 @@ impl Renderer {
     /// requested one when the surface does not support it.
     pub fn present_mode(&self) -> PresentMode {
         self.device.config.present_mode
+    }
+
+    /// Whether frames wait for the screen's refresh.
+    pub fn vsync(&self) -> bool {
+        is_vsync(self.device.config.present_mode)
+    }
+
+    /// Does nothing: a browser shows every page's frames at the screen's refresh.
+    /// Returns whether frames wait for it.
+    pub fn set_vsync(&mut self, _on: bool) -> bool {
+        self.vsync()
     }
 
     /// Returns a mutable reference to the draw queue, for callers driving the

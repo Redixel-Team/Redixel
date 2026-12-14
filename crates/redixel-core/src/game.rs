@@ -163,6 +163,19 @@ pub trait GameContext<A: InputAction> {
     /// the GPU cannot hold, from the next frame on.
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>);
 
+    /// Has every frame wait for the screen's refresh when `on` is set, so that none
+    /// shows torn, or else shows each as soon as it is drawn, for the least delay
+    /// between the player and the screen. It can change at any time and persists
+    /// until changed again; the engine's settings choose the initial state.
+    ///
+    /// A screen that offers no way to do without it stays in sync, which
+    /// [`vsync`](Self::vsync) reports from the next frame on. That is always so in
+    /// browsers. The frame rate the engine is limited to applies either way.
+    fn set_vsync(&mut self, on: bool);
+
+    /// Whether frames wait for the screen's refresh.
+    fn vsync(&self) -> bool;
+
     /// Keeps the screen from dimming and locking while the game is open in the
     /// foreground, for as long as `on` is set: a phone or tablet left untouched
     /// otherwise darkens and suspends the game, and a browser tab left alone

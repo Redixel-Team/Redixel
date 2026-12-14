@@ -23,7 +23,7 @@ use super::{
 };
 use crate::{
     bloom::{BloomParams, glows},
-    config::{RendererConfig, uniforms_2d, uniforms_3d},
+    config::{RendererConfig, is_vsync, resolve_present_mode, uniforms_2d, uniforms_3d},
     decode::{CHECKERBOARD_CELL, CHECKERBOARD_SIZE, WHITE_PIXEL_RGBA, check_rgba, checkerboard_rgba, decode_rgba},
     geometry::{DrawRun, Geometry},
     layers::{LayerQueue, Layers},
@@ -285,6 +285,9 @@ pub(super) trait Backend: Send {
     fn surface_size(&self) -> (u32, u32);
     fn adapter_info(&self) -> &wgt::AdapterInfo;
     fn present_mode(&self) -> wgt::PresentMode;
+    /// Has frames wait for the screen's refresh from here on, or not, and returns
+    /// whether they do: a surface with no way to do without it stays as it is.
+    fn set_vsync(&mut self, on: bool) -> bool;
     /// Records and presents one frame: the layers below zero, the 3D scene,
     /// then the other layers. The batches in `input` are cleared, drawn or not.
     fn render(&mut self, input: FrameInput<'_>, time: f32) -> Result<(), RedixelError>;
@@ -319,7 +322,7 @@ pub(super) struct Gpu<A: ApiExt> {
     device:         A::Device,
     adapter_info:   wgt::AdapterInfo,
     max_texture:    u32,
-    _adapter:       A::Adapter,
+    adapter:        A::Adapter,
     instance:       A::Instance,
     _window:        Arc<dyn Window>,
 }
@@ -440,10 +443,26 @@ impl<A: ApiExt> Gpu<A> {
             device,
             adapter_info: exposed.info,
             max_texture: exposed.capabilities.limits.max_texture_dimension_2d,
-            _adapter: exposed.adapter,
+            adapter: exposed.adapter,
             instance,
             _window: window,
         })
+    }
+
+    /// Applies `surface_config` to the surface, once nothing is using it.
+    fn reconfigure_surface(&mut self) {
+        self.join_present();
+
+        // SAFETY: the queue is idle, so the swapchain is not in use.
+        unsafe {
+            let _ = self.queue.wait_for_idle();
+            self.drop_surface_views();
+            if let Some(surface) = &self.surface
+                && let Err(e) = surface.configure(&self.device, &self.surface_config)
+            {
+                log::error!("Surface reconfiguration failed: {e}");
+            }
+        }
     }
 
     /// Creates a texture from tightly packed RGBA8 texels, waiting for the
@@ -919,18 +938,7 @@ impl<A: ApiExt> Backend for Gpu<A> {
 
         self.surface_config.extent.width = new_size.width;
         self.surface_config.extent.height = new_size.height;
-        self.join_present();
-
-        // SAFETY: the queue is idle, so the swapchain is not in use.
-        unsafe {
-            let _ = self.queue.wait_for_idle();
-            self.drop_surface_views();
-            if let Some(surface) = &self.surface
-                && let Err(e) = surface.configure(&self.device, &self.surface_config)
-            {
-                log::error!("Surface reconfiguration failed: {e}");
-            }
-        }
+        self.reconfigure_surface();
 
         if self.resolution.is_none() || self.scene.is_none() {
             self.rebuild_scene();
@@ -964,6 +972,37 @@ impl<A: ApiExt> Backend for Gpu<A> {
 
     fn present_mode(&self) -> wgt::PresentMode {
         self.surface_config.present_mode
+    }
+
+    fn set_vsync(&mut self, on: bool) -> bool {
+        let now: bool = is_vsync(self.surface_config.present_mode);
+        if on == now {
+            return now;
+        }
+
+        // SAFETY: the surface and the adapter come from the same instance.
+        let caps: Option<hal::SurfaceCapabilities> = self
+            .surface
+            .as_ref()
+            .and_then(|surface: &Arc<A::Surface>| unsafe { self.adapter.surface_capabilities(surface) });
+        let Some(caps) = caps else { return now };
+
+        let wanted: wgt::PresentMode = if on {
+            wgt::PresentMode::AutoVsync
+        } else {
+            wgt::PresentMode::AutoNoVsync
+        };
+        let mode: wgt::PresentMode = resolve_present_mode(&caps.present_modes, wanted);
+        if is_vsync(mode) != on {
+            log::warn!("The surface cannot turn vsync {}.", if on { "on" } else { "off" });
+            return now;
+        }
+
+        self.surface_config.present_mode = mode;
+        self.surface_config.maximum_frame_latency = frame_latency(&caps, mode);
+        self.reconfigure_surface();
+        log::info!("Present mode {mode:?}");
+        on
     }
 
     fn render(&mut self, input: FrameInput<'_>, time: f32) -> Result<(), RedixelError> {
@@ -1208,8 +1247,18 @@ fn pick_adapter<A: hal::Api>(
         .ok_or_else(|| gpu_err("no adapter can present to this window"))
 }
 
-/// An sRGB format in the sRGB colour space, the requested present mode or
-/// else the surface's first one, opaque alpha when offered.
+/// How many frames may queue up in `present_mode`, within what the surface takes.
+fn frame_latency(caps: &hal::SurfaceCapabilities, present_mode: wgt::PresentMode) -> u32 {
+    let latency: u32 = if is_vsync(present_mode) {
+        VSYNC_FRAME_LATENCY
+    } else {
+        FRAME_LATENCY
+    };
+    latency.clamp(*caps.maximum_frame_latency.start(), *caps.maximum_frame_latency.end())
+}
+
+/// An sRGB format in the sRGB colour space, the present mode closest to the
+/// requested one, opaque alpha when offered.
 fn surface_config(
     caps: &hal::SurfaceCapabilities,
     size: PhysicalSize<u32>,
@@ -1229,11 +1278,7 @@ fn surface_config(
         .or_else(|| srgb_space.first().copied())
         .ok_or_else(|| gpu_err("surface offers no sRGB colour space"))?;
 
-    let present_mode: wgt::PresentMode = if caps.present_modes.contains(&requested) {
-        requested
-    } else {
-        caps.present_modes[0]
-    };
+    let present_mode: wgt::PresentMode = resolve_present_mode(&caps.present_modes, requested);
 
     let composite_alpha_mode: wgt::CompositeAlphaMode =
         if caps.composite_alpha_modes.contains(&wgt::CompositeAlphaMode::Opaque) {
@@ -1242,14 +1287,8 @@ fn surface_config(
             caps.composite_alpha_modes[0]
         };
 
-    let frame_latency: u32 = match present_mode {
-        wgt::PresentMode::Fifo | wgt::PresentMode::FifoRelaxed => VSYNC_FRAME_LATENCY,
-        _ => FRAME_LATENCY,
-    };
-
     Ok(hal::SurfaceConfiguration {
-        maximum_frame_latency: frame_latency
-            .clamp(*caps.maximum_frame_latency.start(), *caps.maximum_frame_latency.end()),
+        maximum_frame_latency: frame_latency(caps, present_mode),
         present_mode,
         composite_alpha_mode,
         format,

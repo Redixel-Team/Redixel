@@ -838,9 +838,14 @@ impl Enemy {
         gap.length_sq() < 1.0 || off.abs() < ARMOR_GAP
     }
 
-    /// Whether its armor or its mirror stops whatever comes from `from`.
+    /// Whether its armor or its mirror stops whatever comes from `from`. Neither
+    /// covers the tip of a leviathan's tail.
     pub fn deflects(&self, from: Vec2) -> bool {
-        (self.armored() && !self.faces_gap(from)) || (self.mirrored() && self.faces_mirror(from))
+        let bare: bool = self
+            .trail
+            .last()
+            .is_some_and(|tail: &Vec2| (from - *tail).length() < 1.5 * SEGMENT_SIZE);
+        !bare && ((self.armored() && !self.faces_gap(from)) || (self.mirrored() && self.faces_mirror(from)))
     }
 
     /// Has each piece of a leviathan's body keep up with the one before it.

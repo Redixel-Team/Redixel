@@ -4781,6 +4781,28 @@ pub mod tests {
     }
 
     #[test]
+    fn the_tip_of_a_leviathans_tail_is_hurt_however_it_guards_its_head() {
+        for guard in [Guard::Armor, Guard::Mirror] {
+            for side in 0..8 {
+                let mut world: World = World::sandbox(3, Ship::Vanguard);
+                world.summon(EnemyKind::Leviathan, (Some(guard), None));
+                let boss: &mut Enemy = world
+                    .enemies
+                    .iter_mut()
+                    .find(|e: &&mut Enemy| e.kind.is_boss())
+                    .unwrap();
+                boss.shifting = 0.0;
+                boss.turn = side as f32 * TAU / 8.0;
+                let tail: Vec2 = *boss.trail.last().unwrap();
+                let before: f32 = boss.health;
+                assert!(!boss.deflects(tail + Vec2::X * 20.0), "{guard:?}");
+                boss.hurt(10.0, tail + Vec2::X * 20.0);
+                assert!(boss.health < before, "{guard:?} turned {side}");
+            }
+        }
+    }
+
+    #[test]
     fn bosses_beyond_known_space_are_any_of_them_from_the_first_sector_on() {
         let mut met: Vec<EnemyKind> = Vec::new();
         for seed in 0..40 {

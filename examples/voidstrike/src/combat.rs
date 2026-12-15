@@ -609,7 +609,6 @@ impl World {
                         life: 1.0,
                         max_life: 1.0,
                         pierce: 99,
-                        ghost: true,
                         returns: true,
                         ..plain.clone()
                     });
@@ -802,7 +801,9 @@ impl World {
         let paces: Paces = self.paces();
         for bullet in &mut self.bullets {
             let dt: f32 = if bullet.friendly { dt } else { dt * paces.at(bullet.pos) };
-            let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(bullet.pos + bullet.vel * dt);
+            let ahead: Vec2 = bullet.pos + bullet.vel * dt;
+            let walled: bool = !bullet.ghost && self.arena.solid_at(ahead) && !self.arena.solid_at(bullet.pos);
+            let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(ahead) || walled;
             if bullet.returns && halfway {
                 bullet.returns = false;
                 bullet.back = true;
@@ -1888,6 +1889,26 @@ mod tests {
         fly(&mut world, 70);
         assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
         assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    #[test]
+    fn phase_blades_turn_back_at_a_wall_instead_of_going_through_it() {
+        let mut world: World = empty_world();
+        world.enemies.clear();
+        world.players[0].pos = Vec2::new(100.0, 190.0);
+        world.players[0].facing = 0.0;
+        world.players[0].base = WeaponType::Needle;
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        assert!(!world.bullets.is_empty());
+        let mut came_back: bool = false;
+        for _ in 0..90 {
+            fly(&mut world, 1);
+            world.players[0].pos = Vec2::new(100.0, 190.0);
+            assert!(world.bullets.iter().all(|b: &Bullet| !world.arena.solid_at(b.pos)));
+            came_back |= world.bullets.iter().any(|b: &Bullet| b.back);
+        }
+        assert!(came_back);
     }
 
     #[test]

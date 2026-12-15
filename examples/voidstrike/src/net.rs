@@ -16,6 +16,7 @@ use crate::{
     rivet::Rivet,
     sector::{Sector, Voyage},
     ship::Ship,
+    tongue::{Lash, Reach},
     upgrade::{LoadoutState, Upgrade},
     weapon::{Bullet, WeaponType},
     world::{Asteroid, Cue, Decoy, Hazard, Pickup, PickupKind, PlayerInput, Portal, Stats, World},
@@ -214,6 +215,7 @@ pub struct Snapshot {
     pub devices:     Vec<DeviceState>,
     pub late:        Vec<(Point, f32, Rgb, f32)>,
     pub rivets:      Vec<(Point, u8, f32)>,
+    pub lashes:      Vec<(u8, f32, f32, bool)>,
 }
 
 /// What there is to see of what an ability set up.
@@ -257,6 +259,7 @@ pub struct ShipState {
     pub jolt:           f32,
     pub thrust:         Point,
     pub absent:         bool,
+    pub maw:            f32,
 }
 
 /// What there is to see of an enemy.
@@ -441,6 +444,7 @@ impl World {
                     jolt:           p.jolt,
                     thrust:         point(p.thrust),
                     absent:         p.absent,
+                    maw:            p.maw,
                 })
                 .collect(),
             enemies:     self.enemies.iter().map(enemy_state).collect(),
@@ -540,6 +544,11 @@ impl World {
                     again:  d.again,
                 })
                 .collect(),
+            lashes:      self
+                .lashes
+                .iter()
+                .map(|l: &Lash| (l.owner as u8, l.angle, l.tip, l.hook.is_some()))
+                .collect(),
             rivets:      self
                 .rivets
                 .iter()
@@ -593,6 +602,7 @@ impl World {
             player.jolt = player.jolt.max(ship.jolt);
             player.thrust = vec(ship.thrust);
             player.absent = ship.absent;
+            player.maw = ship.maw;
         }
 
         let wave: u32 = self.wave;
@@ -730,6 +740,22 @@ impl World {
                 device
             })
             .collect();
+        self.lashes = snapshot
+            .lashes
+            .iter()
+            .map(|&(owner, angle, tip, hook): &(u8, f32, f32, bool)| Lash {
+                owner: usize::from(owner).min(self.players.len().saturating_sub(1)),
+                angle,
+                reach: tip,
+                hook: hook.then_some(1.0),
+                age: self.time,
+                tip,
+                turned: tip,
+                phase: Reach::Out,
+                held: None,
+                struck: Vec::new(),
+            })
+            .collect();
         self.rivets = snapshot
             .rivets
             .iter()
@@ -822,6 +848,7 @@ impl World {
         self.late.clear();
         self.mines.clear();
         self.rivets.clear();
+        self.lashes.clear();
     }
 }
 

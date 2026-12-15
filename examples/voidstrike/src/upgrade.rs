@@ -612,9 +612,9 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Engineer),
             ),
-            Upgrade::WideMaw => Info::new("WIDE MAW", "THE PULSE REACHES FARTHER", 3, Group::Ship(Ship::Lamprey))
+            Upgrade::WideMaw => Info::new("WIDE MAW", "THE MAW SUCKS FROM FARTHER", 3, Group::Ship(Ship::Lamprey))
                 .gaining("REACH", 15, "%"),
-            Upgrade::Bloodletting => Info::new("BLOODLETTING", "THE PULSE HITS HARDER", 3, Group::Ship(Ship::Lamprey))
+            Upgrade::Bloodletting => Info::new("BLOODLETTING", "THE MAW DRAINS HARDER", 3, Group::Ship(Ship::Lamprey))
                 .after(Upgrade::WideMaw)
                 .gaining("DAMAGE", 40, "%"),
             Upgrade::Transfusion => Info::new(
@@ -625,23 +625,32 @@ impl Upgrade {
             )
             .after(Upgrade::Bloodletting)
             .gaining("PER ENEMY", 1, ""),
-            Upgrade::Feast => Info::new("FEAST", "EACH ENEMY CAUGHT CHARGES YOUR SHOT", 1, Group::Ship(Ship::Lamprey))
+            Upgrade::Feast => Info::new("FEAST", "EACH FOE SWALLOWED CHARGES YOUR SHOT", 1, Group::Ship(Ship::Lamprey))
                 .after(Upgrade::Transfusion),
-            Upgrade::Barbed => Info::new("BARBED", "DARTS POISON, MORE AND MORE", 1, Group::Arsenal(WeaponType::Barb))
-                .or(Upgrade::Hooked),
-            Upgrade::Hooked => {
-                Info::new("HOOKED", "DARTS DRAG ENEMIES ALONG", 1, Group::Arsenal(WeaponType::Barb)).or(Upgrade::Barbed)
-            }
+            Upgrade::Barbed => Info::new(
+                "BARBED",
+                "THE TONGUE POISONS WHAT IT HITS",
+                1,
+                Group::Arsenal(WeaponType::Tongue),
+            )
+            .or(Upgrade::Hooked),
+            Upgrade::Hooked => Info::new(
+                "HOOKED",
+                "THE HOOK DRAGS IN FOES TOO STRONG TO SWALLOW",
+                1,
+                Group::Arsenal(WeaponType::Tongue),
+            )
+            .or(Upgrade::Barbed),
             Upgrade::SecondBite => Info::new(
                 "SECOND BITE",
-                "THE PULSE COMES BACK A MOMENT LATER",
+                "THE MAW STAYS OPEN LONGER",
                 1,
                 Group::Ability(Ship::Lamprey),
             ),
             Upgrade::Numbing => {
-                Info::new("NUMBING", "THE PULSE STUNS WHAT IT CATCHES", 1, Group::Ability(Ship::Lamprey))
+                Info::new("NUMBING", "THE MAW STUNS WHAT IT SUCKS IN", 1, Group::Ability(Ship::Lamprey))
             }
-            Upgrade::Gorged => Info::new("GORGED", "HIT 25% HARDER AFTER A CATCH", 1, Group::Ability(Ship::Lamprey)),
+            Upgrade::Gorged => Info::new("GORGED", "HIT 25% HARDER AFTER A GULP", 1, Group::Ability(Ship::Lamprey)),
             Upgrade::LongHour => {
                 Info::new("LONG HOUR", "THE FIELD LASTS LONGER", 3, Group::Ship(Ship::Chrono)).gaining("TIME", 25, "%")
             }

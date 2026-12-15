@@ -578,6 +578,7 @@ impl Ailment {
 
 /// - `venom`, `venom_time`: the damage venom does each second, and for how long.
 /// - `lag`: for how long it still shows that time runs slow for it.
+/// - `devoured`: swallowed whole, falling without bursting or splitting.
 /// - `bends`: how long the light of each of its beams, then of its jets, is held
 ///   back at each piece of the way, by fields it goes through or went through.
 /// - `phase`: how far into the fight a boss is, from 1, and `shifting` how much
@@ -613,6 +614,7 @@ pub struct Enemy {
     pub venom_time:        f32,
     pub lag:               f32,
     pub bends:             Vec<Vec<f32>>,
+    pub devoured:          bool,
     pub fuse:              Option<f32>,
     pub elite:             bool,
     pub mode:              Mode,
@@ -675,6 +677,7 @@ impl Enemy {
             venom_time: 0.0,
             lag: 0.0,
             bends: Vec::new(),
+            devoured: false,
             fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
             slayer: 0,

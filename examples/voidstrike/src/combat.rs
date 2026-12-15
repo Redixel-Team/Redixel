@@ -341,6 +341,12 @@ impl World {
         let muzzle: Vec2 = self.muzzle(pilot);
 
         self.players[pilot].volley += 1;
+        if weapon == WeaponType::Tongue {
+            self.lash(pilot, None);
+            self.players[pilot].shoot_cooldown = self.cooldown(pilot);
+            self.cue(Cue::Shoot(weapon));
+            return;
+        }
         let doubled: bool = self.players[pilot]
             .loadout
             .double_every()
@@ -703,17 +709,7 @@ impl World {
                 let (least, more): (f32, f32) = RECALL_REACH;
                 self.recall_rivets(pilot, least + more * charge, 14.0 * power);
             }
-            WeaponType::Barb => self.bullets.push(Bullet {
-                vel: from_angle(facing) * 520.0,
-                size: 21.0 + 18.0 * charge,
-                damage: 90.0 * power,
-                pierce: 99,
-                returns: true,
-                pull: GRAVITY_PULL + plain.pull,
-                life: 1.5,
-                max_life: 1.5,
-                ..plain
-            }),
+            WeaponType::Tongue => self.lash(pilot, Some(charge)),
             WeaponType::Echo => {
                 let speed: f32 = 560.0;
                 let range: f32 = self.players[pilot].sight.clamp(DEBT_RANGE.0, DEBT_RANGE.1);
@@ -758,6 +754,7 @@ impl World {
         let steps: usize = ((fastest * dt / HIT_STEP).ceil() as usize).max(1);
 
         self.step_wells(dt);
+        self.step_lashes(dt);
         for step in 0..steps {
             self.step_bullets(dt / steps as f32, trail_due && step == 0);
             self.resolve_hits();

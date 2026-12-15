@@ -29,6 +29,7 @@ use crate::{
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     stop::{REPAIR_SHARE, Stop, Ware},
+    tongue::Lash,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
 };
@@ -444,6 +445,8 @@ pub struct Player {
     pub wound:          (f32, f32),
     pub bite:           f32,
     pub gorged:         f32,
+    pub maw:            f32,
+    pub gulp:           f32,
     pub deja:           Option<(f32, f32)>,
     pub scorched:       f32,
     pub sight:          f32,
@@ -514,6 +517,8 @@ impl Player {
             wound:          (0.0, 0.0),
             bite:           0.0,
             gorged:         0.0,
+            maw:            0.0,
+            gulp:           0.0,
             deja:           None,
             scorched:       0.0,
             sight:          0.0,
@@ -751,6 +756,7 @@ pub struct World {
     pub(crate) echoes:      Vec<(f32, Bullet)>,
     pub late:               Vec<(f32, Late)>,
     pub(crate) caught:      Vec<usize>,
+    pub lashes:             Vec<Lash>,
     pub rivets:             Vec<Rivet>,
     pub(crate) wire_clock:  f32,
     pub hazards:            Vec<Hazard>,
@@ -855,6 +861,7 @@ impl World {
             echoes: Vec::new(),
             late: Vec::new(),
             caught: Vec::new(),
+            lashes: Vec::new(),
             rivets: Vec::new(),
             wire_clock: 0.0,
             hazards: Vec::new(),
@@ -1127,6 +1134,7 @@ impl World {
         self.hazards.clear();
         self.husks.clear();
         self.clouds.clear();
+        self.lashes.clear();
         self.rivets.clear();
         self.zones.clear();
         self.revivals.clear();
@@ -1566,6 +1574,7 @@ impl World {
                 self.step_wreck(pilot, dt);
             }
         }
+        self.step_maws(dt);
         let ships: Vec<Vec2> = self.ships();
         if !ships.is_empty() && !self.flow.leads_to(&ships) {
             self.flow = FlowField::toward(&self.arena, &ships);
@@ -2210,13 +2219,6 @@ impl World {
     /// Counts down to what a ship does over again by itself: a lamprey's pulse, and
     /// a charged shot.
     fn step_repeats(&mut self, pilot: usize, dt: f32) {
-        let player: &mut Player = &mut self.players[pilot];
-        if player.bite > 0.0 {
-            player.bite -= dt;
-            if player.bite <= 0.0 {
-                self.bite(pilot);
-            }
-        }
         if let Some((charge, left)) = self.players[pilot].deja {
             self.players[pilot].deja = Some((charge, left - dt));
             if left <= dt {
@@ -2241,6 +2243,7 @@ impl World {
         player.ambush = (player.ambush - dt).max(0.0);
         player.charge_rest = (player.charge_rest - dt).max(0.0);
         player.rush = (player.rush - dt).max(0.0);
+        player.gulp = (player.gulp - dt * 4.0).max(0.0);
         player.echo = (player.echo - dt).max(0.0);
         player.warped = (player.warped - dt).max(0.0);
         player.gorged = (player.gorged - dt).max(0.0);
@@ -3096,6 +3099,10 @@ impl World {
             .map(|p: &Player| (p.pos, p.alive() && !(p.loadout.ship == Ship::Bulwark && p.boosting)))
             .collect();
         let flying: Vec<bool> = self.players.iter().map(Player::alive).collect();
+        let maws: Vec<(Vec2, f32)> = (0..self.players.len())
+            .filter(|&pilot: &usize| self.players[pilot].maw > 0.0)
+            .map(|pilot: usize| (self.players[pilot].pos, self.maw_reach(pilot)))
+            .collect();
         let beacon: Option<Vec2> = self.beacon.as_ref().map(|b: &Beacon| b.pos);
         let mut contact: Vec<(f32, f32)> = vec![(0.0, 1.0); self.players.len()];
         let paces: Paces = self.paces();
@@ -3201,7 +3208,11 @@ impl World {
                     .trail
                     .iter()
                     .any(|piece: &Vec2| squares_overlap(*piece, SEGMENT_SIZE, pos, PLAYER_SIZE));
-                if exposed && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
+                let sucked: bool = !enemy.kind.is_boss()
+                    && maws
+                        .iter()
+                        .any(|&(at, reach): &(Vec2, f32)| (enemy.pos - at).length() < reach);
+                if exposed && !sucked && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
                     contact[pilot] = worst(contact[pilot], (stats.contact, pace));
                 }
                 if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, (&paces, &domes)) {
@@ -3880,6 +3891,8 @@ impl World {
             self.blow_up(enemy.pos, Size::Large, Burn::Goo, stats.color);
             self.fx.add_shake(10.0);
             self.cue(Cue::Kill);
+        } else if enemy.devoured {
+            self.cue(Cue::Kill);
         } else if boss {
             self.bullets.retain(|b: &Bullet| b.friendly);
             self.freeze = self.freeze.max(0.25);
@@ -3915,7 +3928,7 @@ impl World {
         }
 
         let volatile: f32 = self.mutated(Mutation::Volatile);
-        if volatile > 0.0 && !boss && !enemy.kind.is_rooted() {
+        if volatile > 0.0 && !boss && !enemy.kind.is_rooted() && !enemy.devoured {
             self.hazards.push(Hazard {
                 pos:    enemy.pos,
                 timer:  VOLATILE_FUSE,
@@ -3927,6 +3940,7 @@ impl World {
         }
 
         match enemy.kind {
+            _ if enemy.devoured => {}
             EnemyKind::Egg if enemy.detonated() => {
                 for _ in 0..EGG_BROOD {
                     self.spawn(EnemyKind::Spore, enemy.pos);

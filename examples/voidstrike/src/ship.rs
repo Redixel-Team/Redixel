@@ -87,7 +87,7 @@ impl Ship {
             Ship::Phantom => WeaponType::Needle,
             Ship::Sentinel => WeaponType::Disc,
             Ship::Engineer => WeaponType::Rivet,
-            Ship::Lamprey => WeaponType::Barb,
+            Ship::Lamprey => WeaponType::Tongue,
             Ship::Chrono => WeaponType::Echo,
         }
     }
@@ -125,7 +125,7 @@ impl Ship {
             Ship::Phantom => "WARP JUMP",
             Ship::Sentinel => "DOME",
             Ship::Engineer => "TURRET",
-            Ship::Lamprey => "LEECH PULSE",
+            Ship::Lamprey => "MAW",
             Ship::Chrono => "TIME FIELD",
         }
     }

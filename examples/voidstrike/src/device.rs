@@ -8,7 +8,7 @@ use redixel::prelude::Vec2;
 use crate::{
     boss::{CLOUD_RADIUS, Cloud},
     combat::spin,
-    common::{BOOST_DELAY, PLAYER_SIZE, Rgb, VENOM_LIMIT, VENOM_TIME, angle_to, from_angle},
+    common::{BOOST_DELAY, PLAYER_SIZE, Rgb, angle_to, from_angle},
     effects::Burn,
     enemy::Enemy,
     relic::Relic,
@@ -93,7 +93,7 @@ impl Device {
 /// How much of the energy bar each of the newer abilities takes.
 const DOME_COST: f32 = 0.6;
 const TURRET_COST: f32 = 0.65;
-const PULSE_COST: f32 = 0.5;
+const MAW_COST: f32 = 0.5;
 
 /// How far a dome reaches and how long it stands, how quickly one that follows
 /// its ship does, how much harder a shot it sends back hits, and how much it
@@ -142,19 +142,10 @@ const REPAIR_REACH: f32 = 150.0;
 const REPAIR_RATE: f32 = 3.0;
 const SCUTTLE: (f32, f32) = (130.0, 90.0);
 
-/// How far a pulse reaches, how hard it hits and pulls, how much hull each enemy
-/// it catches mends and how much they do at most, how much of a charge each is
-/// worth, and how long until it comes back.
-const PULSE_REACH: f32 = 230.0;
-const PULSE_DAMAGE: f32 = 32.0;
-const PULSE_PULL: f32 = 6.5;
-const PULSE_MEND: f32 = 2.0;
-const PULSE_MOST: f32 = 14.0;
-const PULSE_CHARGE: f32 = 0.08;
-const PULSE_AGAIN: f32 = 0.6;
-/// How long a lamprey stays gorged, and how much venom its pulse leaves.
-const GORGED_TIME: f32 = 3.0;
-const PULSE_VENOM: f32 = 12.0;
+/// How much of a charge each foe a lamprey swallows is worth, and how long it
+/// stays gorged after.
+pub(crate) const GULP_CHARGE: f32 = 0.08;
+pub(crate) const GORGED_TIME: f32 = 3.0;
 
 /// How far a field reaches, how long a full bar of energy holds it up, what it
 /// ends with if it was held up for as long, and what part of that it does at
@@ -187,7 +178,7 @@ impl World {
         let cost: f32 = match ship {
             Ship::Sentinel => DOME_COST,
             Ship::Engineer => TURRET_COST,
-            Ship::Lamprey => PULSE_COST,
+            Ship::Lamprey => MAW_COST,
             Ship::Vanguard | Ship::Bulwark | Ship::Phantom | Ship::Chrono => return,
         };
         let player: &mut Player = &mut self.players[pilot];
@@ -198,12 +189,7 @@ impl World {
         player.energy_delay = BOOST_DELAY;
 
         match ship {
-            Ship::Lamprey => {
-                self.bite(pilot);
-                if self.players[pilot].loadout.has(Upgrade::SecondBite) {
-                    self.players[pilot].bite = PULSE_AGAIN;
-                }
-            }
+            Ship::Lamprey => self.open_maw(pilot),
             Ship::Engineer => self.set_up(pilot, DeviceKind::Turret, (TURRET_REACH, TURRET_TIME)),
             _ => self.set_up(pilot, DeviceKind::Dome, (DOME_REACH, DOME_TIME)),
         }
@@ -259,74 +245,8 @@ impl World {
         self.cue(Cue::Guard);
     }
 
-    /// Pulls in the enemies around a lamprey, hurting them and mending it.
-    pub(crate) fn bite(&mut self, pilot: usize) {
-        let player: &Player = &self.players[pilot];
-        let (pos, color): (Vec2, Rgb) = (player.pos, self.ship_color(pilot));
-        let rank = |upgrade: Upgrade| -> f32 { player.loadout.rank(upgrade) as f32 };
-        let reach: f32 = PULSE_REACH * (1.0 + 0.15 * rank(Upgrade::WideMaw));
-        let damage: f32 = PULSE_DAMAGE * (1.0 + 0.4 * rank(Upgrade::Bloodletting)) * self.damage_multiplier(pilot);
-        let each: f32 = PULSE_MEND + rank(Upgrade::Transfusion);
-        let (numbs, feasts): (bool, bool) = (player.loadout.has(Upgrade::Numbing), player.loadout.has(Upgrade::Feast));
-        let (gorges, sours): (bool, bool) = (player.loadout.has(Upgrade::Gorged), player.loadout.holds(Relic::Brine));
-        let swallows: bool = player.loadout.holds(Relic::Riptide);
-
-        let (mut caught, mut dealt): (usize, f32) = (0, 0.0);
-        for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
-            let gap: Vec2 = pos - enemy.pos;
-            if gap.length() > reach + enemy.kind.stats().size / 2.0 {
-                continue;
-            }
-            let before: f32 = enemy.health.max(0.0);
-            if !enemy.hurt(damage, pos) {
-                continue;
-            }
-            caught += 1;
-            dealt += before - enemy.health.max(0.0);
-            enemy.flash = 0.1;
-            enemy.slayer = pilot;
-            if sours {
-                enemy.venom = (enemy.venom + PULSE_VENOM).min(VENOM_LIMIT);
-                enemy.venom_time = VENOM_TIME;
-            }
-            if numbs {
-                enemy.freeze();
-            }
-            if !enemy.kind.is_boss() {
-                enemy.vel += gap.normalise() * ((gap.length() - 60.0).max(0.0) * PULSE_PULL);
-            }
-            self.fx.spawn_wisp(enemy.pos, pos, color);
-        }
-        self.credit(pilot, None, dealt);
-        if swallows {
-            let eaten: Vec<Bullet> = self
-                .bullets
-                .extract_if(.., |b: &mut Bullet| !b.friendly && (b.pos - pos).length() < reach)
-                .collect();
-            for bullet in eaten {
-                self.fx
-                    .spawn_spark(bullet.pos, (pos - bullet.pos) * 2.5, bullet.color(), 0.35, 5.0);
-            }
-        }
-
-        self.heal(pilot, (each * caught as f32).min(PULSE_MOST));
-        if caught > 0 && gorges {
-            self.players[pilot].gorged = GORGED_TIME;
-        }
-        if feasts {
-            self.top_up(pilot, PULSE_CHARGE * caught as f32);
-        }
-        for step in 0..48 {
-            let angle: f32 = std::f32::consts::TAU * step as f32 / 48.0;
-            self.fx.spawn_inflow(pos, reach, angle, color);
-        }
-        self.fx.spawn_ring(pos, reach, color);
-        self.jolt(pilot, 5.0);
-        self.cue(Cue::Warp);
-    }
-
     /// Adds to the charge of a ship's shot, filling it if that is enough.
-    fn top_up(&mut self, pilot: usize, amount: f32) {
+    pub(crate) fn top_up(&mut self, pilot: usize, amount: f32) {
         let player: &mut Player = &mut self.players[pilot];
         if player.charge >= 1.0 || amount <= 0.0 {
             return;
@@ -1021,66 +941,6 @@ mod tests {
         let left: f32 = world.devices[0].timer;
         world.spare_devices(0);
         assert!(world.devices[0].timer > left + 0.5);
-    }
-
-    #[test]
-    fn a_pulse_hurts_pulls_and_mends_by_what_it_catches() {
-        let mut world: World = aboard(Ship::Lamprey, &[], None);
-        let spot: Vec2 = world.players[0].pos + Vec2::X * 200.0;
-        for aside in [-60.0, 60.0] {
-            add_enemy(&mut world, EnemyKind::Behemoth, spot + Vec2::Y * aside);
-        }
-        world.players[0].health = 40.0;
-        world.bite(0);
-        assert_eq!(world.players[0].health, 40.0 + 2.0 * PULSE_MEND);
-        assert!(world.enemies.iter().all(|e: &Enemy| e.vel.x < -300.0));
-        assert!(world.enemies.iter().all(|e: &Enemy| e.health < e.max_health));
-
-        let after = |upgrades: &[Upgrade], relic: Option<Relic>| -> World {
-            let mut world: World = aboard(Ship::Lamprey, upgrades, relic);
-            dummy(&mut world, Vec2::X * 150.0);
-            world.enemies[0].stun = 0.0;
-            world.players[0].health = 40.0;
-            world.bite(0);
-            world
-        };
-        let plain: World = after(&[], None);
-        assert!(lost(&after(&[Upgrade::Bloodletting], None)) > lost(&plain) * 1.3);
-        assert!(after(&[Upgrade::Transfusion], None).players[0].health > plain.players[0].health);
-        assert!(after(&[Upgrade::Feast], None).players[0].charge > 0.0);
-        assert!(after(&[Upgrade::Numbing], None).enemies[0].stun > 0.0);
-        assert!(after(&[], Some(Relic::Brine)).enemies[0].venom > 0.0);
-        let gorged: World = after(&[Upgrade::Gorged], None);
-        assert!(gorged.damage_multiplier(0) > plain.damage_multiplier(0) + 0.2);
-
-        let mut world: World = aboard(Ship::Lamprey, &[Upgrade::WideMaw], None);
-        dummy(&mut world, Vec2::X * (PULSE_REACH + 50.0));
-        world.bite(0);
-        assert!(lost(&world) > 0.0);
-
-        let mut world: World = aboard(Ship::Lamprey, &[Upgrade::SecondBite], None);
-        dummy(&mut world, Vec2::X * 150.0);
-        press(&mut world);
-        let first: f32 = lost(&world);
-        wait(&mut world, 1.5);
-        assert!((lost(&world) - 2.0 * first).abs() < 1.0);
-    }
-
-    #[test]
-    fn a_lamprey_s_relics_swallow_shots_and_mend_by_the_damage_done() {
-        let mut world: World = aboard(Ship::Lamprey, &[], Some(Relic::Riptide));
-        shot_at(&mut world, Vec2::X * 120.0);
-        shot_at(&mut world, Vec2::X * 600.0);
-        world.bite(0);
-        assert_eq!(world.bullets.len(), 1);
-
-        let mut world: World = aboard(Ship::Lamprey, &[], Some(Relic::Hemophage));
-        dummy(&mut world, Vec2::X * 120.0);
-        world.players[0].health = 40.0;
-        world.players[0].facing = 0.0;
-        world.shoot(0);
-        wait(&mut world, 0.6);
-        assert!(world.players[0].health > 40.1);
     }
 
     /// Holds a chrono's field up for that long.

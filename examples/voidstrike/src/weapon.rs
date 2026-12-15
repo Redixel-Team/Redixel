@@ -23,9 +23,9 @@ const FLAME_FADE: f32 = 0.35;
 
 /// - `Pulse`, `Hammer`, `Needle`: each ship's own, which never run out. Dependable;
 ///   heavy and short, sending enemies flying; quick and light, in pairs.
-/// - `Disc`, `Rivet`, `Barb`, `Echo`: ships' own too. A shield thrown from foe
+/// - `Disc`, `Rivet`, `Tongue`, `Echo`: ships' own too. A shield thrown from foe
 ///   to foe and back to be caught; rivets that stay where they hit until called
-///   back; lightning that jumps once; a slow dart through several enemies; a
+///   back; lightning that jumps once; a tongue that whips everything in a short line; a
 ///   shot that fires again by itself a moment later.
 /// - `Scatter`: devastating up close.
 /// - `Flare`: sets enemies on fire and burns bullets out of the air.
@@ -46,7 +46,7 @@ pub enum WeaponType {
     Ion,
     Disc,
     Rivet,
-    Barb,
+    Tongue,
     Echo,
 }
 
@@ -105,7 +105,7 @@ impl WeaponType {
         WeaponType::Ion,
         WeaponType::Disc,
         WeaponType::Rivet,
-        WeaponType::Barb,
+        WeaponType::Tongue,
         WeaponType::Echo,
     ];
 
@@ -231,15 +231,11 @@ impl WeaponType {
                 recoil: 8.0,
                 ..PULSE
             },
-            WeaponType::Barb => WeaponStats {
-                damage: 31.0,
-                cooldown: 0.42,
-                speed: 430.0,
-                life: 1.5,
-                size: 15.0,
-                recoil: 90.0,
-                pierce: 3,
-                shove: 0.6,
+            WeaponType::Tongue => WeaponStats {
+                damage: 22.0,
+                cooldown: 0.3,
+                recoil: 0.0,
+                shove: 0.0,
                 ..PULSE
             },
             WeaponType::Echo => WeaponStats {
@@ -267,7 +263,7 @@ impl WeaponType {
             WeaponType::Ion => [Upgrade::Stasis, Upgrade::Relay],
             WeaponType::Disc => [Upgrade::SplitDisc, Upgrade::SawEdge],
             WeaponType::Rivet => [Upgrade::HotRivets, Upgrade::LiveWire],
-            WeaponType::Barb => [Upgrade::Barbed, Upgrade::Hooked],
+            WeaponType::Tongue => [Upgrade::Barbed, Upgrade::Hooked],
             WeaponType::Echo => [Upgrade::Reverb, Upgrade::Phased],
         }
     }
@@ -286,7 +282,7 @@ impl WeaponType {
             WeaponType::Ion => (130, 170, 255),
             WeaponType::Disc => (120, 255, 214),
             WeaponType::Rivet => (255, 236, 120),
-            WeaponType::Barb => (255, 120, 170),
+            WeaponType::Tongue => (255, 120, 170),
             WeaponType::Echo => (225, 235, 250),
         }
     }
@@ -305,7 +301,7 @@ impl WeaponType {
             WeaponType::Ion => "ION ARC",
             WeaponType::Disc => "SHIELD DISC",
             WeaponType::Rivet => "RIVETER",
-            WeaponType::Barb => "BARB GUN",
+            WeaponType::Tongue => "TONGUE LASH",
             WeaponType::Echo => "ECHO GUN",
         }
     }
@@ -324,7 +320,7 @@ impl WeaponType {
             WeaponType::Ion => "ION STORM",
             WeaponType::Disc => "PHALANX",
             WeaponType::Rivet => "RECALL",
-            WeaponType::Barb => "GREAT HARPOON",
+            WeaponType::Tongue => "HOOK",
             WeaponType::Echo => "TIME DEBT",
         }
     }

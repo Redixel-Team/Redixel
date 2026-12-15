@@ -28,6 +28,7 @@ pub mod rivet;
 pub mod sector;
 pub mod ship;
 pub mod stop;
+pub mod tongue;
 pub mod touch;
 pub mod tree;
 pub mod upgrade;

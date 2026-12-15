@@ -24,6 +24,7 @@ use crate::{
     relic::Relic,
     sector::Rule,
     ship::Ship,
+    tongue::{Lash, Reach},
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
@@ -153,8 +154,9 @@ pub fn draw_world(
     for enemy in &world.enemies {
         draw_enemy(world, canvas, art, (enemy, clocks));
     }
+    let hungry: bool = world.players[me].loadout.ship == Ship::Lamprey;
     for enemy in &world.enemies {
-        draw_ailments(canvas, art, enemy);
+        draw_ailments(canvas, art, (enemy, hungry && World::edible(enemy)));
     }
     for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
         draw_bounty(canvas, art, quarry, world.time);
@@ -179,6 +181,8 @@ pub fn draw_world(
             canvas.image(&art.drone, pos, 1.0, Color::WHITE);
         }
     }
+    draw_maws(world, canvas);
+    draw_tongues(world, canvas, art);
     for pilot in 0..world.players.len() {
         draw_player(world, canvas, art, pilot);
     }
@@ -1487,16 +1491,124 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, (enemy, clocks): (&
 }
 
 /// Draws what an enemy suffers from over its head, flickering as it wears off.
-fn draw_ailments(canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
+fn draw_ailments(canvas: &mut Canvas, art: &Art, (enemy, edible): (&Enemy, bool)) {
     const APART: f32 = 7.0 * PIXEL;
     const WEARING_OFF: f32 = 0.3;
 
-    let count: f32 = enemy.ailments().count() as f32;
+    let count: f32 = enemy.ailments().count() as f32 + if edible { 1.0 } else { 0.0 };
     let top: Vec2 = enemy.pos - Vec2::Y * (enemy.kind.stats().size / 2.0 + 30.0);
+    let aside = |i: usize| -> Vec2 { top + Vec2::X * ((i as f32 - (count - 1.0) / 2.0) * APART) };
     for (i, (ailment, left)) in enemy.ailments().enumerate() {
         if left > WEARING_OFF || (left * 20.0).fract() < 0.6 {
-            let aside: f32 = (i as f32 - (count - 1.0) / 2.0) * APART;
-            canvas.image(art.ailment(ailment), top + Vec2::X * aside, 1.0, Color::WHITE);
+            canvas.image(art.ailment(ailment), aside(i), 1.0, Color::WHITE);
+        }
+    }
+    if edible {
+        draw_bite_mark(canvas, aside(count as usize - 1));
+    }
+}
+
+/// The marks of the bite icon, row by row, `#` the teeth and `o` the gum, seven
+/// across like the icons of the other ailments.
+const BITE_MARK: [&str; 7] = [
+    ".#.#.#.", "#######", "ooooooo", ".......", "ooooooo", "#######", ".#.#.#.",
+];
+
+/// Draws the bite icon over a foe a lamprey can swallow whole.
+fn draw_bite_mark(canvas: &mut Canvas, at: Vec2) {
+    let corner: Vec2 = snapped(at) - Vec2::splat(3.0 * PIXEL);
+    canvas.square(snapped(at), 8.0 * PIXEL, Color::rgba(0.1, 0.0, 0.05, 0.75));
+    for (row, line) in BITE_MARK.iter().enumerate() {
+        for (col, mark) in line.chars().enumerate() {
+            let tone: Color = match mark {
+                '#' => Color::WHITE,
+                'o' => Color::rgb(1.0, 0.43, 0.63),
+                _ => continue,
+            };
+            canvas.square(corner + Vec2::new(col as f32, row as f32) * PIXEL, PIXEL, tone);
+        }
+    }
+}
+
+/// Draws the tongues of lampreys out: a chain from the mouth that stretches and
+/// thins, thickest near its tip, swaying as it whips, quivering while stuck in a
+/// foe, and going limp as it comes back with nothing; a hook's tip is barbed.
+fn draw_tongues(world: &World, canvas: &mut Canvas, art: &Art) {
+    const LINKS: usize = 12;
+    let flesh: Color = Color::rgb(1.0, 0.43, 0.63);
+    let dark: Color = flesh.lerp(Color::BLACK, 0.45);
+    for lash in world.lashes.iter().filter(|l: &&Lash| l.tip > 2.0) {
+        let mouth: Vec2 = world.mouth(lash.owner);
+        let dir: Vec2 = from_angle(lash.angle);
+        let side: Vec2 = Vec2::new(-dir.y, dir.x);
+        let (sway, beat): (f32, f32) = match lash.phase {
+            Reach::Out => (3.0, 30.0),
+            Reach::Stuck(_) => (2.5, 95.0),
+            Reach::Reel(_) => (1.5, 50.0),
+            Reach::Back(spent) => (
+                9.0 * (1.0 - spent / 0.18).max(0.0) * if lash.held.is_none() { 1.0 } else { 0.3 },
+                22.0,
+            ),
+        };
+        let at = |s: f32| -> Vec2 {
+            mouth
+                + dir * (lash.tip * s)
+                + side * (sway * (std::f32::consts::PI * s).sin() * (lash.age * beat + s * 6.0).sin())
+        };
+        let mut last: Vec2 = mouth;
+        for k in 1..=LINKS {
+            let s: f32 = k as f32 / LINKS as f32;
+            let next: Vec2 = at(s);
+            let wide: f32 = (1.5 + 2.5 * s) * PIXEL;
+            canvas.line(last, next, wide + PIXEL, dark);
+            canvas.line(last, next, wide, flesh);
+            last = next;
+        }
+        canvas.disc(last, 3.5 * PIXEL, dark);
+        canvas.disc(last, 2.5 * PIXEL, flesh);
+        if lash.hook.is_some() {
+            for out in [side, -side] {
+                canvas.line(last, last - dir * 9.0 + out * 7.0, 2.0 * PIXEL, Color::WHITE);
+            }
+            draw_glow(canvas, art, last, 0.4, flesh.with_alpha(0.5));
+        }
+    }
+}
+
+/// Draws the open maws of lampreys: a pink whirl of what they suck in, and the
+/// mouth itself gaping and ringed with teeth; and the lump of what a lamprey
+/// just swallowed going down.
+fn draw_maws(world: &World, canvas: &mut Canvas) {
+    const MOTES: usize = 40;
+    let flesh: Color = Color::rgb(1.0, 0.43, 0.63);
+    for pilot in (0..world.players.len()).filter(|&p: &usize| world.players[p].alive()) {
+        let player: &Player = &world.players[pilot];
+        let mouth: Vec2 = world.mouth(pilot);
+        let facing: Vec2 = from_angle(player.facing);
+        if player.gulp > 0.0 {
+            let lump: Vec2 = mouth - facing * ((1.0 - player.gulp) * 22.0);
+            canvas.disc(lump, 3.0 * PIXEL * player.gulp + PIXEL, flesh.lerp(Color::BLACK, 0.3));
+        }
+        if player.maw <= 0.0 {
+            continue;
+        }
+        let reach: f32 = world.maw_reach(pilot);
+        let opening: f32 = (player.maw * 6.0).min(1.0);
+        canvas.blend(Blend::Additive);
+        for i in 0..MOTES {
+            let fall: f32 = (world.time * 1.4 + i as f32 * 0.137).fract();
+            let far: f32 = 14.0 + reach * (1.0 - fall).powf(1.5);
+            let turn: f32 = i as f32 * 2.399 + fall * 3.0 + world.time * 1.5;
+            let from: Vec2 = player.pos + from_angle(turn) * far;
+            let to: Vec2 = player.pos + from_angle(turn + 0.25) * (far * 0.82);
+            canvas.line(from, to, PIXEL * (1.0 + fall), flesh.with_alpha(0.7 * fall * opening));
+        }
+        canvas.blend(Blend::Alpha);
+        let gape: f32 = 9.0 * opening;
+        canvas.disc(mouth, gape, Color::rgba(0.15, 0.0, 0.05, 0.95));
+        for k in 0..8 {
+            let around: Vec2 = from_angle(player.facing + std::f32::consts::TAU * k as f32 / 8.0);
+            canvas.square(mouth + around * gape, PIXEL * 1.5, Color::WHITE);
         }
     }
 }
@@ -1714,7 +1826,7 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
             canvas.line(bullet.pos - side - thick, bullet.pos + side - thick, PIXEL, color);
             canvas.square(bullet.pos + thick * 0.2, 2.0 * PIXEL, Color::WHITE);
         }
-        WeaponType::Barb if bullet.charged => {
+        WeaponType::Tongue if bullet.charged => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x);
             let long: f32 = bullet.size * 3.4;
             draw_glow(canvas, art, bullet.pos, 1.1, color.with_alpha(0.45));
@@ -1746,7 +1858,7 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
                 draw_glow(canvas, art, bullet.pos, 0.4, color.with_alpha(0.5));
             }
         }
-        WeaponType::Barb => {
+        WeaponType::Tongue => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x);
             draw_glow(canvas, art, bullet.pos, 0.5, color.with_alpha(0.4));
             canvas.bolt(bullet.pos, dir, 48.0, 2.0 * PIXEL, color);

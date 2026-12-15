@@ -3112,6 +3112,7 @@ impl World {
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
         let mut mimics: Vec<(Vec2, Vec2)> = Vec::new();
         let mut crashes: Vec<Vec2> = Vec::new();
+        let mut rams: Vec<(Vec2, Vec2)> = Vec::new();
         let mut ailing: Vec<(usize, f32)> = Vec::new();
         let mut moves: Vec<Move> = Vec::new();
         let mut pillars: Vec<Vec2> = Vec::new();
@@ -3131,7 +3132,12 @@ impl World {
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
             let pace: f32 = paces.around(enemy);
-            let intent: Intent = enemy.step(dt * pace, target, &self.arena, &self.flow);
+            let before: Vec2 = enemy.pos;
+            let mut intent: Intent = enemy.step(dt * pace, target, &self.arena, &self.flow);
+            if let Some(&dome) = domes.iter().find(|&&dome: &&(Vec2, f32)| enemy.ram_dome(before, dome)) {
+                rams.push((dome.0, enemy.pos));
+                intent.crashed = true;
+            }
             enemy.linger(dt, &paces);
             summons.extend(intent.summons);
             sniped |= enemy.kind == EnemyKind::Gazer && !intent.shots.is_empty();
@@ -3247,6 +3253,9 @@ impl World {
             if let Some(attack) = struck {
                 self.land_move(id, pos, attack);
             }
+        }
+        for (center, pos) in rams {
+            self.rammed_dome(center, pos);
         }
         for pos in crashes {
             self.fx.add_shake(16.0);

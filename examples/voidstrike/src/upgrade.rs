@@ -641,12 +641,9 @@ impl Upgrade {
                 Group::Arsenal(WeaponType::Tongue),
             )
             .or(Upgrade::Barbed),
-            Upgrade::SecondBite => Info::new(
-                "SECOND BITE",
-                "THE MAW STAYS OPEN LONGER",
-                1,
-                Group::Ability(Ship::Lamprey),
-            ),
+            Upgrade::SecondBite => {
+                Info::new("SECOND BITE", "THE MAW STAYS OPEN LONGER", 1, Group::Ability(Ship::Lamprey))
+            }
             Upgrade::Numbing => {
                 Info::new("NUMBING", "THE MAW STUNS WHAT IT SUCKS IN", 1, Group::Ability(Ship::Lamprey))
             }

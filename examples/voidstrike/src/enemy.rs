@@ -1237,6 +1237,22 @@ impl Enemy {
         }
     }
 
+    /// Has a boss that rams from `before` into a dome at `center`, `reach` across,
+    /// stop on its rim and reel from it as from a rock; whether it did.
+    pub fn ram_dome(&mut self, before: Vec2, (center, reach): (Vec2, f32)) -> bool {
+        let rim: f32 = reach + self.kind.stats().size / 2.0;
+        let rushing: bool = self.kind.is_boss() && matches!(self.mode, Mode::Rush(_));
+        if !rushing || (before - center).length() < rim || (self.pos - center).length() >= rim {
+            return false;
+        }
+        let out: Vec2 = (before - center).normalise();
+        self.pos = center + out * rim;
+        self.mode = Mode::Roam;
+        self.dizzy = DIZZY_TIME;
+        self.vel = Vec2::ZERO;
+        true
+    }
+
     fn step_fuse(&mut self, dt: f32, in_reach: bool) {
         if self.kind == EnemyKind::Burster && self.fuse.is_none() && in_reach {
             self.fuse = Some(FUSE_TIME);

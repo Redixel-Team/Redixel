@@ -890,39 +890,6 @@ fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
         canvas.line(at(angle, 0.93), at(angle, 1.0), PIXEL, color.with_alpha(0.7 * strength));
         canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
     }
-
-    let struck: f32 = world.fx.parried(dome.pos);
-    let tall: f32 = dome.reach * (0.3 + 0.04 * struck);
-    let shield = |x: f32, y: f32| -> Vec2 { dome.pos + Vec2::new(x, y) * tall };
-    let outline: [Vec2; 5] = [
-        shield(-0.7, -0.8),
-        shield(0.7, -0.8),
-        shield(0.7, 0.05),
-        shield(0.0, 0.9),
-        shield(-0.7, 0.05),
-    ];
-    let glow: Color = color
-        .lerp(Color::WHITE, struck)
-        .with_alpha((0.1 + 0.5 * struck) * strength);
-    canvas.wedge([outline[0], outline[1], outline[3]], glow.with_alpha(glow.a * 0.35));
-    for k in 0..outline.len() {
-        canvas.line(outline[k], outline[(k + 1) % outline.len()], 2.0 * PIXEL, glow);
-    }
-    canvas.line(shield(0.0, -0.8), shield(0.0, 0.9), PIXEL, glow);
-
-    let worn: f32 = 1.0 - (dome.timer / dome.life).clamp(0.0, 1.0);
-    let cracks: usize = ((worn - 0.35).max(0.0) * 12.0) as usize;
-    let seed: f32 = dome.pos.x * 0.37 + dome.pos.y * 0.71;
-    for k in 0..cracks.min(8) {
-        let mut angle: f32 = TAU * crate::effects::wobble(seed, k as f32);
-        let mut from: Vec2 = at(angle, 1.0);
-        for step in 1..4 {
-            angle += (crate::effects::wobble(seed, k as f32 * 7.0 + step as f32) - 0.5) * 0.35;
-            let to: Vec2 = at(angle, 1.0 - 0.09 * step as f32);
-            canvas.line(from, to, PIXEL, Color::WHITE.with_alpha(0.55 * strength));
-            from = to;
-        }
-    }
 }
 
 /// Draws the lights under the ships: warnings, explosions and auras.

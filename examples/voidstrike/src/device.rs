@@ -415,6 +415,17 @@ impl World {
         landing
     }
 
+    /// Has the dome at `center` take a boss ramming it at `from`.
+    pub(crate) fn rammed_dome(&mut self, center: Vec2, from: Vec2) {
+        if let Some(index) = self
+            .devices
+            .iter()
+            .position(|d: &Device| d.kind == DeviceKind::Dome && d.pos == center)
+        {
+            self.wear_dome(index, from, DOME_HEAVY);
+        }
+    }
+
     fn step_dome(&mut self, dome: &mut Device, dt: f32) {
         let owner: &Player = &self.players[dome.owner];
         let holds = |relic: Relic| -> bool { owner.loadout.holds(relic) };
@@ -1154,5 +1165,27 @@ mod tests {
             assert_eq!(world.arena.confine(boss.pos, boss.kind.stats().size / 2.0), boss.pos);
             assert!(boss.dizzy > 0.0 && world.players[0].health == world.players[0].loadout.max_health());
         }
+    }
+
+    #[test]
+    fn a_boss_ramming_a_dome_stops_on_its_rim_reeling_and_wears_it() {
+        let mut world: World = aboard(Ship::Sentinel, &[], None);
+        world.invoke(0);
+        let ship: Vec2 = world.players[0].pos;
+        add_enemy(&mut world, EnemyKind::Reaper, ship + Vec2::X * 400.0);
+        let reaper: &mut Enemy = world.enemies.last_mut().unwrap();
+        reaper.aim = -Vec2::X;
+        reaper.mode = crate::enemy::Mode::Rush(1.0);
+        let full: f32 = world.devices[0].timer;
+        let mut stopped: bool = false;
+        for _ in 0..40 {
+            world.step(DT, &PlayerInput::default());
+            let boss: &Enemy = world.enemies.last().unwrap();
+            let dome: &Device = &world.devices[0];
+            assert!((boss.pos - dome.pos).length() >= dome.reach + boss.kind.stats().size / 2.0 - 1.0);
+            stopped |= boss.dizzy > 0.0;
+        }
+        assert!(stopped && world.devices[0].timer < full - 40.0 * DT - 0.5);
+        assert_eq!(world.players[0].health, world.players[0].loadout.max_health());
     }
 }

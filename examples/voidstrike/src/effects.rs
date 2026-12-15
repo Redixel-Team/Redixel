@@ -914,15 +914,6 @@ impl Effects {
         }
     }
 
-    /// How hard the dome at `pos` was struck lately, from 0 to 1, fading.
-    pub fn parried(&self, pos: Vec2) -> f32 {
-        self.parries
-            .iter()
-            .filter(|p: &&Parry| (p.pos - pos).length() < 1.0)
-            .map(|p: &Parry| p.strength * p.life / PARRY_LIFE)
-            .fold(0.0, f32::max)
-    }
-
     /// Leaves a glowing cut `width` across from `from` to `to`, where a lance went
     /// through rock: white hot at first, cooling through yellow, orange and red,
     /// then closing up from its sides.
@@ -1401,7 +1392,7 @@ impl Effects {
 
 /// A number from 0 to 1 that looks random but is always the same for the same
 /// `seed` and `k`.
-pub fn wobble(seed: f32, k: f32) -> f32 {
+fn wobble(seed: f32, k: f32) -> f32 {
     ((seed * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs()
 }
 

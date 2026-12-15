@@ -52,6 +52,10 @@ pub const MAX_EGGS: u32 = 4;
 /// much of a hit it takes while flying and while reeling.
 const REAPER_RUSH: f32 = 0.6;
 const DIZZY_TIME: f32 = 3.0;
+
+/// How long a boss thrown back off a dome flies for, and how high it goes.
+const BOUNCE_TIME: f32 = 0.55;
+pub const BOUNCE_HEIGHT: f32 = 60.0;
 /// How long a reaper winds up before ramming, before ramming again, and how fast
 /// it rams; how long it still turns towards its target once on its way; and how
 /// often it only pretends to, once it is at its fiercest.
@@ -515,6 +519,7 @@ pub struct Intent {
     pub heals:   bool,
     pub eggs:    u32,
     pub crashed: bool,
+    pub landed:  bool,
     pub mimics:  bool,
     pub volleys: Vec<(Vec2, Vec2)>,
     pub seekers: Vec<Vec2>,
@@ -587,6 +592,8 @@ impl Ailment {
 /// - `guard`: what keeps a boss from being hurt just so, if one thing does.
 /// - `wards`: how many pylons or eggs protect it.
 /// - `dizzy`: how much longer a reaper reels for.
+/// - `bounce`: how much longer a boss thrown back off a dome is in the air, and
+///   `hop` from and to where it flies.
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
@@ -625,6 +632,8 @@ pub struct Enemy {
     pub guard:             Option<Guard>,
     pub wards:             u32,
     pub dizzy:             f32,
+    pub bounce:            f32,
+    hop:                   (Vec2, Vec2),
     pub turn:              f32,
     pub beam_rest:         f32,
     pub deflect_rest:      f32,
@@ -689,6 +698,8 @@ impl Enemy {
             guard: kind.guard(),
             wards: 0,
             dizzy: 0.0,
+            bounce: 0.0,
+            hop: (pos, pos),
             turn: rng.unit() * TAU,
             beam_rest: 2.0 * BEAM_WARNING,
             deflect_rest: 0.0,
@@ -909,7 +920,27 @@ impl Enemy {
     /// Whether it is out of reach of shots and ships: up in the air leaping, or
     /// down in the void diving.
     pub fn airborne(&self) -> bool {
-        self.cast.is_some_and(|c: Cast| c.airborne() || c.submerged())
+        self.bounce > 0.0 || self.cast.is_some_and(|c: Cast| c.airborne() || c.submerged())
+    }
+
+    /// Throws it back up off a dome, to come down at `to` and reel for `daze`
+    /// once it does.
+    pub fn throw_back(&mut self, to: Vec2, daze: f32) {
+        self.hop = (self.pos, to);
+        self.bounce = BOUNCE_TIME;
+        self.cast = None;
+        self.mode = Mode::Roam;
+        self.dizzy = self.dizzy.max(daze);
+    }
+
+    /// How high it flies, thrown back off a dome.
+    pub fn bounce_height(&self) -> f32 {
+        let flown: f32 = 1.0 - self.bounce / BOUNCE_TIME;
+        if self.bounce > 0.0 {
+            BOUNCE_HEIGHT * 4.0 * flown * (1.0 - flown)
+        } else {
+            0.0
+        }
     }
 
     /// Where the jets of plasma of a boss spinning them come out and point:
@@ -1110,6 +1141,14 @@ impl Enemy {
         let distance: f32 = to_target.length();
         let clear: bool = self.kind.is_boss() || arena.clear_path(self.pos, target, stats.size);
         let mut intent: Intent = Intent::default();
+        if self.bounce > 0.0 {
+            self.bounce = (self.bounce - dt).max(0.0);
+            let flown: f32 = 1.0 - self.bounce / BOUNCE_TIME;
+            self.pos = self.hop.0.lerp(self.hop.1, flown * (2.0 - flown));
+            self.vel = Vec2::ZERO;
+            intent.landed = self.bounce == 0.0;
+            return intent;
+        }
 
         self.flash = (self.flash - dt).max(0.0);
         self.burn = (self.burn - dt).max(0.0);
@@ -1238,16 +1277,15 @@ impl Enemy {
     }
 
     /// Has an enemy that rams from `before` into a dome at `center`, `reach`
-    /// across, stop on its rim, a boss reeling from it as from a rock; whether it
-    /// did.
+    /// across, stop short of its rim, a boss reeling from it as from a rock;
+    /// whether it did.
     pub fn ram_dome(&mut self, before: Vec2, (center, reach): (Vec2, f32)) -> bool {
         let rim: f32 = reach + self.kind.stats().size / 2.0;
         let rushing: bool = matches!(self.mode, Mode::Rush(_));
         if !rushing || (before - center).length() < rim || (self.pos - center).length() >= rim {
             return false;
         }
-        let out: Vec2 = (before - center).normalise();
-        self.pos = center + out * rim;
+        self.pos = before;
         self.mode = Mode::Roam;
         self.vel = Vec2::ZERO;
         if self.kind.is_boss() {

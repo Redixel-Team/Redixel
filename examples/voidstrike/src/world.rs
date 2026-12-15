@@ -3129,6 +3129,7 @@ impl World {
         let mut mimics: Vec<(Vec2, Vec2)> = Vec::new();
         let mut crashes: Vec<Vec2> = Vec::new();
         let mut rams: Vec<(Vec2, Vec2, bool)> = Vec::new();
+        let mut landings: Vec<Vec2> = Vec::new();
         let mut ailing: Vec<(usize, f32)> = Vec::new();
         let mut moves: Vec<Move> = Vec::new();
         let mut pillars: Vec<Vec2> = Vec::new();
@@ -3153,6 +3154,16 @@ impl World {
             if let Some(&dome) = domes.iter().find(|&&dome: &&(Vec2, f32)| enemy.ram_dome(before, dome)) {
                 rams.push((dome.0, enemy.pos, enemy.kind.is_boss()));
                 intent.crashed |= enemy.kind.is_boss();
+            }
+            if intent.struck == Some(Attack::Slam)
+                && domes
+                    .iter()
+                    .any(|&(at, reach): &(Vec2, f32)| (enemy.pos - at).length() < reach)
+            {
+                intent.shots.clear();
+            }
+            if intent.landed {
+                landings.push(enemy.pos);
             }
             enemy.linger(dt, &paces);
             summons.extend(intent.summons);
@@ -3272,6 +3283,11 @@ impl World {
         }
         for (center, pos, boss) in rams {
             self.rammed_dome(center, pos, boss);
+        }
+        for pos in landings {
+            self.fx.add_shake(8.0);
+            self.fx.spawn_ring(pos, 90.0, DUST);
+            self.burst(pos, (200, 190, 180), 24, 240.0, 0.5, 7.0);
         }
         for pos in crashes {
             self.fx.add_shake(16.0);

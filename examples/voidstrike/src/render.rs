@@ -477,11 +477,11 @@ fn draw_serpent(canvas: &mut Canvas, art: &Art, enemy: &Enemy, time: f32) {
     }
 }
 
-/// Draws a boss leaping: high up and drawn bigger the higher it is, over a
-/// shadow on the ground that shrinks as it rises.
-fn draw_leap(canvas: &mut Canvas, enemy: &Enemy, (sprite, tint): (&Sprite, Color), cast: Cast) {
+/// Draws a boss leaping, or thrown back off a dome, `height` up: drawn bigger the
+/// higher it is, over a shadow on the ground that shrinks as it rises.
+fn draw_leap(canvas: &mut Canvas, enemy: &Enemy, (sprite, tint): (&Sprite, Color), height: f32) {
     let size: f32 = enemy.kind.stats().size;
-    let up: f32 = cast.height() / LEAP_HEIGHT;
+    let up: f32 = height / LEAP_HEIGHT;
     let ground: Vec2 = enemy.pos + Vec2::Y * (size * 0.3);
     canvas.disc(
         ground,
@@ -489,7 +489,7 @@ fn draw_leap(canvas: &mut Canvas, enemy: &Enemy, (sprite, tint): (&Sprite, Color
         Color::rgba(0.0, 0.0, 0.0, 0.5 - 0.25 * up),
     );
     let grown: f32 = if up > 0.35 { 2.0 } else { 1.0 };
-    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - cast.height());
+    let feet: Vec2 = enemy.pos + Vec2::Y * (sprite.size.y / 2.0 - height);
     canvas.image(sprite, feet - Vec2::Y * (sprite.size.y * grown / 2.0), grown, tint);
 }
 
@@ -1446,7 +1446,8 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, (enemy, clocks): (&
         }
     }
     match enemy.cast.filter(|_: &Cast| leaping) {
-        Some(cast) => draw_leap(canvas, enemy, (sprite, tint), cast),
+        Some(cast) => draw_leap(canvas, enemy, (sprite, tint), cast.height()),
+        None if enemy.bounce > 0.0 => draw_leap(canvas, enemy, (sprite, tint), enemy.bounce_height()),
         None => canvas.image(sprite, enemy.pos + shiver, 1.0, tint),
     }
 

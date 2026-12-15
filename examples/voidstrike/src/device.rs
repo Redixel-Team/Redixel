@@ -393,9 +393,9 @@ impl World {
         pos + out * (reach + CLOUD_RADIUS * 0.5)
     }
 
-    /// Bounces a boss coming down at `pos` on a dome off it: it lands just past
-    /// its rim, as clear of walls as it can, reeling, and the dome takes the blow.
-    /// Where it lands.
+    /// Bounces a boss coming down at `pos` on a dome off it: it is thrown back up
+    /// to land just past its rim, as clear of walls as it can, and reel. Where the
+    /// blow falls.
     pub(crate) fn repel(&mut self, id: u32, pos: Vec2) -> Vec2 {
         let Some(dome) = self.dome_over(pos) else { return pos };
         let Some(index) = self.enemies.iter().position(|e: &Enemy| e.id == id) else {
@@ -418,10 +418,8 @@ impl World {
         let color: Rgb = self.ship_color(self.devices[dome].owner);
         self.fx
             .spawn_parry(center, reach, angle_to(center, pos), DOME_HEAVY, color);
-        let boss: &mut Enemy = &mut self.enemies[index];
-        boss.pos = landing;
-        boss.dizzy = boss.dizzy.max(DOME_DAZE);
-        landing
+        self.enemies[index].throw_back(landing, DOME_DAZE);
+        pos
     }
 
     /// Has the dome at `center` take an enemy, a boss or not, ramming it at
@@ -1170,6 +1168,17 @@ mod tests {
             add_enemy(&mut world, EnemyKind::Reaper, spot + Vec2::X * 20.0);
             let id: u32 = world.enemies.last().unwrap().id;
             world.land_move(id, spot + Vec2::X * 20.0, crate::boss::Attack::Slam);
+            let mut heights: Vec<f32> = Vec::new();
+            for _ in 0..40 {
+                world.step(DT, &PlayerInput::default());
+                let boss: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.id == id).unwrap();
+                heights.push(boss.bounce_height());
+            }
+            let top: f32 = heights.iter().copied().fold(0.0, f32::max);
+            assert!(
+                top > 0.0 && heights.last() == Some(&0.0),
+                "{spot:?}: it flies up and comes down"
+            );
             let boss: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.id == id).unwrap();
             let dome: &Device = world
                 .devices

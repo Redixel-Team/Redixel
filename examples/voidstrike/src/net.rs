@@ -286,6 +286,7 @@ pub struct EnemyState {
     pub guard:      Option<Guard>,
     pub wards:      u32,
     pub dizzy:      f32,
+    pub bounce:     f32,
     pub turn:       f32,
     pub beam_rest:  f32,
     pub cast:       Option<crate::boss::Cast>,
@@ -356,6 +357,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         guard:      e.guard,
         wards:      e.wards,
         dizzy:      e.dizzy,
+        bounce:     e.bounce,
         turn:       e.turn,
         beam_rest:  e.beam_rest,
         cast:       e.cast,
@@ -394,6 +396,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.guard = state.guard;
     enemy.wards = state.wards;
     enemy.dizzy = state.dizzy;
+    enemy.bounce = state.bounce;
     enemy.turn = state.turn;
     enemy.beam_rest = state.beam_rest;
     enemy.cast = state.cast;

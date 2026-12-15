@@ -380,10 +380,6 @@ fn draw_parry(canvas: &mut Canvas, parry: &Parry) {
 const SCAR_LIFE: f32 = 3.0;
 const MOST_SCARS: usize = 400;
 const RIPPLE_RADIUS: f32 = 26.0;
-/// How far through its heat, from white to dark, a cut starts out, and how long,
-/// as a share of its life, its glow takes to come up.
-const SCAR_FIRST: f32 = 0.2;
-const SCAR_KINDLE: f32 = 0.15;
 
 /// A glowing cut a lance left through rock.
 struct Scar {
@@ -420,32 +416,24 @@ fn draw_scar(canvas: &mut Canvas, art: &Art, scar: &Scar) {
     let age: f32 = 1.0 - scar.life / SCAR_LIFE;
     let closing: f32 = ((age - 0.45) / 0.55).clamp(0.0, 1.0);
     let open: f32 = 1.0 - closing * closing * (3.0 - 2.0 * closing);
-    let tone: Color = heat(SCAR_FIRST + (1.0 - SCAR_FIRST) * age);
-    let kindled: f32 = (age / SCAR_KINDLE).min(1.0);
+    let tone: Color = heat(age);
     let seed: f32 = scar.from.x * 0.37 + scar.from.y * 0.71;
     let along: Vec2 = scar.to - scar.from;
     let side: Vec2 = Vec2::new(-along.y, along.x).normalise();
     let middle: Vec2 = scar.from.lerp(scar.to, 0.5);
 
     let swell: f32 = 0.8 + 0.4 * wobble(seed, 1.0);
-    canvas.sized(
-        &art.glow,
-        middle,
-        scar.width * 2.6 * swell,
-        tone.with_alpha(0.16 * kindled * (1.0 - age)),
-    );
+    canvas.sized(&art.glow, middle, scar.width * 3.4 * swell, tone.with_alpha(0.3 * (1.0 - age)));
 
     let ragged = |k: f32| -> Vec2 { side * ((wobble(seed, k) - 0.5) * scar.width * 0.35 * open) };
     let kink: Vec2 = middle + ragged(2.0);
     for (k, (a, b)) in [(scar.from, kink), (kink, scar.to)].into_iter().enumerate() {
-        let wide: f32 = scar.width * open * (0.45 + 0.4 * wobble(seed, 3.0 + k as f32)) * (0.5 + 0.5 * kindled);
-        let alpha: f32 = (0.35 + 0.5 * kindled) * (1.0 - age * 0.6);
-        canvas.line(a, b, wide.max(PIXEL * open), tone.with_alpha(alpha));
+        let wide: f32 = scar.width * open * (0.45 + 0.4 * wobble(seed, 3.0 + k as f32));
+        canvas.line(a, b, wide.max(PIXEL * open), tone.with_alpha(0.9 * (1.0 - age * 0.6)));
     }
-    if age < 0.15 {
-        let core: Color = Color::WHITE.with_alpha(0.3 * (1.0 - age / 0.15));
-        canvas.line(scar.from, kink, PIXEL, core);
-        canvas.line(kink, scar.to, PIXEL, core);
+    if age < 0.3 {
+        canvas.line(scar.from, kink, PIXEL, Color::WHITE.with_alpha(1.0 - age / 0.3));
+        canvas.line(kink, scar.to, PIXEL, Color::WHITE.with_alpha(1.0 - age / 0.3));
     }
     if age < 0.6 {
         for k in 0..2 {

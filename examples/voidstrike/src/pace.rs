@@ -157,10 +157,13 @@ impl Paces {
     }
 }
 
-/// Lets what a beam's light was held back ease off, but to no less than it is
-/// held back now: all of it the same share at once, the most held back by
-/// `CATCH_UP` a second, so the whole beam straightens out together, each piece
-/// drawn a little towards those beside it so its bends round off as it does.
+/// Moves what a beam's light was held back towards how long it is held back now.
+/// Where that is longer, it grows by no more than `dt`, as light can only fall
+/// behind as fast as time goes by, so a field sliding onto a beam bends it bit by
+/// bit. Where it is shorter, it eases off, all of it the same share at once, the
+/// most held back by `CATCH_UP` a second, so the whole beam straightens out
+/// together, each piece drawn a little towards those beside it so its bends
+/// round off as it does.
 pub fn catch_up(kept: &mut Vec<f32>, now: &[f32], dt: f32) {
     let was: Vec<f32> = std::mem::take(kept);
     let at = |k: usize| -> f32 { was.get(k.min(was.len().saturating_sub(1))).copied().unwrap_or(0.0) };
@@ -176,8 +179,12 @@ pub fn catch_up(kept: &mut Vec<f32>, now: &[f32], dt: f32) {
         .enumerate()
         .map(|(k, late): (usize, &f32)| {
             let around: f32 = if k == 0 { 0.0 } else { (at(k - 1) + at(k + 1)) / 2.0 };
-            let rounded: f32 = at(k) + (around - at(k)) * pull;
-            late.max(rounded * kept_share)
+            let eased: f32 = (at(k) + (around - at(k)) * pull) * kept_share;
+            if *late > eased {
+                late.min(at(k).max(eased) + dt)
+            } else {
+                eased
+            }
         })
         .collect();
 }
@@ -540,8 +547,10 @@ mod tests {
         let field: Paces = Paces(vec![(Vec2::X * 400.0, 150.0, false, 10.0)]);
         let aim = |late: f32| -> f32 { -0.5 * late };
         let mut kept: Vec<f32> = Vec::new();
-        let first: Vec<f32> = field.lateness(Vec2::ZERO, 1000.0, aim, &kept);
-        catch_up(&mut kept, &first, 1.0 / 60.0);
+        for _ in 0..120 {
+            let now: Vec<f32> = field.lateness(Vec2::ZERO, 1000.0, aim, &kept);
+            catch_up(&mut kept, &now, 1.0 / 60.0);
+        }
         let held: f32 = kept[kept.len() - 1];
         assert!(held > 0.1);
 
@@ -558,19 +567,40 @@ mod tests {
     }
 
     #[test]
+    fn a_field_sliding_onto_a_beam_bends_it_no_faster_than_time_goes_by() {
+        let aim = |late: f32| -> f32 { -0.5 * late };
+        let mut kept: Vec<f32> = Vec::new();
+        let away: Paces = Paces(vec![(Vec2::new(400.0, 600.0), 150.0, false, 10.0)]);
+        let now: Vec<f32> = away.lateness(Vec2::ZERO, 1000.0, aim, &kept);
+        catch_up(&mut kept, &now, 1.0 / 60.0);
+        assert!(kept.iter().all(|k: &f32| *k == 0.0));
+
+        let onto: Paces = Paces(vec![(Vec2::X * 400.0, 150.0, false, 10.0)]);
+        for step in 1..=6 {
+            let now: Vec<f32> = onto.lateness(Vec2::ZERO, 1000.0, aim, &kept);
+            catch_up(&mut kept, &now, 1.0 / 60.0);
+            let most: f32 = kept.iter().copied().fold(0.0, f32::max);
+            assert!(most <= step as f32 / 60.0 + 1e-4, "{most} after {step}");
+        }
+    }
+
+    #[test]
     fn a_bent_beam_straightens_out_all_along_it_at_once() {
         let field: Paces = Paces(vec![(Vec2::X * 400.0, 150.0, false, 10.0)]);
         let aim = |late: f32| -> f32 { -0.5 * late };
         let mut kept: Vec<f32> = Vec::new();
-        let first: Vec<f32> = field.lateness(Vec2::ZERO, 1000.0, aim, &kept);
-        catch_up(&mut kept, &first, 1.0 / 60.0);
+        for _ in 0..120 {
+            let now: Vec<f32> = field.lateness(Vec2::ZERO, 1000.0, aim, &kept);
+            catch_up(&mut kept, &now, 1.0 / 60.0);
+        }
         let bent: Vec<usize> = (0..kept.len()).filter(|k: &usize| kept[*k] > 0.0).collect();
 
         for _ in 0..30 {
             let before: Vec<f32> = kept.clone();
             catch_up(&mut kept, &vec![0.0; before.len()], 1.0 / 60.0);
-            assert!(kept[kept.len() - 1] > 0.0);
-            assert!(bent.iter().all(|k: &usize| kept[*k] > 0.0 && kept[*k] < before[*k]));
+            let end: usize = kept.len() - 1;
+            assert!(kept[end] > 0.0 && kept[end] < before[end]);
+            assert!(bent.iter().all(|k: &usize| kept[*k] > 0.0));
         }
     }
 }

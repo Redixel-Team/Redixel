@@ -263,7 +263,7 @@ impl World {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         arena::{Arena, center},
@@ -281,7 +281,7 @@ mod tests {
 
     /// Everything there is that hurts a ship.
     #[derive(Debug, Clone, Copy, PartialEq)]
-    enum Danger {
+    pub(crate) enum Danger {
         Touch,
         BossTouch,
         Beam,
@@ -299,7 +299,7 @@ mod tests {
         Hole,
     }
 
-    const DANGERS: [Danger; 17] = [
+    pub(crate) const DANGERS: [Danger; 17] = [
         Danger::Touch,
         Danger::BossTouch,
         Danger::Beam,
@@ -347,7 +347,16 @@ mod tests {
     /// When a ship in the middle of the map is hurt by `danger`, and how badly,
     /// twice if that goes on, in a field held up or without one.
     fn hurt_by(danger: Danger, field: bool) -> Vec<(f32, f32)> {
-        let mut world: World = World::sandbox(6, Ship::Chrono);
+        let hits: Vec<(f32, f32)> = exposed(danger, (Ship::Chrono, field), 600).0;
+        assert!(!hits.is_empty(), "{danger:?} never hurt");
+        hits
+    }
+
+    /// When a `ship` in the middle of the map, using its ability or not, is hurt
+    /// by `danger` within `steps`, and how badly, twice if that goes on; and the
+    /// run after.
+    pub(crate) fn exposed(danger: Danger, (ship, field): (Ship, bool), steps: usize) -> (Vec<(f32, f32)>, World) {
+        let mut world: World = World::sandbox(6, ship);
         world.arena = Arena::open();
         world.demo = false;
         plant(&mut world, EnemyKind::Behemoth, Vec2::new(-1200.0, -650.0));
@@ -403,6 +412,7 @@ mod tests {
                 owner:         None,
                 burn:          Burn::Goo,
                 weapon:        None,
+                heavy:         false,
             }),
             Danger::Slammed => world.land_move(0, center(), Attack::Slam),
             Danger::Canister => world.shells.push(Shell {
@@ -429,12 +439,13 @@ mod tests {
 
         let lost: f32 = world.players[0].loadout.max_health() - world.players[0].health;
         let mut hits: Vec<(f32, f32)> = (lost > 0.01).then_some((0.0, lost)).into_iter().collect();
-        for step in 0..600 {
+        for step in 0..steps {
             still(&mut world);
             let full: f32 = world.players[0].health;
             for enemy in world.enemies.iter_mut().skip(1) {
                 let toward: Vec2 = center() - enemy.pos;
                 match danger {
+                    Danger::Beam | Danger::Jet if !enemy.kind.is_boss() => {}
                     Danger::Beam => enemy.turn = toward.y.atan2(toward.x) - enemy.beams()[0],
                     Danger::Jet => {
                         let mut cast: Cast = Cast::new(Attack::Spiral, toward.y.atan2(toward.x));
@@ -454,8 +465,7 @@ mod tests {
                 break;
             }
         }
-        assert!(!hits.is_empty(), "{danger:?} never hurt");
-        hits
+        (hits, world)
     }
 
     #[test]

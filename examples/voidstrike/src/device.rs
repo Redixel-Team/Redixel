@@ -4,8 +4,9 @@
 use redixel::prelude::Vec2;
 
 use crate::{
+    boss::{CLOUD_RADIUS, Cloud},
     combat::spin,
-    common::{BOOST_DELAY, PLAYER_SIZE, Rgb, VENOM_LIMIT, VENOM_TIME, from_angle},
+    common::{BOOST_DELAY, PLAYER_SIZE, Rgb, VENOM_LIMIT, VENOM_TIME, angle_to, from_angle},
     effects::Burn,
     enemy::Enemy,
     relic::Relic,
@@ -102,6 +103,20 @@ const DOME_RETURN: f32 = 3.0;
 const DOME_HEAT: f32 = 55.0;
 const DOME_REPAIR: f32 = 4.0;
 const DOME_SHOCK: f32 = 110.0;
+
+/// How much of a dome's time each blow it takes wears away, in seconds: a shot; a
+/// canister of poison bursting on it; gas pressing on all of its rim for a second;
+/// a blast; a boss's own heavy blow; a beam or a jet leaning on it for a second;
+/// and a wall of fire washing over it.
+const DOME_SHOT: f32 = 0.05;
+const DOME_SHELL: f32 = 0.3;
+const DOME_GAS: f32 = 0.4;
+const DOME_BLAST: f32 = 0.6;
+const DOME_HEAVY: f32 = 1.0;
+pub const DOME_BEAM: f32 = 1.2;
+const DOME_FIRE: f32 = 2.0;
+/// How long a boss that came down on a dome reels from bouncing off it.
+const DOME_DAZE: f32 = 0.6;
 
 /// How far a turret sees and how long it runs, how often and how hard it fires,
 /// and how far from its ship one that follows it lets it get.
@@ -377,6 +392,107 @@ impl World {
         self.devices = devices;
     }
 
+    /// The domes standing: where each is and how far it reaches.
+    pub fn domes(&self) -> Vec<(Vec2, f32)> {
+        self.devices
+            .iter()
+            .filter(|d: &&Device| d.kind == DeviceKind::Dome)
+            .map(|d: &Device| (d.pos, d.reach))
+            .collect()
+    }
+
+    /// Which of the devices, if any, is a dome `pos` is under.
+    pub(crate) fn dome_over(&self, pos: Vec2) -> Option<usize> {
+        self.devices
+            .iter()
+            .position(|d: &Device| d.kind == DeviceKind::Dome && d.covers(pos))
+    }
+
+    /// Has the dome at `index` take a blow coming from `from`, which wears away
+    /// `cost` seconds of it, lighting it up where it struck.
+    pub(crate) fn wear_dome(&mut self, index: usize, from: Vec2, cost: f32) {
+        let color: Rgb = self.ship_color(self.devices[index].owner);
+        let dome: &mut Device = &mut self.devices[index];
+        dome.timer -= cost;
+        let (pos, reach): (Vec2, f32) = (dome.pos, dome.reach);
+        self.fx.spawn_parry(pos, reach, angle_to(pos, from), cost, color);
+    }
+
+    /// Takes a blast for whoever of the ships it reaches is under a dome, wearing
+    /// each such dome down once; the ships it is left to hurt.
+    pub(crate) fn shield_from(&mut self, blast: &Blast) -> Vec<usize> {
+        let mut worn: Vec<usize> = Vec::new();
+        let mut hurt: Vec<usize> = Vec::new();
+        for pilot in 0..self.players.len() {
+            if (self.players[pilot].pos - blast.pos).length() >= blast.radius {
+                continue;
+            }
+            match self.dome_over(self.players[pilot].pos) {
+                Some(dome) if !worn.contains(&dome) => worn.push(dome),
+                Some(_) => {}
+                None => hurt.push(pilot),
+            }
+        }
+        let cost: f32 = if blast.heavy { DOME_HEAVY } else { DOME_BLAST };
+        for dome in worn {
+            self.wear_dome(dome, blast.pos, cost);
+        }
+        hurt
+    }
+
+    /// Takes a wall of fire washing over a dome, wearing it down; whether one did.
+    pub(crate) fn shelter_from_fire(&mut self, pos: Vec2, from: Vec2) -> bool {
+        let Some(dome) = self.dome_over(pos) else { return false };
+        self.wear_dome(dome, from, DOME_FIRE);
+        true
+    }
+
+    /// Bursts a canister of poison that would land at `to` under a dome on its rim
+    /// instead, wearing it down, so the gas stays outside; where it bursts.
+    pub(crate) fn burst_on_dome(&mut self, from: Vec2, to: Vec2) -> Vec2 {
+        let Some(dome) = self.dome_over(to) else { return to };
+        let (pos, reach): (Vec2, f32) = (self.devices[dome].pos, self.devices[dome].reach);
+        self.wear_dome(dome, from, DOME_SHELL);
+        let out: Vec2 = (to - pos).normalise();
+        let out: Vec2 = if out == Vec2::ZERO {
+            (from - pos).normalise()
+        } else {
+            out
+        };
+        pos + out * (reach + CLOUD_RADIUS * 0.5)
+    }
+
+    /// Bounces a boss coming down at `pos` on a dome off it: it lands just past
+    /// its rim, as clear of walls as it can, reeling, and the dome takes the blow.
+    /// Where it lands.
+    pub(crate) fn repel(&mut self, id: u32, pos: Vec2) -> Vec2 {
+        let Some(dome) = self.dome_over(pos) else { return pos };
+        let Some(index) = self.enemies.iter().position(|e: &Enemy| e.id == id) else {
+            return pos;
+        };
+        let (center, reach): (Vec2, f32) = (self.devices[dome].pos, self.devices[dome].reach);
+        let size: f32 = self.enemies[index].kind.stats().size;
+        let out: Vec2 = (pos - center).normalise();
+        let out: Vec2 = if out == Vec2::ZERO {
+            from_angle(self.enemies[index].turn)
+        } else {
+            out
+        };
+        let landing: Vec2 = self.arena.confine(center + out * (reach + size * 0.6), size / 2.0);
+        let landing: Vec2 = if (landing - center).length() < reach {
+            self.arena.confine(center - out * (reach + size * 0.6), size / 2.0)
+        } else {
+            landing
+        };
+        let color: Rgb = self.ship_color(self.devices[dome].owner);
+        self.fx
+            .spawn_parry(center, reach, angle_to(center, pos), DOME_HEAVY, color);
+        let boss: &mut Enemy = &mut self.enemies[index];
+        boss.pos = landing;
+        boss.dizzy = boss.dizzy.max(DOME_DAZE);
+        landing
+    }
+
     fn step_dome(&mut self, dome: &mut Device, dt: f32) {
         let owner: &Player = &self.players[dome.owner];
         let holds = |relic: Relic| -> bool { owner.loadout.holds(relic) };
@@ -396,6 +512,7 @@ impl World {
                 continue;
             }
             stopped.push(bullet.pos);
+            dome.timer -= DOME_SHOT;
             if returns {
                 bullet.friendly = true;
                 bullet.owner = dome.owner;
@@ -408,8 +525,19 @@ impl World {
         }
         for spot in stopped {
             self.burst(spot, color, 4, 140.0, 0.25, 4.0);
+            self.fx
+                .spawn_parry(dome.pos, dome.reach, angle_to(dome.pos, spot), DOME_SHOT, color);
             self.cue(Cue::Blocked);
         }
+        let pressing: f32 = self
+            .clouds
+            .iter()
+            .map(|c: &Cloud| {
+                let over: f32 = c.radius + dome.reach - (c.pos - dome.pos).length();
+                (over / (2.0 * c.radius.min(dome.reach))).clamp(0.0, 1.0)
+            })
+            .fold(0.0, f32::max);
+        dome.timer -= DOME_GAS * pressing * dt;
 
         let heat: f32 = DOME_HEAT * self.might(dome.owner) * dt;
         let mut dealt: f32 = 0.0;
@@ -621,10 +749,50 @@ impl World {
                 owner: Some(pilot),
                 burn: Burn::Fire,
                 weapon: None,
+                heavy: false,
             }),
             None => self.burst(device.pos, color, 12, 160.0, 0.4, 5.0),
         }
     }
+}
+
+/// `path` as far as the rim of the first dome in `domes` it comes to from outside,
+/// and which of them it is, if it does. What sends it out from `origin`, inside
+/// a dome, sends it out through it; from outside, not even poking into one.
+pub fn stop_at_domes(mut path: Vec<Vec2>, domes: &[(Vec2, f32)], origin: Vec2) -> (Vec<Vec2>, Option<usize>) {
+    let start: Vec2 = path[0];
+    let poked: Option<usize> = domes.iter().position(|&(center, reach): &(Vec2, f32)| {
+        (start - center).length() < reach && (origin - center).length() >= reach
+    });
+    if let Some(index) = poked {
+        return (vec![start, start], Some(index));
+    }
+    for k in 1..path.len() {
+        let (a, b): (Vec2, Vec2) = (path[k - 1], path[k]);
+        let mut first: Option<(f32, usize)> = None;
+        for (index, &(center, reach)) in domes.iter().enumerate() {
+            if (origin - center).length() < reach {
+                continue;
+            }
+            let (along, from): (Vec2, Vec2) = (b - a, a - center);
+            let (qa, qb, qc): (f32, f32, f32) =
+                (along.dot(along), 2.0 * along.dot(from), from.dot(from) - reach * reach);
+            let sweep: f32 = qb * qb - 4.0 * qa * qc;
+            if qa <= 0.0 || sweep < 0.0 {
+                continue;
+            }
+            let t: f32 = (-qb - sweep.sqrt()) / (2.0 * qa);
+            if (0.0..=1.0).contains(&t) && first.is_none_or(|f: (f32, usize)| t < f.0) {
+                first = Some((t, index));
+            }
+        }
+        if let Some((t, index)) = first {
+            path.truncate(k);
+            path.push(a + (b - a) * t);
+            return (path, Some(index));
+        }
+    }
+    (path, None)
 }
 
 #[cfg(test)]
@@ -1057,6 +1225,64 @@ mod tests {
             assert_eq!(copy.devices.len(), 1);
             assert_eq!(copy.devices[0].kind, world.devices[0].kind);
             assert!((copy.devices[0].reach - world.devices[0].reach).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn a_dome_takes_every_shot_and_blow_for_who_is_under_it_and_wears_down_doing_so() {
+        use crate::pace::tests::{DANGERS, Danger, exposed};
+
+        for danger in DANGERS {
+            let (hits, world): (Vec<(f32, f32)>, World) = exposed(danger, (Ship::Sentinel, true), 90);
+            let passes: bool = matches!(danger, Danger::Touch | Danger::BossTouch | Danger::Hole);
+            assert_eq!(hits.is_empty(), !passes, "{danger:?}: {hits:?}");
+            let dome: Option<&Device> = world.devices.iter().find(|d: &&Device| d.kind == DeviceKind::Dome);
+            if !passes {
+                let worn: bool = dome.is_none_or(|d: &Device| d.timer < d.life - 90.0 * DT - 1e-3);
+                assert!(worn, "{danger:?} left the dome as it was");
+            }
+        }
+    }
+
+    #[test]
+    fn energy_only_comes_back_once_the_dome_is_down() {
+        let mut world: World = aboard(Ship::Sentinel, &[], None);
+        world.invoke(0);
+        let spent: f32 = world.players[0].energy;
+        assert!(world.devices.iter().any(|d: &Device| d.kind == DeviceKind::Dome));
+        for _ in 0..120 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert_eq!(world.players[0].energy, spent);
+        world.devices.clear();
+        for _ in 0..200 {
+            world.step(DT, &PlayerInput::default());
+        }
+        assert!(world.players[0].energy > spent);
+    }
+
+    #[test]
+    fn a_boss_coming_down_on_a_dome_bounces_off_it_onto_the_map_reeling() {
+        for spot in [
+            center(),
+            Vec2::new(150.0, 150.0),
+            crate::common::ARENA_SIZE - Vec2::splat(150.0),
+        ] {
+            let mut world: World = aboard(Ship::Sentinel, &[], None);
+            world.players[0].pos = spot;
+            world.invoke(0);
+            add_enemy(&mut world, EnemyKind::Reaper, spot + Vec2::X * 20.0);
+            let id: u32 = world.enemies.last().unwrap().id;
+            world.land_move(id, spot + Vec2::X * 20.0, crate::boss::Attack::Slam);
+            let boss: &Enemy = world.enemies.iter().find(|e: &&Enemy| e.id == id).unwrap();
+            let dome: &Device = world
+                .devices
+                .iter()
+                .find(|d: &&Device| d.kind == DeviceKind::Dome)
+                .unwrap();
+            assert!(!dome.covers(boss.pos), "{spot:?}: {:?}", boss.pos);
+            assert_eq!(world.arena.confine(boss.pos, boss.kind.stats().size / 2.0), boss.pos);
+            assert!(boss.dizzy > 0.0 && world.players[0].health == world.players[0].loadout.max_health());
         }
     }
 }

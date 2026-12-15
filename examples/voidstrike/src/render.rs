@@ -163,7 +163,12 @@ pub fn draw_world(
         draw_enemy(world, canvas, art, (husk, clocks));
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), 1.0);
+        draw_cloud(
+            canvas,
+            cloud,
+            (clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), &clocks.domes),
+            1.0,
+        );
     }
     for shell in &world.shells {
         draw_shell(canvas, shell);
@@ -202,7 +207,12 @@ pub fn draw_world(
     }
     world.fx.draw_matter(canvas);
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), SMOG_OVER);
+        draw_cloud(
+            canvas,
+            cloud,
+            (clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), &clocks.domes),
+            SMOG_OVER,
+        );
     }
     let murk: f32 = smothered(world, world.players[me].pos);
     if murk > 0.0 {
@@ -255,7 +265,7 @@ pub fn draw_world(
     }
     draw_sweeps(world, canvas, art, (view, visible));
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
-        draw_jets(canvas, art, boss, (&paces, clocks.enemy(boss, world.time)));
+        draw_jets(canvas, art, boss, (&paces, &world.domes(), clocks.enemy(boss, world.time)));
     }
     draw_weather(canvas, place.weather, view, visible, world.time);
     if world.fx.glare() > 0.0 {
@@ -306,7 +316,7 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
 /// Draws the jets of plasma a boss spins, as its beams are: the way each will
 /// go blinking while it gives warning, then each a bright beam with a glow at
 /// its nozzle and where it ends.
-fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, (paces, time): (&Paces, f32)) {
+fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, (paces, domes, time): (&Paces, &[(Vec2, f32)], f32)) {
     let Some(cast) = boss
         .cast
         .filter(|c: &Cast| matches!(c.attack, Attack::Spiral | Attack::Breath))
@@ -314,7 +324,7 @@ fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, (paces, time): (&Pace
         return;
     };
     let color: Color = opaque(boss.kind.stats().color);
-    for ((nozzle, angle), path) in boss.jets().into_iter().zip(boss.jet_paths(paces)) {
+    for ((nozzle, angle), path) in boss.jets().into_iter().zip(boss.jet_paths(paces, domes)) {
         if !cast.active {
             let blink: f32 = if (time * 14.0).fract() < 0.5 { 0.25 } else { 0.6 };
             canvas.line(nozzle, nozzle + from_angle(angle) * JET_LENGTH, PIXEL, color.with_alpha(blink));
@@ -531,7 +541,7 @@ fn smothered(world: &World, ship: Vec2) -> f32 {
 /// its canister burst, drifting around inside it, thinning out at the end.
 /// `thick` is how much of it shows: all of it, edge and all, under the ships,
 /// and a thinner layer of it over them.
-fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32, thick: f32) {
+fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, (time, domes): (f32, &[(Vec2, f32, f32)]), thick: f32) {
     const PUFFS: usize = 16;
     const SWELL: f32 = 0.7;
     let fade: f32 = (cloud.life / 0.8).min(1.0);
@@ -542,7 +552,7 @@ fn draw_cloud(canvas: &mut Canvas, cloud: &Cloud, time: f32, thick: f32) {
         let angle: f32 = own * TAU + time * (0.3 + 0.2 * own.fract());
         let away: f32 = radius * (0.2 + 0.7 * (own * 1.7).fract());
         let size: f32 = radius * (0.25 + 0.15 * (own * 2.3).fract());
-        let pos: Vec2 = cloud.pos + from_angle(angle) * away;
+        let pos: Vec2 = shoved(cloud.pos + from_angle(angle) * away, size, domes);
         crate::effects::draw_puff(
             canvas,
             (pos, size * 0.85),
@@ -649,6 +659,7 @@ pub struct Clocks {
     own:    Vec<(Key, f32)>,
     motes:  Vec<(u32, f32, Vec<f32>)>,
     specks: Vec<f32>,
+    domes:  Vec<(Vec2, f32, f32)>,
 }
 
 impl Clocks {
@@ -687,6 +698,7 @@ impl Clocks {
 
         self.step_motes(world, &paces);
         self.step_specks(world, &paces, dt);
+        self.step_domes(world, dt);
     }
 
     fn cloud(cloud: &Cloud) -> Key {
@@ -739,6 +751,30 @@ impl Clocks {
         self.motes = next;
     }
 
+    /// Has the domes standing rise to push gas away, and those gone let it back
+    /// little by little: where each is, how far it reaches and how far up it is.
+    fn step_domes(&mut self, world: &World, dt: f32) {
+        let mut next: Vec<(Vec2, f32, f32)> = Vec::new();
+        for (pos, reach) in world.domes() {
+            let was: f32 = self
+                .domes
+                .iter()
+                .find(|d: &&(Vec2, f32, f32)| (d.0 - pos).length() < DOME_MATCH)
+                .map_or(0.0, |d: &(Vec2, f32, f32)| d.2);
+            next.push((pos, reach, (was + dt / DOME_RISE).min(1.0)));
+        }
+        for &(pos, reach, up) in &self.domes {
+            if !next
+                .iter()
+                .any(|d: &(Vec2, f32, f32)| (d.0 - pos).length() < DOME_MATCH)
+                && up > dt / DOME_FALL
+            {
+                next.push((pos, reach, up - dt / DOME_FALL));
+            }
+        }
+        self.domes = next;
+    }
+
     /// Moves every speck a black hole draws in on by `dt`.
     fn step_specks(&mut self, world: &World, paces: &Paces, dt: f32) {
         let Some(hole) = world.hole else {
@@ -775,6 +811,30 @@ fn speck(i: usize, fallen: f32) -> (Vec2, f32) {
     let fallen: f32 = (fallen + own).fract();
     let away: f32 = HOLE_CORE + HOLE_REACH * (1.0 - fallen).powi(2);
     (from_angle(own * TAU * 5.0 + fallen * 4.5) * away, fallen)
+}
+
+/// How far a dome may have moved since the last frame to be the same one, how
+/// long it takes to push gas away once up, and to let it back once down.
+const DOME_MATCH: f32 = 8.0;
+const DOME_RISE: f32 = 0.25;
+const DOME_FALL: f32 = 1.0;
+
+/// Where a puff of gas `size` across at `pos` is pushed to by the domes that are
+/// up, out to their rims, and swirling along them, as far as each is up.
+fn shoved(pos: Vec2, size: f32, domes: &[(Vec2, f32, f32)]) -> Vec2 {
+    domes
+        .iter()
+        .fold(pos, |pos: Vec2, &(center, reach, up): &(Vec2, f32, f32)| {
+            let gap: Vec2 = pos - center;
+            let edge: f32 = reach + size * 0.4;
+            let far: f32 = gap.length();
+            if far >= edge {
+                return pos;
+            }
+            let out: Vec2 = if far > 1e-3 { gap / far } else { Vec2::X };
+            let swirl: Vec2 = Vec2::new(-out.y, out.x) * ((edge - far) * 0.3);
+            pos + (out * (edge - far) + swirl) * up
+        })
 }
 
 /// Where grain `i` of a pull's dust is once it has come `fallen` falls: how far
@@ -825,6 +885,39 @@ fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
         canvas.line(at(angle, 0.93), at(angle, 1.0), PIXEL, color.with_alpha(0.7 * strength));
         canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
     }
+
+    let struck: f32 = world.fx.parried(dome.pos);
+    let tall: f32 = dome.reach * (0.3 + 0.04 * struck);
+    let shield = |x: f32, y: f32| -> Vec2 { dome.pos + Vec2::new(x, y) * tall };
+    let outline: [Vec2; 5] = [
+        shield(-0.7, -0.8),
+        shield(0.7, -0.8),
+        shield(0.7, 0.05),
+        shield(0.0, 0.9),
+        shield(-0.7, 0.05),
+    ];
+    let glow: Color = color
+        .lerp(Color::WHITE, struck)
+        .with_alpha((0.1 + 0.5 * struck) * strength);
+    canvas.wedge([outline[0], outline[1], outline[3]], glow.with_alpha(glow.a * 0.35));
+    for k in 0..outline.len() {
+        canvas.line(outline[k], outline[(k + 1) % outline.len()], 2.0 * PIXEL, glow);
+    }
+    canvas.line(shield(0.0, -0.8), shield(0.0, 0.9), PIXEL, glow);
+
+    let worn: f32 = 1.0 - (dome.timer / dome.life).clamp(0.0, 1.0);
+    let cracks: usize = ((worn - 0.35).max(0.0) * 12.0) as usize;
+    let seed: f32 = dome.pos.x * 0.37 + dome.pos.y * 0.71;
+    for k in 0..cracks.min(8) {
+        let mut angle: f32 = TAU * crate::effects::wobble(seed, k as f32);
+        let mut from: Vec2 = at(angle, 1.0);
+        for step in 1..4 {
+            angle += (crate::effects::wobble(seed, k as f32 * 7.0 + step as f32) - 0.5) * 0.35;
+            let to: Vec2 = at(angle, 1.0 - 0.09 * step as f32);
+            canvas.line(from, to, PIXEL, Color::WHITE.with_alpha(0.55 * strength));
+            from = to;
+        }
+    }
 }
 
 /// Draws the lights under the ships: warnings, explosions and auras.
@@ -865,7 +958,7 @@ fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
-        draw_armor(canvas, enemy, (&world.paces(), clocks.enemy(enemy, world.time)));
+        draw_armor(canvas, enemy, (&world.paces(), &world.domes(), clocks.enemy(enemy, world.time)));
     }
     canvas.blend(Blend::Alpha);
 }
@@ -1250,7 +1343,7 @@ fn draw_wards(world: &World, canvas: &mut Canvas, boss: &Enemy) {
 }
 
 /// Draws a boss's armor, with its gap, and the beams it sweeps the map with.
-fn draw_armor(canvas: &mut Canvas, boss: &Enemy, (paces, time): (&Paces, f32)) {
+fn draw_armor(canvas: &mut Canvas, boss: &Enemy, (paces, domes, time): (&Paces, &[(Vec2, f32)], f32)) {
     const PLATES: usize = 56;
 
     if boss.mirrored() {
@@ -1281,7 +1374,7 @@ fn draw_armor(canvas: &mut Canvas, boss: &Enemy, (paces, time): (&Paces, f32)) {
         canvas.square(boss.pos + dir * radius, 6.0 * PIXEL, Color::WHITE);
     }
 
-    for (beam, path) in boss.beams().iter().zip(boss.beam_paths(paces, radius)) {
+    for (beam, path) in boss.beams().iter().zip(boss.beam_paths(paces, domes, radius)) {
         let dir: Vec2 = from_angle(boss.turn + beam);
         let (from, to): (Vec2, Vec2) = (boss.pos + dir * radius, boss.pos + dir * BEAM_LENGTH);
         if boss.beam_rest <= 0.0 {

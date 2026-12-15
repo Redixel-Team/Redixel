@@ -273,6 +273,13 @@ pub enum Fx {
         amount: f32,
         crit:   bool,
     },
+    Parry {
+        pos:   [f32; 2],
+        reach: f32,
+        angle: f32,
+        cost:  f32,
+        color: Rgb,
+    },
     Scar {
         from:  [f32; 2],
         to:    [f32; 2],
@@ -312,6 +319,41 @@ pub enum Fx {
 
 /// How close to a ship what is made keeps time with it.
 const OURS: f32 = 48.0;
+
+/// How long the rim of a dome glows where it was struck, how many such glows
+/// there are at most, and how much of a dome's time a blow takes to light it up
+/// all the way.
+const PARRY_LIFE: f32 = 0.45;
+const MOST_PARRIES: usize = 60;
+const PARRY_FULL: f32 = 1.0;
+
+/// Where a dome was struck: its middle, how far it reaches, which way the blow
+/// came from, how hard it was, from 0 to 1, and how much longer it glows.
+struct Parry {
+    pos:      Vec2,
+    reach:    f32,
+    angle:    f32,
+    strength: f32,
+    life:     f32,
+    color:    Color,
+}
+
+/// Draws the plates of a dome's rim lighting up where it was struck, brightest
+/// at the blow and fading along the rim, the more of them the harder it was.
+fn draw_parry(canvas: &mut Canvas, parry: &Parry) {
+    let left: f32 = parry.life / PARRY_LIFE;
+    let plates: i32 = 1 + (parry.strength * 5.0) as i32;
+    for k in -plates..=plates {
+        let near: f32 = 1.0 - k.abs() as f32 / (plates + 1) as f32;
+        let angle: f32 = parry.angle + k as f32 * 0.11;
+        let (a, b): (Vec2, Vec2) = (
+            parry.pos + from_angle(angle - 0.045) * parry.reach,
+            parry.pos + from_angle(angle + 0.045) * parry.reach,
+        );
+        let tone: Color = parry.color.lerp(Color::WHITE, near * left);
+        canvas.line(a, b, 3.0 * PIXEL, tone.with_alpha(near * left));
+    }
+}
 
 /// How long a lance's cut through rock glows for, how many there are at most, and
 /// how far a wall ripples out where a shot slips through it.
@@ -436,6 +478,7 @@ pub struct Effects {
     beams:            Vec<Beam>,
     strikes:          Vec<SkyBolt>,
     scars:            Vec<Scar>,
+    parries:          Vec<Parry>,
     waves:            Vec<Wave>,
     popups:           Vec<Popup>,
     numbers:          Vec<Number>,
@@ -503,6 +546,13 @@ impl Effects {
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
                 Fx::Number { id, pos, amount, crit } => self.spawn_number(id, at(pos), amount, crit),
+                Fx::Parry {
+                    pos,
+                    reach,
+                    angle,
+                    cost,
+                    color,
+                } => self.spawn_parry(at(pos), reach, angle, cost, color),
                 Fx::Scar { from, to, width } => self.spawn_scar(at(from), at(to), width),
                 Fx::Ripple { pos, along, color } => self.spawn_ripple(at(pos), at(along), color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
@@ -829,6 +879,50 @@ impl Effects {
         }
     }
 
+    /// Lights up the rim of the dome at `pos`, `reach` across, where a blow came at
+    /// it from, along `angle`: the plates there flare, sparks run along the rim
+    /// both ways, more the more of the dome's time it cost, and the dome's emblem
+    /// pulses.
+    pub fn spawn_parry(&mut self, pos: Vec2, reach: f32, angle: f32, cost: f32, color: Rgb) {
+        self.note(Fx::Parry {
+            pos: [pos.x, pos.y],
+            reach,
+            angle,
+            cost,
+            color,
+        });
+        let strength: f32 = (cost / PARRY_FULL).clamp(0.15, 1.0);
+        self.parries.push(Parry {
+            pos,
+            reach,
+            angle,
+            strength,
+            life: PARRY_LIFE,
+            color: opaque(color),
+        });
+        let rim: Vec2 = pos + from_angle(angle) * reach;
+        let sparks: usize = (2.0 + 10.0 * strength) as usize;
+        for k in 0..sparks {
+            let side: f32 = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let along: Vec2 = from_angle(angle + side * FRAC_PI_2);
+            let speed: f32 = 120.0 + 260.0 * strength * wobble(angle, k as f32);
+            self.spawn_spark(rim, along * speed, lighter(color), 0.3 + 0.2 * strength, 3.0);
+        }
+        if strength > 0.5 {
+            self.spawn_ring(pos, reach * 1.08, color);
+            self.add_shake(6.0 * strength);
+        }
+    }
+
+    /// How hard the dome at `pos` was struck lately, from 0 to 1, fading.
+    pub fn parried(&self, pos: Vec2) -> f32 {
+        self.parries
+            .iter()
+            .filter(|p: &&Parry| (p.pos - pos).length() < 1.0)
+            .map(|p: &Parry| p.strength * p.life / PARRY_LIFE)
+            .fold(0.0, f32::max)
+    }
+
     /// Leaves a glowing cut `width` across from `from` to `to`, where a lance went
     /// through rock: white hot at first, cooling through yellow, orange and red,
     /// then closing up from its sides.
@@ -1123,6 +1217,12 @@ impl Effects {
         }
         self.strikes.retain(|s: &SkyBolt| s.life > 0.0);
 
+        for parry in &mut self.parries {
+            parry.life -= dt;
+        }
+        self.parries.retain(|p: &Parry| p.life > 0.0);
+        cap(&mut self.parries, MOST_PARRIES);
+
         for scar in &mut self.scars {
             let dt: f32 = slowed(scar.keeps, scar.from.lerp(scar.to, 0.5));
             scar.life -= dt;
@@ -1159,6 +1259,9 @@ impl Effects {
         self.draw_strikes(canvas, art);
         for scar in &self.scars {
             draw_scar(canvas, art, scar);
+        }
+        for parry in &self.parries {
+            draw_parry(canvas, parry);
         }
         for wave in &self.waves {
             draw_wave(canvas, art, wave);
@@ -1298,7 +1401,7 @@ impl Effects {
 
 /// A number from 0 to 1 that looks random but is always the same for the same
 /// `seed` and `k`.
-fn wobble(seed: f32, k: f32) -> f32 {
+pub fn wobble(seed: f32, k: f32) -> f32 {
     ((seed * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs()
 }
 

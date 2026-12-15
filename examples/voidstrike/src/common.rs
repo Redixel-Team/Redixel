@@ -204,6 +204,12 @@ pub fn from_angle(angle: f32) -> Vec2 {
     Vec2::new(angle.cos(), angle.sin())
 }
 
+/// Which way `to` is from `from`, in radians.
+pub fn angle_to(from: Vec2, to: Vec2) -> f32 {
+    let gap: Vec2 = to - from;
+    gap.y.atan2(gap.x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

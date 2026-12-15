@@ -16,7 +16,7 @@ use crate::{
         WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, distance_to_segment, from_angle, squares_overlap,
     },
     deck::{self, Card, Tier},
-    device::Device,
+    device::{DOME_BEAM, Device, DeviceKind},
     effects::{Burn, Effects, ParticleProps, Size},
     enemy::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
@@ -658,7 +658,8 @@ pub struct Revival {
 }
 
 /// An explosion, the ship it is credited to if it is any's and the weapon that
-/// set it off if one did, and what it is made of.
+/// set it off if one did, what it is made of, and whether it is a boss's own
+/// heavy blow, which wears a dome down more.
 pub struct Blast {
     pub pos:           Vec2,
     pub radius:        f32,
@@ -668,6 +669,7 @@ pub struct Blast {
     pub owner:         Option<usize>,
     pub burn:          Burn,
     pub weapon:        Option<WeaponType>,
+    pub heavy:         bool,
 }
 
 /// Somewhere about to be hit, by the `strike` it is. `lead` is how long the
@@ -1884,6 +1886,7 @@ impl World {
                 owner:         None,
                 burn:          Burn::Meteor,
                 weapon:        None,
+                heavy:         false,
             });
         }
     }
@@ -2003,6 +2006,7 @@ impl World {
             owner:         None,
             burn:          Burn::Fire,
             weapon:        None,
+            heavy:         false,
         });
     }
 
@@ -2060,6 +2064,7 @@ impl World {
                 owner: None,
                 burn,
                 weapon: None,
+                heavy: hazard.strike == Strike::Rift,
             });
         }
     }
@@ -2635,6 +2640,13 @@ impl World {
             Ship::Sentinel | Ship::Engineer | Ship::Lamprey => {}
         }
 
+        if self
+            .devices
+            .iter()
+            .any(|d: &Device| d.kind == DeviceKind::Dome && d.owner == pilot)
+        {
+            self.players[pilot].energy_delay = BOOST_DELAY;
+        }
         self.players[pilot].energy_delay -= dt;
         if self.players[pilot].energy_delay <= 0.0 {
             self.players[pilot].energy =
@@ -2798,6 +2810,7 @@ impl World {
                 owner: Some(pilot),
                 burn: Burn::Fire,
                 weapon: None,
+                heavy: false,
             });
         }
     }
@@ -3001,6 +3014,7 @@ impl World {
                 owner:         Some(decoy.owner),
                 burn:          Burn::Fire,
                 weapon:        None,
+                heavy:         false,
             });
         }
     }
@@ -3078,6 +3092,7 @@ impl World {
         let beacon: Option<Vec2> = self.beacon.as_ref().map(|b: &Beacon| b.pos);
         let mut contact: Vec<(f32, f32)> = vec![(0.0, 1.0); self.players.len()];
         let paces: Paces = self.paces();
+        let domes: Vec<(Vec2, f32)> = self.domes();
         let mut summons: Vec<EnemyKind> = Vec::new();
         let mut healers: Vec<Vec2> = Vec::new();
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
@@ -3182,7 +3197,7 @@ impl World {
                 if exposed && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
                     contact[pilot] = worst(contact[pilot], (stats.contact, pace));
                 }
-                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, &paces) {
+                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, (&paces, &domes)) {
                     contact[pilot] = worst(contact[pilot], (BEAM_DAMAGE, paces.at_big(pos)));
                 }
             }
@@ -3387,6 +3402,11 @@ impl World {
 
     /// Has a boss's move `attack` land, the boss `id` being at `pos`.
     pub(crate) fn land_move(&mut self, id: u32, pos: Vec2, attack: Attack) {
+        let pos: Vec2 = if matches!(attack, Attack::Slam | Attack::Dive) {
+            self.repel(id, pos)
+        } else {
+            pos
+        };
         match attack {
             Attack::Miasma => {
                 let phase: u32 = self
@@ -3443,6 +3463,7 @@ impl World {
                     owner: None,
                     burn: Burn::Fire,
                     weapon: None,
+                    heavy: true,
                 });
             }
             Attack::Dive => {
@@ -3455,6 +3476,7 @@ impl World {
                     owner: None,
                     burn: Burn::Goo,
                     weapon: None,
+                    heavy: true,
                 });
                 self.fx
                     .spawn_ring(pos, SURFACE_BLAST * 1.6, EnemyKind::Leviathan.stats().color);
@@ -3476,6 +3498,7 @@ impl World {
                         owner:         None,
                         burn:          Burn::Goo,
                         weapon:        None,
+                        heavy:         true,
                     });
                     self.fx
                         .spawn_ring(tail, LASH_BLAST * 1.4, EnemyKind::Leviathan.stats().color);
@@ -3495,10 +3518,19 @@ impl World {
 
     /// Has a boss come down at `pos`, on whatever ship is there.
     pub(crate) fn slam(&mut self, pos: Vec2) {
-        for pilot in 0..self.players.len() {
-            if (self.players[pilot].pos - pos).length() < SLAM_RADIUS {
-                self.hurt_player(pilot, SLAM_DAMAGE);
-            }
+        let blow: Blast = Blast {
+            pos,
+            radius: SLAM_RADIUS,
+            enemy_damage: 0.0,
+            player_damage: SLAM_DAMAGE,
+            color: DUST,
+            owner: None,
+            burn: Burn::Dust,
+            weapon: None,
+            heavy: true,
+        };
+        for pilot in self.shield_from(&blow) {
+            self.hurt_player(pilot, SLAM_DAMAGE);
         }
         let (reach, life): (f32, f32) = SLAM_WAVE;
         self.fx.spawn_wave(pos, SLAM_RADIUS * reach, life, DUST);
@@ -3568,13 +3600,14 @@ impl World {
         }
         let landed: Vec<Shell> = self.shells.extract_if(.., |s: &mut Shell| s.left <= 0.0).collect();
         for shell in landed {
+            let at: Vec2 = self.burst_on_dome(shell.from, shell.to);
             self.clouds.push(Cloud {
-                pos:    shell.to,
+                pos:    at,
                 radius: CLOUD_RADIUS,
                 life:   CLOUD_LIFE,
                 anchor: u32::MAX,
             });
-            self.blow_up(shell.to, Size::Medium, Burn::Goo, SMOG_COLOR);
+            self.blow_up(at, Size::Medium, Burn::Goo, SMOG_COLOR);
         }
         for cloud in &mut self.clouds {
             cloud.life -= dt;
@@ -3586,16 +3619,28 @@ impl World {
         self.clouds.retain(|c: &Cloud| c.life > 0.0);
         for pilot in 0..self.players.len() {
             let ship: Vec2 = self.players[pilot].pos;
-            if self.clouds.iter().any(|c: &Cloud| (c.pos - ship).length() < c.radius) {
+            let gassed: bool = self.clouds.iter().any(|c: &Cloud| (c.pos - ship).length() < c.radius);
+            if gassed && self.dome_over(ship).is_none() {
                 self.scorch(pilot, CLOUD_HIT, paces.at_big(ship));
             }
         }
 
         self.step_sweeps(dt);
+        let domes: Vec<(Vec2, f32)> = self.domes();
+        let leaning: Vec<(usize, Vec2)> = self
+            .enemies
+            .iter()
+            .flat_map(|e: &Enemy| e.leaning_on_domes(&paces, &domes))
+            .collect();
+        for (dome, at) in leaning {
+            if let Some(index) = self.dome_over(domes[dome].0) {
+                self.wear_dome(index, at, DOME_BEAM * dt);
+            }
+        }
         let jets: Vec<Vec<Vec2>> = self
             .enemies
             .iter()
-            .flat_map(|e: &Enemy| e.jet_paths(&paces))
+            .flat_map(|e: &Enemy| e.jet_paths(&paces, &domes))
             .filter(|path: &Vec<Vec2>| path[0] != path[path.len() - 1])
             .collect();
         for pilot in 0..self.players.len() {
@@ -3625,7 +3670,7 @@ impl World {
                 let ship: Vec2 = self.players[pilot].pos;
                 let passing: bool = (*reach..next).contains(&(ship - *from).length());
                 let safe: bool = self.zones.iter().any(|z: &Vec2| (*z - ship).length() < ZONE_RADIUS);
-                if passing && !safe {
+                if passing && !safe && !self.shelter_from_fire(ship, *from) {
                     self.hurt_player(pilot, CATACLYSM_DAMAGE);
                     self.blow_up(ship, Size::Medium, Burn::Fire, (255, 120, 40));
                 }
@@ -3759,8 +3804,8 @@ impl World {
         if let Some(owner) = blast.owner {
             self.credit(owner, blast.weapon, blasted);
         }
-        for pilot in 0..self.players.len() {
-            if (self.players[pilot].pos - blast.pos).length() < blast.radius {
+        if blast.player_damage > 0.0 {
+            for pilot in self.shield_from(blast) {
                 self.hurt_player(pilot, blast.player_damage);
             }
         }
@@ -3893,6 +3938,7 @@ impl World {
                 owner:         None,
                 burn:          Burn::Flare,
                 weapon:        None,
+                heavy:         false,
             }),
             EnemyKind::Amoeba => {
                 for i in 0..3 {
@@ -3914,6 +3960,7 @@ impl World {
                     owner:         Some(slayer),
                     burn:          Burn::Fire,
                     weapon:        None,
+                    heavy:         false,
                 })
             }
             _ => {}
@@ -4006,10 +4053,10 @@ fn worst(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
 }
 
 /// Whether one of `enemy`'s beams is on `pos`.
-fn swept(enemy: &Enemy, pos: Vec2, paces: &Paces) -> bool {
+fn swept(enemy: &Enemy, pos: Vec2, (paces, domes): (&Paces, &[(Vec2, f32)])) -> bool {
     let reach: f32 = (BEAM_WIDTH + PLAYER_SIZE) / 2.0;
     enemy
-        .beam_paths(paces, 0.0)
+        .beam_paths(paces, domes, 0.0)
         .iter()
         .any(|path: &Vec<Vec2>| near_path(pos, path, reach))
 }
@@ -6088,8 +6135,8 @@ pub mod tests {
         add_enemy(&mut world, EnemyKind::Warden, Vec2::new(900.0, 700.0));
         let boss: &Enemy = &world.enemies[0];
         let at = |angle: f32| -> Vec2 { boss.pos + from_angle(boss.turn + angle) * 400.0 };
-        assert!(swept(boss, at(std::f32::consts::PI), &Paces::default()));
-        assert!(!swept(boss, at(0.0), &Paces::default()) && !swept(boss, at(1.5), &Paces::default()));
+        assert!(swept(boss, at(std::f32::consts::PI), (&Paces::default(), &[])));
+        assert!(!swept(boss, at(0.0), (&Paces::default(), &[])) && !swept(boss, at(1.5), (&Paces::default(), &[])));
     }
 
     #[test]

@@ -1170,6 +1170,7 @@ impl World {
                         owner: None,
                         burn: Burn::Goo,
                         weapon: None,
+                        heavy: false,
                     });
                 } else {
                     damage_taken[pilot] = damage_taken[pilot].max(bullet.damage);
@@ -1434,6 +1435,7 @@ impl World {
                     owner:         Some(bullet.owner),
                     burn:          Burn::Fire,
                     weapon:        Some(bullet.weapon),
+                    heavy:         false,
                 });
             }
             if let Some(split) = bullet.split {

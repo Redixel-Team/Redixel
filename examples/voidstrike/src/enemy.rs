@@ -9,6 +9,7 @@ use crate::{
         BEAM_LENGTH, BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE,
         PACE_GROWTH, PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
     },
+    device::stop_at_domes,
     pace::{Paces, catch_up},
 };
 
@@ -939,11 +940,31 @@ impl Enemy {
         }
     }
 
-    /// The way each of its jets goes, bent where it goes through a field.
-    pub fn jet_paths(&self, paces: &Paces) -> Vec<Vec<Vec2>> {
+    /// The way each of its jets goes, bent where it goes through a field, as far
+    /// as the first dome in its way.
+    pub fn jet_paths(&self, paces: &Paces, domes: &[(Vec2, f32)]) -> Vec<Vec<Vec2>> {
         let beams: usize = self.beams().len();
         (0..self.jet_count())
-            .map(|i: usize| self.line_path(paces, beams + i, 0.0))
+            .map(|i: usize| self.line_path((paces, domes), beams + i, 0.0).0)
+            .collect()
+    }
+
+    /// Where each of its beams and jets that is on leans on a dome, which of
+    /// `domes` it is, and where on its rim.
+    pub fn leaning_on_domes(&self, paces: &Paces, domes: &[(Vec2, f32)]) -> Vec<(usize, Vec2)> {
+        let beams: usize = if self.beam_rest <= 0.0 { self.beams().len() } else { 0 };
+        let jets: usize = if self.cast.is_some_and(|c: Cast| c.active) {
+            self.jet_count()
+        } else {
+            0
+        };
+        let all: usize = self.beams().len();
+        (0..beams)
+            .chain(all..all + jets)
+            .filter_map(|k: usize| {
+                let (path, dome): (Vec<Vec2>, Option<usize>) = self.line_path((paces, domes), k, 0.0);
+                dome.map(|dome: usize| (dome, path[path.len() - 1]))
+            })
             .collect()
     }
 
@@ -967,11 +988,13 @@ impl Enemy {
         }
     }
 
-    /// The way its line `k` goes from `start` away out to its end.
-    fn line_path(&self, paces: &Paces, k: usize, start: f32) -> Vec<Vec2> {
+    /// The way its line `k` goes from `start` away out to its end, or to the first
+    /// dome in its way, and which of `domes` that is.
+    fn line_path(&self, (paces, domes): (&Paces, &[(Vec2, f32)]), k: usize, start: f32) -> (Vec<Vec2>, Option<usize>) {
         let ((from, length), pace): ((Vec2, f32), f32) = (self.line(k), paces.around(self));
         let kept: &[f32] = self.bends.get(k).map_or(&[], |b: &Vec<f32>| b.as_slice());
-        Paces::path(from, (start, length), |late: f32| self.line_angle(k, late, pace), kept)
+        let path: Vec<Vec2> = Paces::path(from, (start, length), |late: f32| self.line_angle(k, late, pace), kept);
+        stop_at_domes(path, domes, self.pos)
     }
 
     /// Bends each of its beams and jets as far as the fields they go through hold
@@ -997,10 +1020,10 @@ impl Enemy {
     }
 
     /// The way each of its beams goes from `start` away out to its end, bent where
-    /// it goes through a field.
-    pub fn beam_paths(&self, paces: &Paces, start: f32) -> Vec<Vec<Vec2>> {
+    /// it goes through a field, as far as the first dome in its way.
+    pub fn beam_paths(&self, paces: &Paces, domes: &[(Vec2, f32)], start: f32) -> Vec<Vec<Vec2>> {
         (0..self.beams().len())
-            .map(|k: usize| self.line_path(paces, k, start))
+            .map(|k: usize| self.line_path((paces, domes), k, start).0)
             .collect()
     }
 

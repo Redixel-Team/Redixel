@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
 
 use redixel_core::{NetworkManager, NoOpNetwork};
 
@@ -108,21 +108,30 @@ impl NetConfig {
 ///
 /// Never fails fatally: a transport that cannot start (e.g. a server whose
 /// socket fails to bind) logs an error and degrades to a [`NoOpNetwork`] so the
-/// game keeps running. Use the backend constructors directly if you need to
-/// handle binding errors explicitly.
+/// game keeps running. Use [`try_build`] to handle that failure instead.
 pub fn build(config: &NetConfig, tickrate: f64) -> Box<dyn NetworkManager> {
+    try_build(config, tickrate).unwrap_or_else(|e: io::Error| {
+        log::error!("Failed to start the network: {e}. Falling back to no-op network.");
+        Box::new(NoOpNetwork)
+    })
+}
+
+/// [`build`], but reporting a transport that cannot start, such as a server
+/// whose port is taken or one asked of a browser, so that a game starting the
+/// network from its own menus can tell the player why it did not.
+pub fn try_build(config: &NetConfig, tickrate: f64) -> io::Result<Box<dyn NetworkManager>> {
     if matches!(config.mode, NetMode::Offline) {
-        return Box::new(NoOpNetwork);
+        return Ok(Box::new(NoOpNetwork));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::webtransport::build(config, tickrate)
+        crate::webtransport::try_build(config, tickrate)
     }
 
     #[cfg(target_arch = "wasm32")]
     {
-        crate::wasm::build(config, tickrate)
+        crate::wasm::try_build(config, tickrate)
     }
 }
 

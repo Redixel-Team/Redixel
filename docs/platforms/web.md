@@ -46,3 +46,29 @@ chromium \
 > Reference: [WebGPU Implementation Status](https://github.com/gpuweb/gpuweb/wiki/Implementation-Status#implementation-status)
 
 > **Note (Wayland):** These flags force XWayland, which can hurt performance. For best results, log into an **Xorg/X11 session** first.
+
+## Fatal errors
+
+An error that stops the engine is logged to the console, and the page hears of it too, so that it can show a message rather than guess from the console. An error while the module starts, before the engine's loop is up, rejects the promise of its initialisation. Any later one, such as no WebGPU or WebGL2 adapter being found, the GPU device being lost or a panic, dispatches a `redixel-fatal` event on `window`, whose `detail` is the message:
+
+```js
+window.addEventListener("redixel-fatal", (event) => showCrash(event.detail));
+await init();
+```
+
+## Stopping and starting again
+
+A page that shows one game after another, rather than one per page, stops each before the next. The module exports `shutdown`, which ends the engine's loop, removes its listeners and gives the GPU back, returning a promise that settles once it has, and `restart`, which starts the engine again afterwards. Initialising a module a second time does not start its engine again, so a game shown again is restarted rather than loaded anew, and its `.wasm` is not downloaded twice:
+
+```js
+const game = await import("./pong.js");
+await game.default();      // starts the engine
+await game.shutdown();     // stops it
+game.restart();            // starts it again
+```
+
+`games_manifest.json` gives each game a `version` that changes with its build, for a page to put in the URLs it loads the game from, so that a new build is not hidden behind a cached one.
+
+## Keeping the screen on
+
+A device left untouched dims its screen, locks and suspends the game. A game that should stay on, such as one being watched or one hosting a match, asks for it with `GameContext::set_keep_screen_on(true)` and turns it off the same way. It is off by default. In the browser it holds a screen wake lock, which the browser lets go of while the tab is hidden and the engine asks for again once it is visible. Browsers without the Screen Wake Lock API, and pages not served over HTTPS or `localhost`, leave the screen as it is.

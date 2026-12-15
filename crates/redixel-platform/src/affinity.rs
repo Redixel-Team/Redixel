@@ -7,12 +7,12 @@
 //! can do its CPU-bound frame work at half speed. Moving the thread elsewhere
 //! once, at startup, removes that.
 
-/// Restricts the calling thread to the CPUs that do not service GPU
-/// interrupts, and returns the CPUs it now runs on.
+/// Removes the CPUs that service GPU interrupts from the calling thread's
+/// current affinity, and returns the CPUs it now runs on.
 ///
 /// Returns `None`, leaving the affinity untouched, when it cannot tell which
-/// CPUs those are, when avoiding them would leave none, or on any platform but
-/// Linux.
+/// CPUs those are, when the thread already avoids them, when avoiding them
+/// would leave none, or on any platform but Linux.
 pub fn keep_current_thread_off_gpu_irq_cpus() -> Option<Vec<usize>> {
     #[cfg(target_os = "linux")]
     {
@@ -37,9 +37,13 @@ mod linux {
             std::fs::read_to_string(format!("/proc/irq/{irq}/effective_affinity_list")).ok()
         });
 
-        let total: usize = std::thread::available_parallelism().ok()?.get();
-        let allowed: Vec<usize> = (0..total).filter(|cpu: &usize| !avoided.contains(cpu)).collect();
-        if avoided.is_empty() || allowed.is_empty() {
+        let current: Vec<usize> = current_cpus()?;
+        let allowed: Vec<usize> = current
+            .iter()
+            .copied()
+            .filter(|cpu: &usize| !avoided.contains(cpu))
+            .collect();
+        if allowed.is_empty() || allowed.len() == current.len() {
             return None;
         }
 
@@ -55,6 +59,24 @@ mod linux {
         };
 
         (result == 0).then_some(allowed)
+    }
+
+    /// The CPUs the calling thread may run on now, so narrowing it never
+    /// reaches outside a mask set from outside, such as by `taskset`.
+    fn current_cpus() -> Option<Vec<usize>> {
+        // SAFETY: `cpu_set_t` is plain data, filled by `sched_getaffinity` for
+        // the calling thread and only read through the libc helpers.
+        unsafe {
+            let mut set: libc::cpu_set_t = std::mem::zeroed();
+            if libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) != 0 {
+                return None;
+            }
+            Some(
+                (0..libc::CPU_SETSIZE as usize)
+                    .filter(|cpu: &usize| libc::CPU_ISSET(*cpu, &set))
+                    .collect(),
+            )
+        }
     }
 
     /// The CPUs servicing the interrupts that `table` (the text of

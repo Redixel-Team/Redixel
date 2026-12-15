@@ -1,7 +1,7 @@
 use std::{
     cell::{Cell, RefCell, RefMut},
     collections::VecDeque,
-    mem,
+    io, mem,
     net::SocketAddr,
     rc::Rc,
 };
@@ -627,27 +627,22 @@ impl NetworkManager for WasmWebTransportClient {
     }
 }
 
-/// Builds the browser WebTransport [`NetworkManager`] for `config`, degrading
-/// to a [`NoOpNetwork`] (with a logged error) on failure. `tickrate` is
-/// unused here (unlike native, a browser can never be `NetMode::Server`, so
-/// there is no welcome frame for this side to embed a tickrate into) but kept
-/// for signature parity with the native backend's `build`.
-pub fn build(config: &NetConfig, _tickrate: f64) -> Box<dyn NetworkManager> {
+/// Starts the browser WebTransport [`NetworkManager`] for `config`, or reports
+/// why it could not: a browser can never be [`NetMode::Server`]. `tickrate` is
+/// unused here, since a browser never sends the welcome frame that carries it,
+/// but kept for signature parity with the native backend.
+pub fn try_build(config: &NetConfig, _tickrate: f64) -> io::Result<Box<dyn NetworkManager>> {
     match &config.mode {
-        NetMode::Server { .. } => {
-            log::error!("WebTransport server mode is not supported in the browser. Falling back to no-op network.");
-            Box::new(NoOpNetwork)
+        NetMode::Server { .. } => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a browser cannot host a WebTransport server",
+        )),
+        NetMode::Client { connect } => {
+            let client: WasmWebTransportClient = WasmWebTransportClient::new(*connect, config)
+                .map_err(|e: JsValue| io::Error::other(format!("{e:?}")))?;
+            log::info!("WebTransport client connecting to {connect}.");
+            Ok(Box::new(client))
         }
-        NetMode::Client { connect } => match WasmWebTransportClient::new(*connect, config) {
-            Ok(client) => {
-                log::info!("WebTransport client connecting to {connect}.");
-                Box::new(client)
-            }
-            Err(e) => {
-                log::error!("Failed to start WebTransport client to {connect}: {e:?}. Falling back to no-op network.");
-                Box::new(NoOpNetwork)
-            }
-        },
-        NetMode::Offline => Box::new(NoOpNetwork),
+        NetMode::Offline => Ok(Box::new(NoOpNetwork)),
     }
 }

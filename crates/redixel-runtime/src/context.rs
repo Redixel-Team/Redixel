@@ -1,5 +1,7 @@
+use std::{collections::HashMap, io::Cursor};
+
 use redixel_core::{
-    Blend, Bloom, FontId, InternalResolution, Layer, RedixelError, TextureFilter, TextureId,
+    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureFilter, TextureId, TextureRegion,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -53,11 +55,32 @@ pub struct TextureRequest {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum AudioCommand {
-    PlaySound { clip: SoundId, volume: f32, pitch: f32 },
-    PlayMusic { clip: SoundId, options: MusicOptions },
-    StopMusic { fade_out: f32 },
+    PlaySound {
+        clip:   SoundId,
+        volume: f32,
+        pitch:  f32,
+    },
+    PlayMusic {
+        clip:    SoundId,
+        options: MusicOptions,
+    },
+    PlayMusicLayers {
+        layers:  Vec<(SoundId, f32)>,
+        options: MusicOptions,
+    },
+    SetMusicLayerVolume {
+        layer:  usize,
+        volume: f32,
+        fade:   f32,
+    },
+    StopMusic {
+        fade_out: f32,
+    },
     SetMasterVolume(f32),
-    SetChannelVolume { channel: AudioChannel, volume: f32 },
+    SetChannelVolume {
+        channel: AudioChannel,
+        volume:  f32,
+    },
 }
 
 /// An audio clip the game asked to load, waiting for the runtime to hand it
@@ -94,10 +117,12 @@ pub struct Context<A: InputAction> {
     fullscreen: bool,
     fullscreen_request: Option<bool>,
     next_texture_id: u32,
+    texture_sizes: HashMap<TextureId, (u32, u32)>,
     next_sound_id: u32,
     volumes: AudioConfig,
     pub(crate) internal_resolution: Option<InternalResolution>,
     pub(crate) bloom: Option<Bloom>,
+    pub(crate) keep_screen_on: bool,
     pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
@@ -132,10 +157,12 @@ impl<A: InputAction> Context<A> {
             fullscreen: false,
             fullscreen_request: None,
             next_texture_id: 0,
+            texture_sizes: HashMap::new(),
             next_sound_id: 0,
             volumes: AudioConfig::default(),
             internal_resolution: None,
             bloom: None,
+            keep_screen_on: false,
             camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
@@ -171,9 +198,22 @@ impl<A: InputAction> Context<A> {
         id
     }
 
+    /// Where `region` lies in `texture`, as UV coordinates. A texture whose size
+    /// is unknown, because it could not be read, draws whole: it shows as the
+    /// missing-texture checkerboard anyway.
+    fn region_uv(&self, texture: TextureId, region: TextureRegion) -> ([f32; 2], [f32; 2]) {
+        match self.texture_sizes.get(&texture) {
+            Some(&(width, height)) => region.uv(width, height),
+            None => ([0.0, 0.0], [1.0, 1.0]),
+        }
+    }
+
     /// Reserves the next handle and queues `bytes` for the runtime to upload.
     fn queue_texture(&mut self, bytes: Vec<u8>, filter: TextureFilter) -> TextureId {
         let id: TextureId = self.reserve_texture_id();
+        if let Some(size) = image_size(&bytes) {
+            self.texture_sizes.insert(id, size);
+        }
 
         self.texture_requests.push(TextureRequest { id, bytes, filter });
         id
@@ -346,9 +386,17 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.network.as_mut()
     }
 
+    fn set_network(&mut self, network: Box<dyn NetworkManager>) {
+        self.network = network;
+    }
+
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) {
         self.internal_resolution = resolution.filter(|r: &InternalResolution| r.width > 0 && r.height > 0);
         self.update_mouse_units();
+    }
+
+    fn set_keep_screen_on(&mut self, on: bool) {
+        self.keep_screen_on = on;
     }
 
     fn surface_width(&self) -> u32 {
@@ -465,6 +513,37 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         self.layers.batch().push_sprite(position, size, texture, tint);
     }
 
+    fn draw_rects(&mut self, rects: &[Rect]) {
+        self.layers.batch().push_rects(rects);
+    }
+
+    fn draw_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
+        self.layers.batch().push_sprites(sprites, texture);
+    }
+
+    fn draw_sprite_region(
+        &mut self,
+        position: Vec2,
+        size: Vec2,
+        texture: TextureId,
+        region: TextureRegion,
+        tint: Color,
+    ) {
+        let (uv_min, uv_max): ([f32; 2], [f32; 2]) = self.region_uv(texture, region);
+        self.layers
+            .batch()
+            .push_sprite_region(position, size, texture, uv_min, uv_max, tint);
+    }
+
+    fn draw_sprite_regions(&mut self, sprites: &[(Rect, TextureRegion)], texture: TextureId) {
+        for (sprite, region) in sprites {
+            let (uv_min, uv_max): ([f32; 2], [f32; 2]) = self.region_uv(texture, *region);
+            self.layers
+                .batch()
+                .push_sprite_region(sprite.position, sprite.size, texture, uv_min, uv_max, sprite.color);
+        }
+    }
+
     fn draw_text(&mut self, font: FontId, text: &str, position: Vec2, size: f32, color: Color) {
         let text: Text<'_> = Text {
             font,
@@ -520,6 +599,24 @@ impl<A: InputAction> GameContext<A> for Context<A> {
         });
     }
 
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions) {
+        self.audio_commands.push(AudioCommand::PlayMusicLayers {
+            layers:  layers
+                .iter()
+                .map(|&(clip, volume): &(SoundId, f32)| (clip, clamp_volume(volume)))
+                .collect(),
+            options: options.clamped(),
+        });
+    }
+
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade_seconds: f32) {
+        self.audio_commands.push(AudioCommand::SetMusicLayerVolume {
+            layer,
+            volume: clamp_volume(volume),
+            fade: clamp_fade(fade_seconds),
+        });
+    }
+
     fn stop_music(&mut self) {
         self.stop_music_fade(0.0);
     }
@@ -554,4 +651,14 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     fn take_error(&mut self) -> Option<RedixelError> {
         self.error.take()
     }
+}
+
+/// The width and height an image says it has in its header, read without
+/// decoding it.
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }

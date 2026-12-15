@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Runtime:** profiling runs are configured through `REDIXEL_PROFILE*` environment variables, with no rebuild; the app writes a JSON report, prints `REDIXEL_PROFILE_DONE` to stderr and exits. See `docs/profiling.md`.
 - **Renderer:** `Renderer::adapter_info` and `Renderer::present_mode`, the mode the surface actually runs with after any fallback.
 - **Tooling:** `tools/profile-compare`, which diffs two profile reports phase by phase and says whether the second run is faster, slower or within noise.
-- **Renderer:** rectangles and sprites draw as GPU instances, 40 bytes per quad expanded into its four corners by `quad.wgsl`, instead of four vertices and six indices built on the CPU. `Batch2d` keeps quads and triangles in submission order.
+- **Renderer:** rectangles and sprites draw as GPU instances, 32 bytes per quad expanded into its four corners by `quad.wgsl`, instead of four vertices and six indices built on the CPU. `Batch2d` keeps quads and triangles in submission order.
 - **Runtime:** `RuntimeConfig::with_event_pump_interval` and `window.event_pump_interval_us`: frames run back to back for up to the interval (500 µs by default on desktop) before window events are dispatched, instead of one event-loop round trip per frame. Ignored on Windows and the web.
 - **Platform:** `affinity::keep_current_thread_off_gpu_irq_cpus`. On Linux the runtime moves the frame thread off the CPUs servicing GPU interrupts (`RuntimeConfig::with_gpu_irq_avoidance`, `renderer.avoid_gpu_irq_cpus`, on by default), which a frame thread could otherwise share for a whole session at half speed.
 - **Tooling:** `FPS_BENCH_QUADS` runs `fps-bench` on a single tier.
@@ -27,13 +27,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `GameContext::set_internal_resolution`: renders the game at a fixed resolution, scaled to the window without distortion. On desktop, the `renderer.internal_*` settings choose the initial one.
 - **Core:** `Blend` and `GameContext::set_blend`: additive blending for fire, lasers and other lights, in 2D and 3D.
 - **Core:** `Bloom` and `GameContext::set_bloom`: makes the brightest parts of the image glow, on the layers the game chooses. Off by default, at no cost.
+- **Core:** `GameContext::draw_rects` and `draw_sprites`, with `Rect`: many rectangles, or many sprites sharing a texture, in one call.
 - **Renderer:** `Renderer::load_texture_rgba` and `Batch2d::push_sprite_region`.
+- **Core:** `TextureRegion`, `GameContext::draw_sprite_region` and `draw_sprite_regions`: draws part of a texture, given in its pixels, so that the images of an atlas or the frames of a spritesheet share one file and one batch. `TextureRegion::grid` cuts a sheet into equal frames, row by row. No texel from outside a region shows at its edges: `quad.wgsl` keeps every sample half a texel inside a quad's UVs.
+- **Renderer:** the native swapchain prefers `Bgra8UnormSrgb`, the byte order compositors use, and the depth buffer is discarded after each pass instead of stored.
 - **Math:** `Mat4::look_at`, `rotate_x`, `rotate_y`, `inverse` and `project_point`.
-- **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom.
+- **Core:** multitouch, with `InputQuery::touches`: every finger on the screen, each with a `TouchId` that is never reused, its position in surface pixels like `mouse_position`, and a `TouchPhase` (started, held, ended or cancelled). A tap that starts and ends between two frames is still seen. One finger at a time acts as the left mouse button, which `InputBind::set_mouse_emulation` can turn off; losing focus cancels every touch.
+- **Core:** `GameContext::set_network`: a game can start hosting, join a server or go back offline from its own menus, after it has started. A client's announced tickrate is adopted as before, and the configured one applies again once the transport announces none.
+- **Core:** `NetworkManager::certificate_hash`: the hash of a server's self-signed certificate, for a game hosting from its menus to hand to players joining from a browser.
+- **Platform:** `launch_parameter`, what a game was launched with: `?name=value` in the URL of its page in a browser, `--name=value` on the command line elsewhere, so that a link can carry the server to join.
+- **Net:** `try_build`, which reports a transport that cannot start, such as a port already taken or a server asked of a browser, instead of falling back to `NoOpNetwork`.
+- **Redixel:** a browser game's module exports `shutdown`, which ends the engine's loop and its listeners and destroys its GPU device, returning a promise that settles once it has, and `restart`, which starts the engine again in the same module. A page can show one game after another with one engine running at a time, without loading any twice.
+- **Tooling:** `builder` gives each game in `games_manifest.json` a `version` that changes with its web build, for a page to load a new build past the cache.
+- **Core:** layered music, with `GameContext::play_music_layers` and `set_music_layer_volume`: clips of the same length start together as the layers of one track and loop in step, while each layer's volume rises or falls over the time asked, without clicks. `play_music` is a track of one layer; the music channel and master volumes, fades and crossfades apply to every layer. Native and web.
+- **Core:** `GameContext::set_keep_screen_on`: keeps the screen from dimming and locking while the game is open, until turned off again. Off by default. It sets `KEEP_SCREEN_ON` on Android, turns off the idle timer on iOS and holds a screen wake lock in the browser, asked for again when the tab becomes visible; it does nothing on desktop. `ScreenAwake` in `redixel-platform` does the work.
+- **Examples:** `sprite` shows the new features: the arrow keys, mouse wheel, Q and E move its 2D camera, L moves the hearts to the interface layer, T shows text, R renders at a low resolution and B turns on lights and bloom. Its last heart beats, drawn a frame at a time out of a spritesheet.
 
 ### Changed
 
-- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend` and `set_bloom` as required methods. Breaking for out-of-tree implementors.
+- **Core:** `GameContext` gains `set_camera_2d`, `set_camera_3d`, `set_layer`, `load_font`, `draw_text`, `measure_text`, `set_internal_resolution`, `set_blend`, `set_bloom`, `set_network`, `play_music_layers`, `set_music_layer_volume`, `draw_sprite_region` and `set_keep_screen_on` as required methods. `AudioManager` gains `play_music_layers` and `set_music_layer_volume` as required methods, and `play_music` becomes a provided one. Breaking for out-of-tree implementors.
 - **Runtime:** 2D draw calls fill `Batch2d`s the runtime hands over to the renderer each frame; `DrawCommand` loses its `Rect`, `Sprite` and `Triangle` variants. Breaking for code matching on them.
 - **Renderer:** `SpriteBatch` is replaced by `Batch2d` (one per layer, in `DrawQueue::layers`), `MeshBatch::new` no longer takes a device, and `Renderer::take_layers` takes over filled batches without copying. Breaking for direct `redixel-renderer` consumers.
 - **Runtime:** `RuntimeConfig` gains public `event_pump_interval` and `avoid_gpu_irq_cpus` fields. Breaking for code that builds it with a struct literal instead of `windowed`/`headless`.
@@ -43,23 +55,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Renderer:** `DrawQueue`, `MeshBatch`, `ShapePipeline`, `TextureRegistry`, `UniformBlock` and `Renderer::draw_queue_mut` exist only on the web, where the renderer is still built on `wgpu`. `MeshBatch::flush` takes the `ShapePipeline`, whose pipelines are now private. `RendererConfig` gains public `present_spin` and `internal_resolution` fields. Breaking for direct `redixel-renderer` consumers.
 - **Tooling:** `fps-bench` measures each round for 2 seconds instead of 300 frames, which at thousands of FPS spanned a couple of display refreshes and swung with any compositor stall. It also reports the p99 frame time and the 1% low (`median_p99_frame_ms`, `median_low_1pct_fps`), and allocations per frame (`allocs_per_frame`, `bytes_per_frame`) instead of per window; `measure_frames` becomes `measure_ms`.
 - **Core:** native builds no longer depend on `wgpu`; the renderer enables `redixel-core`'s `wgpu` feature, and with it the `wgpu` error variants, only on the web.
+- **Redixel:** the Android entry point generated by `entry_point!` no longer keeps the screen on for every game; games ask for it with `GameContext::set_keep_screen_on`. The `pong`, `shooter` and `shooter_mp` examples do.
 
 ### Fixed
 
 - **Renderer:** on the web, a frame the browser skips no longer has its 3D geometry drawn again in the next one.
+- **Platform:** GPU interrupt avoidance narrows the frame thread's CPU affinity instead of replacing it, so it no longer escapes `taskset` or a container's CPU limit.
 - **Runtime:** the FPS in the window title counts every frame of the last second, instead of averaging the last 60 frames, which at thousands of FPS spanned a few milliseconds and swung with any single stall.
 - **Renderer:** the native present thread starts from the frame thread, so it inherits the frame thread's GPU interrupt avoidance instead of running on any CPU.
 - **Renderer:** `wgpu-hal` 30.0.2, whose Vulkan swapchain no longer passes an unreset fence to every image acquire off Windows, which the validation layers reported on every frame.
+- **Runtime:** an error that stops the engine is logged on every platform; the browser and iOS used to lose it without a trace. In a browser the page is also told, of a panic too, through a `redixel-fatal` event on the window carrying the message (`FATAL_EVENT`), so it can tell a fatal error from any other line in the console.
+- **Redixel:** the `ios_main` that `entry_point!` generates installs a logger, writing to standard error, which Xcode's console shows; the engine's log lines went nowhere on iOS.
+- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
+- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
+- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ### Removed
 
 - **Platform:** `WindowManager::process_window_event`, which nothing read. Breaking for direct `redixel-platform` consumers.
-
-### Fixed
-
-- **Input:** keys and mouse buttons held when the window loses focus no longer stay down; they are released, and count again only once pressed anew.
-- **Input:** a touch the system cancels, or one held while a mobile app is suspended, no longer leaves the left mouse button down.
-- **Input:** a key tapped twice within one frame no longer reads as up while it is still held.
 
 ## [0.6.0]
 

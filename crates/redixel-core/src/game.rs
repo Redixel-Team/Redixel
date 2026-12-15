@@ -2,7 +2,7 @@ use redixel_math::{Color, Vec2, Vec3};
 use winit::{event::MouseButton, keyboard::KeyCode};
 
 use crate::{
-    InputAction, InputSource, RedixelError,
+    InputAction, InputSource, RedixelError, Touch,
     audio::{AudioChannel, MusicOptions, SoundId},
     blend::Blend,
     bloom::Bloom,
@@ -10,8 +10,9 @@ use crate::{
     font::FontId,
     layer::Layer,
     net::NetworkManager,
+    rect::Rect,
     resolution::InternalResolution,
-    texture::{TextureFilter, TextureId},
+    texture::{TextureFilter, TextureId, TextureRegion},
 };
 
 /// The entry point for user game logic.
@@ -144,6 +145,13 @@ pub trait GameContext<A: InputAction> {
     /// game code never needs to branch on whether the net is configured.
     fn network(&mut self) -> &mut dyn NetworkManager;
 
+    /// Replaces the networking transport, dropping (and so disconnecting) the
+    /// current one: how a game starts hosting, joins a server, or goes back
+    /// offline with a [`NoOpNetwork`](crate::net::NoOpNetwork) after it has
+    /// started. A client's announced tickrate is adopted as usual; once the
+    /// new transport announces none, the configured tickrate applies again.
+    fn set_network(&mut self, network: Box<dyn NetworkManager>);
+
     /// Renders the game at a fixed resolution, scaled to the window afterwards
     /// without distorting it. It persists until changed again.
     ///
@@ -154,6 +162,16 @@ pub trait GameContext<A: InputAction> {
     /// `None`, the default, renders straight to the window. So does a resolution
     /// the GPU cannot hold, from the next frame on.
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>);
+
+    /// Keeps the screen from dimming and locking while the game is open in the
+    /// foreground, for as long as `on` is set: a phone or tablet left untouched
+    /// otherwise darkens and suspends the game, and a browser tab left alone
+    /// does the same. Off by default; once turned off, the device dims the
+    /// screen as usual again. Does nothing on desktop.
+    ///
+    /// It does not keep a game running in the background: going there is still
+    /// up to the player.
+    fn set_keep_screen_on(&mut self, on: bool);
 
     /// Width of the rendering surface in pixels.
     fn surface_width(&self) -> u32;
@@ -343,6 +361,56 @@ pub trait GameContext<A: InputAction> {
     /// or fading one out through the tint's alpha.
     fn draw_sprite_tinted(&mut self, position: Vec2, size: Vec2, texture: TextureId, tint: Color);
 
+    /// Draws every rectangle in `rects`, in order, as
+    /// [`draw_rect`](Self::draw_rect) would one by one.
+    ///
+    /// The fast path for many rectangles: one call for all of them. Filling a
+    /// `Vec` the game keeps between frames allocates nothing.
+    fn draw_rects(&mut self, rects: &[Rect]) {
+        for rect in rects {
+            self.draw_rect(rect.position, rect.size, rect.color);
+        }
+    }
+
+    /// Draws `texture` across every rectangle in `sprites`, in order, as
+    /// [`draw_sprite_tinted`](Self::draw_sprite_tinted) would one by one, each
+    /// tinted by its own colour.
+    ///
+    /// The fast path for many sprites sharing one texture.
+    fn draw_sprites(&mut self, sprites: &[Rect], texture: TextureId) {
+        for sprite in sprites {
+            self.draw_sprite_tinted(sprite.position, sprite.size, texture, sprite.color);
+        }
+    }
+
+    /// Draws `region` of `texture` stretched over the rectangle at `position`
+    /// of `size`, multiplying every sampled texel by `tint`, as
+    /// [`draw_sprite_tinted`](Self::draw_sprite_tinted) draws the whole
+    /// texture: how one image of an atlas or a frame of a spritesheet is drawn.
+    ///
+    /// No texel from outside the region shows at its edges, at any scale.
+    /// Regions of one texture drawn one after another stay in one batch.
+    fn draw_sprite_region(
+        &mut self,
+        position: Vec2,
+        size: Vec2,
+        texture: TextureId,
+        region: TextureRegion,
+        tint: Color,
+    );
+
+    /// Draws a region of `texture` over each rectangle in `sprites`, in order,
+    /// as [`draw_sprite_region`](Self::draw_sprite_region) would one by one,
+    /// each tinted by its rectangle's colour.
+    ///
+    /// The fast path for many images of one atlas, such as the letters of a
+    /// bitmap font or the tiles of a map.
+    fn draw_sprite_regions(&mut self, sprites: &[(Rect, TextureRegion)], texture: TextureId) {
+        for (sprite, region) in sprites {
+            self.draw_sprite_region(sprite.position, sprite.size, texture, *region, sprite.color);
+        }
+    }
+
     /// Draws `text`, which may span several lines.
     ///
     /// - `font`     — a handle from [`load_font`](Self::load_font)
@@ -402,6 +470,25 @@ pub trait GameContext<A: InputAction> {
     /// does, with explicit [`MusicOptions`] — volume, fade in, and a crossfade
     /// against the outgoing track so switching never leaves a gap of silence.
     fn play_music_with(&mut self, sound: SoundId, options: MusicOptions);
+
+    /// Plays several clips as the layers of one music track, such as a base, a
+    /// percussion and a tension layer, each given with the volume it starts
+    /// at: they start together on the `Music` channel and stay in step however
+    /// long they loop, while [`set_music_layer_volume`](Self::set_music_layer_volume)
+    /// raises and lowers each as the game's intensity changes. The layers
+    /// should all be the same length.
+    ///
+    /// Everything else is as [`play_music_with`](Self::play_music_with): the
+    /// track replaces what is playing, `options` set its overall volume, fade
+    /// in, crossfade and looping, and the music channel and master volumes
+    /// apply to every layer. Stopping or switching the music ends all of them.
+    fn play_music_layers(&mut self, layers: &[(SoundId, f32)], options: MusicOptions);
+
+    /// Moves layer number `layer` of the music playing, counted in the order
+    /// [`play_music_layers`](Self::play_music_layers) was given them, to
+    /// `volume` over `fade_seconds`, without a click even at `0.0`. A layer
+    /// the music does not have is ignored.
+    fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade_seconds: f32);
 
     /// Stops the current music track immediately.
     fn stop_music(&mut self);
@@ -477,6 +564,17 @@ pub trait InputQuery<A: InputAction> {
     /// Returns the accumulated mouse scroll delta for the current frame.
     /// `x` represents horizontal scrolling, `y` represents vertical.
     fn scroll_delta(&self) -> Vec2;
+
+    /// Returns every finger on the screen this frame, and those that just left
+    /// it, each with its own identity, position and phase. Empty where there is
+    /// no touchscreen.
+    ///
+    /// One finger at a time also acts as the left mouse button: the first to
+    /// touch down while no other does, unless [`InputBind::set_mouse_emulation`]
+    /// turned that off.
+    fn touches(&self) -> &[Touch] {
+        &[]
+    }
 }
 
 /// Mutable binding configuration — call only in `on_start`.
@@ -490,4 +588,10 @@ pub trait InputBind<A: InputAction> {
 
     /// Removes all bindings entirely.
     fn clear_bindings(&mut self);
+
+    /// Sets whether a finger acts as the left mouse button,
+    /// as it does by default, so that games made for the mouse also work by
+    /// touch. Unlike bindings, this may change at any time: it applies to the
+    /// touches that start afterwards.
+    fn set_mouse_emulation(&mut self, _on: bool) {}
 }

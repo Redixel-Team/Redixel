@@ -17,7 +17,7 @@ use redixel_core::{
 };
 #[cfg(feature = "net")]
 use redixel_net::NetConfig;
-use redixel_platform::{WindowManager, window::WindowConfig};
+use redixel_platform::{ScreenAwake, WindowManager, window::WindowConfig};
 use redixel_profile as profile;
 use redixel_renderer::{Renderer, RendererConfig};
 #[cfg(target_arch = "wasm32")]
@@ -61,6 +61,10 @@ fn polls(config: &RuntimeConfig) -> bool {
 /// [`RuntimeConfig::avoid_gpu_irq_cpus`] unless configured: on wherever it
 /// does anything, which is Linux.
 pub const DEFAULT_AVOID_GPU_IRQ_CPUS: bool = cfg!(target_os = "linux");
+
+/// The event a browser game's window receives when the engine stops over a
+/// fatal error, its `detail` the message.
+pub const FATAL_EVENT: &str = "redixel-fatal";
 
 #[derive(Clone)]
 pub struct RuntimeConfig {
@@ -282,6 +286,7 @@ type BridgePayload = Result<(Renderer, WindowManager), RedixelError>;
 struct RunningState<G: Game> {
     renderer: Renderer,
     window:   WindowManager,
+    awake:    ScreenAwake,
     sim:      SimulationCore<G>,
     audio:    Box<dyn AudioManager>,
 }
@@ -325,7 +330,15 @@ impl<G: Game> Runtime<G> {
         self.fatal_error.take()
     }
 
+    /// Stops the engine over `error`, logging it first so that no platform
+    /// loses it: the browser and iOS never read it back once the loop ends.
+    /// In a browser it is also sent to the page, as a `redixel-fatal` event on
+    /// the window whose `detail` is the message, for the page to tell a fatal
+    /// error from any other line in the console.
     fn abort(&mut self, event_loop: &dyn ActiveEventLoop, error: RedixelError) {
+        log::error!("Fatal engine error: {error}");
+        #[cfg(target_arch = "wasm32")]
+        announce_fatal(&error.to_string());
         self.fatal_error = Some(error);
         event_loop.exit();
     }
@@ -364,6 +377,7 @@ impl<G: Game> Runtime<G> {
         self.state = AppState::Running(Box::new(RunningState {
             renderer,
             window,
+            awake: ScreenAwake::new(),
             sim,
             audio,
         }));
@@ -443,6 +457,8 @@ impl<G: Game> Runtime<G> {
     }
 
     fn on_can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        crate::shutdown::running(event_loop.create_proxy());
         match WindowManager::new(event_loop, &self.config.window) {
             Ok(window) => {
                 self.spawn_gpu_init(event_loop, window);
@@ -513,8 +529,7 @@ impl<G: Game> Runtime<G> {
                 return;
             }
             StepFlow::Fatal(e) => {
-                self.fatal_error = Some(e);
-                event_loop.exit();
+                self.abort(event_loop, e);
                 return;
             }
             StepFlow::Continue => {}
@@ -543,6 +558,7 @@ impl<G: Game> Runtime<G> {
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
         state.renderer.set_bloom(state.sim.context.bloom);
+        state.awake.set(event_loop, state.sim.context.keep_screen_on);
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
         state.renderer.set_blend(Blend::Alpha);
@@ -577,6 +593,12 @@ impl<G: Game> Runtime<G> {
                 AudioCommand::PlayMusic { clip, options } => {
                     state.audio.play_music(clip, options);
                 }
+                AudioCommand::PlayMusicLayers { layers, options } => {
+                    state.audio.play_music_layers(&layers, options);
+                }
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade } => {
+                    state.audio.set_music_layer_volume(layer, volume, fade);
+                }
                 AudioCommand::StopMusic { fade_out } => {
                     state.audio.stop_music(fade_out);
                 }
@@ -597,8 +619,7 @@ impl<G: Game> Runtime<G> {
                 state.renderer.resize(state.window.surface_size());
             }
             Err(e) => {
-                self.fatal_error = Some(e);
-                event_loop.exit();
+                self.abort(event_loop, e);
                 return;
             }
         }
@@ -628,11 +649,10 @@ impl<G: Game> Runtime<G> {
         }
 
         if profile::end_frame() {
-            if let Err(e) = profile::finish(profile_meta(&self.config, &state.renderer)) {
-                self.fatal_error = Some(e);
+            match profile::finish(profile_meta(&self.config, &state.renderer)) {
+                Ok(()) => event_loop.exit(),
+                Err(e) => self.abort(event_loop, e),
             }
-
-            event_loop.exit();
         }
     }
 
@@ -671,6 +691,18 @@ impl<G: Game> Runtime<G> {
 ///
 /// `binary` is the executable's name. It is what tells two games apart: `app` comes from
 /// `config.json`'s `app.name`, which every example run from the repository root shares.
+/// Tells the page a browser game runs in that the engine stopped, over the
+/// error `message`, through a [`FATAL_EVENT`] on its window.
+#[cfg(target_arch = "wasm32")]
+pub fn announce_fatal(message: &str) {
+    let init: web_sys::CustomEventInit = web_sys::CustomEventInit::new();
+    init.set_detail(&wasm_bindgen::JsValue::from_str(message));
+    let event: Option<web_sys::CustomEvent> = web_sys::CustomEvent::new_with_event_init_dict(FATAL_EVENT, &init).ok();
+    if let (Some(window), Some(event)) = (web_sys::window(), event) {
+        let _ = window.dispatch_event(&event);
+    }
+}
+
 fn profile_meta(config: &RuntimeConfig, renderer: &Renderer) -> serde_json::Value {
     let info: &AdapterInfo = renderer.adapter_info();
     let (width, height): (u32, u32) = renderer.surface_size();
@@ -701,11 +733,14 @@ fn profile_meta(config: &RuntimeConfig, renderer: &Renderer) -> serde_json::Valu
 
 impl<G: Game> Drop for Runtime<G> {
     /// Writes the volumes back to `config/config.json` if the game changed
-    /// them during the session, so they carry over to the next run.
+    /// them during the session, so they carry over to the next run. In a
+    /// browser it also lets a page waiting on the engine to stop know it has.
     fn drop(&mut self) {
         if let AppState::Running(state) = &self.state {
             persist_volumes(self.config.audio.clamped(), state.sim.context.volumes());
         }
+        #[cfg(target_arch = "wasm32")]
+        crate::shutdown::stopped();
     }
 }
 
@@ -768,6 +803,11 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     }
 
     fn proxy_wake_up(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        if crate::shutdown::requested() {
+            event_loop.exit();
+            return;
+        }
         if matches!(self.state, AppState::Loading) {
             log::info!("GPU Initialization completed asynchronously. Transitioning to Running state.");
             self.on_proxy_wake_up(event_loop);
@@ -802,8 +842,12 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
 #[cfg(test)]
 mod tests {
     use mpsc::TryRecvError;
-    use redixel_core::{AudioChannel, GameContext, MusicOptions, SoundId, TextureFilter, TextureId, audio::MIN_PITCH};
+    use redixel_core::{
+        AudioChannel, GameContext, MusicOptions, Rect, SoundId, TextureFilter, TextureId, TextureRegion,
+        audio::MIN_PITCH,
+    };
     use redixel_math::{Color, Vec2};
+    use redixel_renderer::QuadInstance;
 
     use super::*;
     use crate::context::{SoundRequest, TextureRequest};
@@ -877,6 +921,60 @@ mod tests {
         assert!(ctx.layers.batch().is_empty(), "a headless tick must not let the 2D batch grow");
     }
 
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes: Vec<u8> = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_region_draws_the_uvs_of_its_pixels_in_its_texture() {
+        let mut ctx: Context<()> = Context::new();
+        let sheet: TextureId = ctx.load_texture(&png(64, 32));
+        let frames: Vec<TextureRegion> = TextureRegion::grid(TextureRegion::new(0, 0, 16, 16), 4, 2);
+        ctx.draw_sprite_region(Vec2::ZERO, Vec2::splat(32.0), sheet, frames[5], Color::WHITE);
+
+        let quad: QuadInstance = ctx.layers.batch().quads()[0];
+        let expected: QuadInstance =
+            QuadInstance::new(Vec2::ZERO, Vec2::splat(32.0), Color::WHITE, [0.25, 0.5], [0.5, 1.0]);
+        assert_eq!(quad, expected);
+    }
+
+    #[test]
+    fn many_regions_queue_what_single_draws_would() {
+        let mut one_by_one: Context<()> = Context::new();
+        let mut at_once: Context<()> = Context::new();
+        let sheet: TextureId = one_by_one.load_texture(&png(30, 10));
+        at_once.load_texture(&png(30, 10));
+        let sprites: Vec<(Rect, TextureRegion)> = TextureRegion::grid(TextureRegion::new(0, 0, 10, 10), 3, 1)
+            .into_iter()
+            .enumerate()
+            .map(|(i, region): (usize, TextureRegion)| {
+                (
+                    Rect::new(Vec2::new(i as f32 * 12.0, 0.0), Vec2::splat(10.0), Color::RED),
+                    region,
+                )
+            })
+            .collect();
+        for (sprite, region) in &sprites {
+            one_by_one.draw_sprite_region(sprite.position, sprite.size, sheet, *region, sprite.color);
+        }
+        at_once.draw_sprite_regions(&sprites, sheet);
+        assert_eq!(one_by_one.layers.batch().quads(), at_once.layers.batch().quads());
+        assert_eq!(at_once.layers.batch().quad_count(), 3);
+    }
+
+    #[test]
+    fn a_region_of_an_unreadable_texture_draws_the_whole_of_it() {
+        let mut ctx: Context<()> = Context::new();
+        let broken: TextureId = ctx.load_texture(b"not an image");
+        ctx.draw_sprite_region(Vec2::ZERO, Vec2::ONE, broken, TextureRegion::new(4, 4, 2, 2), Color::WHITE);
+        let quad: QuadInstance = ctx.layers.batch().quads()[0];
+        assert_eq!((quad.uv_min, quad.uv_max), ([0, 0], [u16::MAX; 2]));
+    }
+
     #[test]
     fn context_clear_color_deduplicates() {
         let mut ctx: Context<()> = Context::new();
@@ -901,6 +999,17 @@ mod tests {
         assert!(ctx.should_exit());
         ctx.reset_frame();
         assert!(!ctx.should_exit());
+    }
+
+    #[test]
+    fn keeping_the_screen_on_starts_off_and_lasts_until_turned_off() {
+        let mut ctx: Context<()> = Context::new();
+        assert!(!ctx.keep_screen_on);
+        ctx.set_keep_screen_on(true);
+        ctx.reset_frame();
+        assert!(ctx.keep_screen_on);
+        ctx.set_keep_screen_on(false);
+        assert!(!ctx.keep_screen_on);
     }
 
     #[test]
@@ -1101,6 +1210,27 @@ mod tests {
 
         let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
         assert!(matches!(drained.as_slice(), [AudioCommand::StopMusic { fade_out }] if *fade_out == 2.5));
+    }
+
+    #[test]
+    fn music_layers_queue_their_clips_and_volumes_clamped_in_order() {
+        let mut ctx: Context<()> = Context::new();
+        let (base, drums): (SoundId, SoundId) = (ctx.load_sound(&[1]), ctx.load_sound(&[2]));
+        ctx.play_music_layers(&[(base, 1.0), (drums, 3.0)], MusicOptions::default());
+        ctx.set_music_layer_volume(1, -1.0, -2.0);
+
+        let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
+        match drained.as_slice() {
+            [
+                AudioCommand::PlayMusicLayers { layers, options },
+                AudioCommand::SetMusicLayerVolume { layer, volume, fade },
+            ] => {
+                assert_eq!(layers, &[(base, 1.0), (drums, 1.0)]);
+                assert_eq!(*options, MusicOptions::default());
+                assert_eq!((*layer, *volume, *fade), (1, 0.0, 0.0));
+            }
+            other => panic!("expected the layers then a layer volume, got {other:?}"),
+        }
     }
 
     #[test]

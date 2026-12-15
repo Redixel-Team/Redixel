@@ -11,7 +11,7 @@ pub mod loopback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod webtransport;
 
-pub use config::{CertSource, DEFAULT_PROTOCOL_ID, NetConfig, NetMode, build};
+pub use config::{CertSource, DEFAULT_PROTOCOL_ID, NetConfig, NetMode, build, try_build};
 pub use loopback::LoopbackNetwork;
 #[cfg(target_arch = "wasm32")]
 pub use wasm::WasmWebTransportClient;

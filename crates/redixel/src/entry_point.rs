@@ -3,8 +3,10 @@
 pub mod __private {
     #[cfg(target_os = "android")]
     use android_logger::{Config, init_once};
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     use env_logger::{Builder, Env};
+    #[cfg(target_arch = "wasm32")]
+    pub use js_sys;
     pub use log;
     #[cfg(target_arch = "wasm32")]
     use log::Level;
@@ -12,21 +14,22 @@ pub mod __private {
     use log::LevelFilter;
     #[cfg(target_arch = "wasm32")]
     use redixel_core::RedixelError;
+    #[cfg(target_arch = "wasm32")]
+    pub use redixel_runtime::shut_down;
     /// `#[wasm_bindgen]` writes its runtime paths as `wasm_bindgen::…`, so the
     /// crate must be in scope under that exact name where the macro expands; the
     /// attribute takes a second name so both can be imported there.
     #[cfg(target_arch = "wasm32")]
     pub use wasm_bindgen;
     #[cfg(target_arch = "wasm32")]
-    pub use wasm_bindgen::prelude::wasm_bindgen as wasm_bindgen_start;
+    pub use wasm_bindgen::prelude::wasm_bindgen as wasm_bindgen_attr;
     #[cfg(target_os = "android")]
     pub use winit::platform::android::activity::AndroidApp;
-    #[cfg(target_os = "android")]
-    use winit::platform::android::activity::WindowManagerFlags;
 
     /// `try_init`, since a logger already being installed is the host's
-    /// preference rather than a startup failure.
-    #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+    /// preference rather than a startup failure. On iOS it writes to standard
+    /// error, which Xcode's console shows.
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn init_desktop_logger() {
         let _ = Builder::from_env(Env::default().default_filter_or("info")).try_init();
     }
@@ -36,16 +39,16 @@ pub mod __private {
         init_once(Config::default().with_max_level(LevelFilter::Info).with_tag(tag));
     }
 
-    /// Keeps the display awake: a player can go a long while without touching
-    /// the screen while still very much playing.
-    #[cfg(target_os = "android")]
-    pub fn prepare_android_window(app: &AndroidApp) {
-        app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
-    }
-
+    /// Also has a panic, which stops the engine as surely as any error, logged
+    /// to the console and sent to the page as a fatal error.
     #[cfg(target_arch = "wasm32")]
     pub fn init_web_logger() -> Result<(), RedixelError> {
         console_error_panic_hook::set_once();
+        let logged: Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync> = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info: &std::panic::PanicHookInfo<'_>| {
+            logged(info);
+            redixel_runtime::announce_fatal(&info.to_string());
+        }));
         console_log::init_with_level(Level::Info)?;
 
         Ok(())
@@ -92,10 +95,22 @@ pub mod __private {
 ///   argv-dependent, such as choosing between hosting a server and joining one.
 /// - `log_tag:` — the Android logcat tag, defaulting to `"REDIXEL_ENGINE"`.
 ///
+/// # Fatal errors
+///
+/// Every entry logs an error that stops the engine, through the logger it
+/// installed. In a browser the page also hears of it: an error before the
+/// engine's loop is up rejects the module's initialisation, and any later one,
+/// such as no GPU adapter being found, or a panic, dispatches a [`FATAL_EVENT`](redixel_runtime::FATAL_EVENT) on the window,
+/// its `detail` the message, so a page can tell a fatal error from any other
+/// line in the console.
+///
 /// # Generated items
 ///
 /// `desktop_main` (desktop), `ios_main` (iOS), `android_main` (Android),
-/// `wasm_main` (browser), and `main` on every target. `main` exits with status
+/// `wasm_main` (browser), and `main` on every target. The browser's module
+/// also exports `shutdown`, which stops the engine and returns a promise that
+/// settles once it has, and `restart`, which starts it again afterwards, so
+/// that a page can show one game after another without loading any twice. `main` exits with status
 /// `1` when `desktop_main` fails and does nothing elsewhere, since Android, iOS
 /// and the browser enter through their exported symbol instead.
 ///
@@ -154,6 +169,8 @@ macro_rules! entry_point {
         #[cfg(target_os = "ios")]
         #[unsafe(no_mangle)]
         pub extern "C" fn ios_main() {
+            $crate::__private::init_desktop_logger();
+
             if let ::core::result::Result::Err(e) = $crate::run_ios_with($game, $config) {
                 $crate::__private::log::error!("Engine error: {e:?}");
             }
@@ -165,7 +182,6 @@ macro_rules! entry_point {
         #[unsafe(no_mangle)]
         pub fn android_main(app: $crate::__private::AndroidApp) {
             $crate::__private::init_android_logger($tag);
-            $crate::__private::prepare_android_window(&app);
 
             if let ::core::result::Result::Err(e) = $crate::run_android_with($game, app, $config) {
                 $crate::__private::log::error!("Engine error: {e:?}");
@@ -180,12 +196,26 @@ macro_rules! entry_point {
             #[allow(unused_imports)]
             use super::*;
 
-            use $crate::__private::{wasm_bindgen, wasm_bindgen_start};
+            use $crate::__private::{wasm_bindgen, wasm_bindgen_attr};
 
-            #[wasm_bindgen_start(start)]
+            #[wasm_bindgen_attr(start)]
             pub fn wasm_main() -> ::core::result::Result<(), $crate::prelude::RedixelError> {
                 $crate::__private::init_web_logger()?;
 
+                $crate::run_wasm_with($game, $config)
+            }
+
+            /// Stops the engine, its loop and its use of the GPU, for the page
+            /// to start another; the promise settles once it has stopped.
+            #[wasm_bindgen_attr]
+            pub fn shutdown() -> $crate::__private::js_sys::Promise {
+                $crate::__private::shut_down()
+            }
+
+            /// Starts the engine again after [`shutdown`] settled, without
+            /// loading the module anew. Fails while an engine still runs.
+            #[wasm_bindgen_attr]
+            pub fn restart() -> ::core::result::Result<(), $crate::prelude::RedixelError> {
                 $crate::run_wasm_with($game, $config)
             }
         }

@@ -7,6 +7,12 @@ const CRATE_PNG: &[u8] = include_bytes!("../assets/crate.png");
 /// A 16×16 heart on a fully transparent background.
 const HEART_PNG: &[u8] = include_bytes!("../assets/heart.png");
 
+/// A heart beating, as eight 16×16 frames in a 4×2 grid of one image.
+const HEART_BEAT_PNG: &[u8] = include_bytes!("../assets/heart_beat.png");
+
+/// How many frames of the beating heart show each second.
+const BEAT_FPS: f64 = 10.0;
+
 /// Liberation Sans, under the SIL Open Font License in `assets/fonts/LICENSE`.
 const FONT_TTF: &[u8] = include_bytes!("../assets/fonts/LiberationSans-Regular.ttf");
 
@@ -16,7 +22,7 @@ const HEART_SIZE: f32 = 64.0;
 
 const HEART_GAP: f32 = 16.0;
 const HEART_MARGIN: f32 = 28.0;
-const HEART_COUNT: usize = 4;
+const HEART_COUNT: usize = 5;
 const PANEL_PADDING: f32 = 16.0;
 
 /// How fast the arrow keys move the 2D camera, in pixels per second.
@@ -92,6 +98,8 @@ struct Sprite {
     as_ui:     bool,
     crate_tex: Option<TextureId>,
     heart_tex: Option<TextureId>,
+    beat_tex:  Option<TextureId>,
+    beat:      Vec<TextureRegion>,
     font:      Option<FontId>,
     show_text: bool,
     low_res:   bool,
@@ -224,7 +232,8 @@ impl Sprite {
     }
 
     /// Draws a row of 2D hearts over an opaque panel: the image untouched,
-    /// colour-modulated, then faded to 60% and 25% through the tint's alpha.
+    /// colour-modulated, then faded to 60% and 25% through the tint's alpha,
+    /// and a last one beating, drawn a frame at a time out of a spritesheet.
     ///
     /// Tint is a multiply, so from a red source every colour lands in the same
     /// family of darker reds — alpha is the axis that separates the row.
@@ -250,9 +259,20 @@ impl Sprite {
                 1 => ctx.draw_sprite_tinted(position, size, texture, Color::rgb(0.45, 0.75, 1.0)),
                 2 => ctx.draw_sprite_tinted(position, size, texture, Color::WHITE.with_alpha(0.6)),
                 3 => ctx.draw_sprite_tinted(position, size, texture, Color::WHITE.with_alpha(0.25)),
+                4 => self.draw_beat(ctx, position, size),
                 _ => ctx.draw_sprite(position, size, texture),
             }
         }
+    }
+
+    /// Draws the frame of the beating heart due now: one region of its sheet,
+    /// as a frame of any animation kept with the others in one image is drawn.
+    fn draw_beat(&self, ctx: &mut dyn GameContext<Action>, position: Vec2, size: Vec2) {
+        let Some(texture) = self.beat_tex.filter(|_: &TextureId| !self.beat.is_empty()) else {
+            return;
+        };
+        let frame: usize = (ctx.elapsed_time() * BEAT_FPS) as usize % self.beat.len();
+        ctx.draw_sprite_region(position, size, texture, self.beat[frame], Color::WHITE);
     }
 }
 
@@ -275,6 +295,8 @@ impl Game for Sprite {
 
         self.crate_tex = Some(ctx.load_texture(CRATE_PNG));
         self.heart_tex = Some(ctx.load_texture(HEART_PNG));
+        self.beat_tex = Some(ctx.load_texture(HEART_BEAT_PNG));
+        self.beat = TextureRegion::grid(TextureRegion::new(0, 0, 16, 16), 4, 2);
         self.font = Some(ctx.load_font(FONT_TTF));
     }
 

@@ -120,6 +120,15 @@ pub trait NetworkManager {
         None
     }
 
+    /// The SHA-256 hash of this server's self-signed certificate, which a
+    /// browser has to be given to connect to it, or `None` when there is none to
+    /// give: on a client, offline, or for a certificate browsers already trust.
+    /// A new one is made every time a server starts, so it is only good for as
+    /// long as that server runs.
+    fn certificate_hash(&self) -> Option<[u8; 32]> {
+        None
+    }
+
     /// Receives pending packets into the internal buffer that
     /// [`poll`](Self::poll) drains. The runtime calls this once per fixed step,
     /// before `on_fixed_update`.

@@ -913,7 +913,7 @@ impl World {
             .iter()
             .filter(|e: &&Enemy| !bullet.struck.contains(&e.id))
             .map(|e: &Enemy| e.pos - bullet.pos)
-            .filter(|gap: &Vec2| gap.length() < HOMING_RANGE)
+            .filter(|gap: &Vec2| gap.length() < HOMING_RANGE && gap.dot(bullet.vel) > 0.0)
             .min_by(|a: &Vec2, b: &Vec2| a.length_sq().total_cmp(&b.length_sq()));
 
         if let Some(gap) = target {
@@ -1302,6 +1302,21 @@ mod tests {
             world.step_combat(DT, false);
             world.resolve_deaths();
         }
+    }
+
+    #[test]
+    fn a_homing_shot_turns_towards_what_is_ahead_and_goes_on_past_what_it_missed() {
+        let mut rng: Rng = Rng::new(1);
+        let mut shot: Bullet = Bullet::new(WeaponType::Pulse, Vec2::ZERO, Vec2::X);
+        shot.homing = 3.0;
+        let ahead: Vec<Enemy> = vec![Enemy::new(1, EnemyKind::Skitter, Vec2::new(200.0, 80.0), 1, &mut rng)];
+        let behind: Vec<Enemy> = vec![Enemy::new(2, EnemyKind::Skitter, Vec2::new(-60.0, 40.0), 1, &mut rng)];
+        let before: Vec2 = shot.vel;
+
+        World::home_in(&mut shot, &behind, DT);
+        assert_eq!(shot.vel, before);
+        World::home_in(&mut shot, &ahead, DT);
+        assert!(shot.vel.y > 0.0 && (shot.vel.length() - before.length()).abs() < 1e-3);
     }
 
     /// A boss's wraith at `pos`, heading along `vel`.

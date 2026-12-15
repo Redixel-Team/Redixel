@@ -298,7 +298,7 @@ impl Voidstrike {
             best:       0,
             shake:      true,
             scanlines:  true,
-            numbers:    true,
+            numbers:    false,
             fps_limit:  None,
             slowed:     false,
             clocks:     render::Clocks::default(),

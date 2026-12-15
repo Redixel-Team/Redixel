@@ -379,8 +379,9 @@ fn draw_scar(canvas: &mut Canvas, art: &Art, scar: &Scar) {
 }
 
 /// What pops up over a critical hit while damage done does not show in numbers,
-/// which show it instead.
+/// which show it instead, and the color of both.
 pub const CRIT_WORD: &str = "CRIT!";
+pub const CRIT_COLOR: Rgb = (255, 220, 90);
 
 /// How long a number of damage done shows, how fast it rises, and how many
 /// show at most.
@@ -939,8 +940,8 @@ impl Effects {
         });
     }
 
-    /// Shows the damage `amount` done to what is at `pos`, bigger and golden if
-    /// any of it was a critical hit.
+    /// Shows the damage `amount` a hit did to what is at `pos`, in the color of a
+    /// critical hit, and with a bang, if it was one.
     pub fn spawn_number(&mut self, pos: Vec2, amount: f32, crit: bool) {
         self.note(Fx::Number {
             pos: [pos.x, pos.y],
@@ -1214,12 +1215,12 @@ impl Effects {
         for number in self.numbers.iter().filter(|_| self.show_numbers) {
             let left: f32 = number.life / NUMBER_LIFE;
             let alpha: f32 = (left * 3.0).min(1.0);
-            let (style, color): (Style, Color) = if number.crit {
-                (Style::Small, Color::rgb(1.0, 0.82, 0.27))
+            let (words, color): (String, Color) = if number.crit {
+                (format!("{:.0}!", number.amount.max(1.0)), opaque(CRIT_COLOR))
             } else {
-                (Style::Tiny, Color::rgb(1.0, 1.0, 0.92))
+                (format!("{:.0}", number.amount.max(1.0)), Color::rgb(1.0, 1.0, 0.92))
             };
-            let words: String = format!("{:.0}", number.amount.max(1.0));
+            let style: Style = Style::Tiny;
             let Vec2 { x, y } = number.pos;
             canvas.text_centered(&words, x + PIXEL, y + PIXEL, style, Color::rgba(0.0, 0.0, 0.0, 0.6 * alpha));
             canvas.text_centered(&words, x, y, style, color.with_alpha(alpha));

@@ -335,20 +335,6 @@ const MUTATION_LIMIT: u32 = 3;
 
 /// What the player wants to do this step. `aim` is an arena position. `swap` is
 /// only set on the step it is asked for.
-/// How long damage done to an enemy is added up before it shows as one number.
-const TALLY_TIME: f32 = 0.3;
-
-/// Damage an enemy took lately, added up to show as one number: which one it
-/// is, where, how much, whether any of it was a critical hit, and how long
-/// until it shows.
-struct Tally {
-    id:     u32,
-    pos:    Vec2,
-    amount: f32,
-    crit:   bool,
-    left:   f32,
-}
-
 #[derive(Default)]
 pub struct PlayerInput {
     pub direction: Vec2,
@@ -756,8 +742,6 @@ pub struct World {
     pub devices:            Vec<Device>,
     pub(crate) echoes:      Vec<(f32, Bullet)>,
     pub late:               Vec<(f32, Late)>,
-    tallies:                Vec<Tally>,
-    pub(crate) critted:     Vec<u32>,
     pub hazards:            Vec<Hazard>,
     pub mines:              Vec<Vec2>,
     pub hole:               Option<Vec2>,
@@ -859,8 +843,6 @@ impl World {
             devices: Vec::new(),
             echoes: Vec::new(),
             late: Vec::new(),
-            tallies: Vec::new(),
-            critted: Vec::new(),
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -1525,7 +1507,6 @@ impl World {
     /// Advances the run by `dt` seconds, each ship doing what its own of `inputs`
     /// says, or nothing if it has none.
     pub fn step_crew(&mut self, dt: f32, inputs: &[PlayerInput]) {
-        let before: Vec<(u32, f32, Vec2)> = self.enemies.iter().map(|e: &Enemy| (e.id, e.health, e.pos)).collect();
         self.settle(dt);
         for (pilot, input) in inputs.iter().enumerate().take(self.players.len()) {
             if input.swap && self.players[pilot].alive() {
@@ -1585,7 +1566,6 @@ impl World {
         self.step_combat(dt, trail_due);
         self.resolve_deaths();
         self.step_husks(dt);
-        self.tally_damage(&before, dt);
 
         let done: bool = self.queue.is_empty()
             && self.portals.is_empty()
@@ -1599,50 +1579,6 @@ impl World {
             self.reward_escort();
         }
         self.clear_timer = if done { self.clear_timer + dt } else { 0.0 };
-    }
-
-    /// Adds up the damage each enemy took since `before`, to show it in one number
-    /// every so often rather than one for each hit, and once it falls.
-    fn tally_damage(&mut self, before: &[(u32, f32, Vec2)], dt: f32) {
-        for &(id, health, pos) in before {
-            let now: Option<&Enemy> = self.enemies.iter().find(|e: &&Enemy| e.id == id);
-            let (left, pos): (f32, Vec2) = now.map_or((0.0, pos), |e: &Enemy| (e.health, e.pos));
-            let dealt: f32 = health.max(0.0) - left.max(0.0);
-            let crit: bool = self.critted.contains(&id);
-            match self.tallies.iter_mut().find(|t: &&mut Tally| t.id == id) {
-                Some(tally) => {
-                    tally.amount += dealt.max(0.0);
-                    tally.crit |= crit;
-                    tally.pos = pos;
-                }
-                None if dealt > 0.0 => self.tallies.push(Tally {
-                    id,
-                    pos,
-                    amount: dealt,
-                    crit,
-                    left: TALLY_TIME,
-                }),
-                None => {}
-            }
-        }
-        self.critted.clear();
-
-        let mut shown: Vec<Tally> = Vec::new();
-        for tally in std::mem::take(&mut self.tallies) {
-            let gone: bool = !self.enemies.iter().any(|e: &Enemy| e.id == tally.id);
-            let tally: Tally = Tally {
-                left: tally.left - dt,
-                ..tally
-            };
-            if tally.left <= 0.0 || gone {
-                shown.push(tally);
-            } else {
-                self.tallies.push(tally);
-            }
-        }
-        for tally in shown.into_iter().filter(|t: &Tally| t.amount >= 0.5) {
-            self.fx.spawn_number(tally.pos, tally.amount, tally.crit);
-        }
     }
 
     pub(crate) fn cue(&mut self, cue: Cue) {
@@ -4082,33 +4018,6 @@ pub mod tests {
     };
 
     pub const DT: f32 = 1.0 / 60.0;
-
-    #[test]
-    fn damage_an_enemy_takes_shows_added_up_in_one_number_every_so_often() {
-        use crate::effects::Fx;
-
-        let mut world: World = empty_world();
-        add_enemy(&mut world, EnemyKind::Behemoth, center() + Vec2::new(300.0, 0.0));
-        world.enemies[0].health = 10_000.0;
-        world.enemies[0].stun = 99.0;
-        (world.enemies[0].venom, world.enemies[0].venom_time) = (500.0, 0.2);
-        world.fx.record();
-        let numbers = |fx: &[Fx]| -> Vec<f32> {
-            fx.iter()
-                .filter_map(|f: &Fx| match f {
-                    Fx::Number { amount, .. } => Some(*amount),
-                    _ => None,
-                })
-                .collect()
-        };
-        let mut shown: Vec<f32> = Vec::new();
-        for _ in 0..30 {
-            world.step(DT, &PlayerInput::default());
-            shown.extend(numbers(&world.fx.take_recorded()));
-        }
-        assert_eq!(shown.len(), 1);
-        assert!((shown[0] - 100.0).abs() < 10.0, "{shown:?}");
-    }
 
     pub fn empty_world() -> World {
         world_with(Ship::Vanguard)

@@ -6,7 +6,7 @@ use crate::{
     combo::{Combo, Traits},
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
     deck::Ascent,
-    effects::{Burn, CRIT_WORD, Effects},
+    effects::{Burn, CRIT_COLOR, CRIT_WORD, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
     pace::Paces,
     quirk::{Flaw, Quirk},
@@ -985,13 +985,11 @@ impl World {
 
         enemy.flash = 0.08;
         enemy.slayer = pilot;
-        if critical {
-            self.critted.push(id);
-        }
         if !kind.is_boss() {
             enemy.vel += push;
         }
         let dealt: f32 = before - enemy.health.max(0.0);
+        self.fx.spawn_number(pos, dealt, critical);
         self.credit(pilot, weapon, dealt);
         if self.players[pilot].loadout.holds(Relic::Hemophage) {
             self.heal(pilot, (dealt * HEMOPHAGE.0).min(HEMOPHAGE.1));
@@ -1005,17 +1003,17 @@ impl World {
 
     /// Has a critical hit on the enemy `id` at `pos` hurt the ones around it.
     fn spread_critical(&mut self, (pilot, weapon): (usize, Option<WeaponType>), id: u32, pos: Vec2, damage: f32) {
-        const COLOR: Rgb = (255, 220, 90);
-
-        self.fx.spawn_popup(pos, CRIT_WORD.into(), COLOR);
-        self.fx.spawn_ring(pos, CRIT_REACH, COLOR);
+        self.fx.spawn_popup(pos, CRIT_WORD.into(), CRIT_COLOR);
+        self.fx.spawn_ring(pos, CRIT_REACH, CRIT_COLOR);
         let mut spread: f32 = 0.0;
         for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.id != id) {
             let before: f32 = enemy.health.max(0.0);
             if (enemy.pos - pos).length() < CRIT_REACH && enemy.hurt(damage, pos) {
                 enemy.flash = 0.08;
                 enemy.slayer = pilot;
-                spread += before - enemy.health.max(0.0);
+                let dealt: f32 = before - enemy.health.max(0.0);
+                self.fx.spawn_number(enemy.pos, dealt, false);
+                spread += dealt;
             }
         }
         self.credit(pilot, weapon, spread);
@@ -1910,6 +1908,37 @@ mod tests {
         fly(&mut world, 70);
         assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
         assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    #[test]
+    fn every_hit_shows_how_much_it_did_on_its_own() {
+        use crate::effects::Fx;
+
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(600.0, 400.0));
+        world.enemies[0].health = 10_000.0;
+        world.fx.record();
+        for damage in [30.0, 45.0] {
+            world.damage_enemy((0, None), 0, damage, Vec2::new(500.0, 400.0), Vec2::ZERO);
+        }
+        let shown: Vec<(f32, bool)> = world
+            .fx
+            .take_recorded()
+            .into_iter()
+            .filter_map(|f: Fx| match f {
+                Fx::Number { amount, crit, .. } => Some((amount, crit)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown.len(), 2);
+        for ((amount, crit), damage) in shown.into_iter().zip([30.0, 45.0]) {
+            let most: f32 = damage * world.players[0].loadout.crit_multiplier();
+            assert!(if crit {
+                amount <= most + 1e-3
+            } else {
+                (amount - damage).abs() < 1e-3
+            });
+        }
     }
 
     #[test]

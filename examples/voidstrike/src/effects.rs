@@ -264,6 +264,21 @@ pub enum Fx {
         text:  String,
         color: Rgb,
     },
+    Number {
+        pos:    [f32; 2],
+        amount: f32,
+        crit:   bool,
+    },
+    Scar {
+        from:  [f32; 2],
+        to:    [f32; 2],
+        width: f32,
+    },
+    Ripple {
+        pos:   [f32; 2],
+        along: [f32; 2],
+        color: Rgb,
+    },
     Warp {
         from:   [f32; 2],
         to:     [f32; 2],
@@ -294,6 +309,93 @@ pub enum Fx {
 /// How close to a ship what is made keeps time with it.
 const OURS: f32 = 48.0;
 
+/// How long a lance's cut through rock glows for, how many there are at most, and
+/// how far a wall ripples out where a shot slips through it.
+const SCAR_LIFE: f32 = 3.0;
+const MOST_SCARS: usize = 400;
+const RIPPLE_RADIUS: f32 = 26.0;
+
+/// A glowing cut a lance left through rock.
+struct Scar {
+    keeps: bool,
+    from:  Vec2,
+    to:    Vec2,
+    width: f32,
+    life:  f32,
+}
+
+/// The color of something white hot cooling down, from 0, just made, to 1, cold.
+fn heat(t: f32) -> Color {
+    const STOPS: [(f32, Color); 5] = [
+        (0.0, Color::rgb(1.0, 1.0, 1.0)),
+        (0.12, Color::rgb(1.0, 0.95, 0.6)),
+        (0.35, Color::rgb(1.0, 0.55, 0.15)),
+        (0.7, Color::rgb(0.8, 0.15, 0.05)),
+        (1.0, Color::rgb(0.3, 0.02, 0.0)),
+    ];
+    let t: f32 = t.clamp(0.0, 1.0);
+    let k: usize = STOPS
+        .iter()
+        .rposition(|s: &(f32, Color)| s.0 <= t)
+        .unwrap_or(0)
+        .min(STOPS.len() - 2);
+    let (a, b): ((f32, Color), (f32, Color)) = (STOPS[k], STOPS[k + 1]);
+    a.1.lerp(b.1, (t - a.0) / (b.0 - a.0))
+}
+
+/// Draws a lance's cut through rock: soft light welling up around it, the cut
+/// itself ragged like molten rock, narrowing to nothing once it has cooled, and
+/// a few embers flickering at its lips while it is still hot.
+fn draw_scar(canvas: &mut Canvas, art: &Art, scar: &Scar) {
+    let age: f32 = 1.0 - scar.life / SCAR_LIFE;
+    let closing: f32 = ((age - 0.45) / 0.55).clamp(0.0, 1.0);
+    let open: f32 = 1.0 - closing * closing * (3.0 - 2.0 * closing);
+    let tone: Color = heat(age);
+    let seed: f32 = scar.from.x * 0.37 + scar.from.y * 0.71;
+    let along: Vec2 = scar.to - scar.from;
+    let side: Vec2 = Vec2::new(-along.y, along.x).normalise();
+    let middle: Vec2 = scar.from.lerp(scar.to, 0.5);
+
+    let swell: f32 = 0.8 + 0.4 * wobble(seed, 1.0);
+    canvas.sized(&art.glow, middle, scar.width * 3.4 * swell, tone.with_alpha(0.3 * (1.0 - age)));
+
+    let ragged = |k: f32| -> Vec2 { side * ((wobble(seed, k) - 0.5) * scar.width * 0.35 * open) };
+    let kink: Vec2 = middle + ragged(2.0);
+    for (k, (a, b)) in [(scar.from, kink), (kink, scar.to)].into_iter().enumerate() {
+        let wide: f32 = scar.width * open * (0.45 + 0.4 * wobble(seed, 3.0 + k as f32));
+        canvas.line(a, b, wide.max(PIXEL * open), tone.with_alpha(0.9 * (1.0 - age * 0.6)));
+    }
+    if age < 0.3 {
+        canvas.line(scar.from, kink, PIXEL, Color::WHITE.with_alpha(1.0 - age / 0.3));
+        canvas.line(kink, scar.to, PIXEL, Color::WHITE.with_alpha(1.0 - age / 0.3));
+    }
+    if age < 0.6 {
+        for k in 0..2 {
+            let flicker: f32 = (scar.life * 9.0 + wobble(seed, 7.0 + k as f32) * TAU).sin().max(0.0);
+            let lip: Vec2 = middle + side * (if k == 0 { 1.0 } else { -1.0 } * scar.width * 0.5 * open);
+            canvas.square(lip, PIXEL, heat(age * 0.6).with_alpha(flicker * (1.0 - age / 0.6)));
+        }
+    }
+}
+
+/// What pops up over a critical hit while damage done does not show in numbers,
+/// which show it instead.
+pub const CRIT_WORD: &str = "CRIT!";
+
+/// How long a number of damage done shows, how fast it rises, and how many
+/// show at most.
+const NUMBER_LIFE: f32 = 0.8;
+const NUMBER_RISE: f32 = 40.0;
+const MOST_NUMBERS: usize = 120;
+
+/// Damage done, shown over what took it.
+struct Number {
+    pos:    Vec2,
+    amount: f32,
+    crit:   bool,
+    life:   f32,
+}
+
 /// A self-contained cosmetic system — particles, after-images, shockwaves,
 /// beams, popups, and screen shake — with no knowledge of game logic. The game
 /// drives it. While `recorded`, it also notes down every [`Fx`] it is asked for.
@@ -301,21 +403,25 @@ const OURS: f32 = 48.0;
 pub struct Effects {
     /// Where the ships are: what is made right by one keeps time with it in a
     /// field, as the ships themselves do, and the rest slows down there.
-    pub ships:   Vec<Vec2>,
-    particles:   Vec<Particle>,
-    debris:      Vec<Debris>,
-    shards:      Vec<Shard>,
-    smoke:       Vec<Smoke>,
-    flashes:     Vec<Flash>,
-    afterimages: Vec<Afterimage>,
-    rings:       Vec<Ring>,
-    beams:       Vec<Beam>,
-    strikes:     Vec<SkyBolt>,
-    waves:       Vec<Wave>,
-    popups:      Vec<Popup>,
-    shake:       f32,
-    glare:       f32,
-    recorded:    Option<Vec<Fx>>,
+    pub ships:        Vec<Vec2>,
+    particles:        Vec<Particle>,
+    debris:           Vec<Debris>,
+    shards:           Vec<Shard>,
+    smoke:            Vec<Smoke>,
+    flashes:          Vec<Flash>,
+    afterimages:      Vec<Afterimage>,
+    rings:            Vec<Ring>,
+    beams:            Vec<Beam>,
+    strikes:          Vec<SkyBolt>,
+    scars:            Vec<Scar>,
+    waves:            Vec<Wave>,
+    popups:           Vec<Popup>,
+    numbers:          Vec<Number>,
+    /// Whether the damage done shows in numbers over what took it.
+    pub show_numbers: bool,
+    shake:            f32,
+    glare:            f32,
+    recorded:         Option<Vec<Fx>>,
 }
 
 impl Effects {
@@ -373,6 +479,9 @@ impl Effects {
                 } => self.spawn_wave(at(pos), radius, life, color),
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
+                Fx::Number { pos, amount, crit } => self.spawn_number(at(pos), amount, crit),
+                Fx::Scar { from, to, width } => self.spawn_scar(at(from), at(to), width),
+                Fx::Ripple { pos, along, color } => self.spawn_ripple(at(pos), at(along), color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
                 Fx::Shake(amount) => self.add_shake(amount),
                 Fx::Glare(amount) => self.spawn_glare(amount),
@@ -697,6 +806,41 @@ impl Effects {
         }
     }
 
+    /// Leaves a glowing cut `width` across from `from` to `to`, where a lance went
+    /// through rock: white hot at first, cooling through yellow, orange and red,
+    /// then closing up from its sides.
+    pub fn spawn_scar(&mut self, from: Vec2, to: Vec2, width: f32) {
+        self.note(Fx::Scar {
+            from: [from.x, from.y],
+            to: [to.x, to.y],
+            width,
+        });
+        self.scars.push(Scar {
+            keeps: false,
+            from,
+            to,
+            width,
+            life: SCAR_LIFE,
+        });
+    }
+
+    /// Has the face of a wall ripple like water at `pos`, where a shot slipped in
+    /// or out of it going along `along`, with a few drops thrown off the face.
+    pub fn spawn_ripple(&mut self, pos: Vec2, along: Vec2, color: Rgb) {
+        self.note(Fx::Ripple {
+            pos: [pos.x, pos.y],
+            along: [along.x, along.y],
+            color,
+        });
+        self.spawn_ring(pos, RIPPLE_RADIUS, color);
+        self.spawn_ring(pos, RIPPLE_RADIUS * 0.55, lighter(color));
+        let face: Vec2 = Vec2::new(-along.y, along.x);
+        for (k, side) in [1.0, -1.0, 1.0, -1.0].into_iter().enumerate() {
+            let speed: f32 = 90.0 + 50.0 * k as f32;
+            self.spawn_spark(pos, (face * side - along * 0.4) * speed, lighter(color), 0.25, 3.0);
+        }
+    }
+
     /// Sends a shockwave out to `radius` over `life` seconds, flinging grit
     /// along with its front.
     pub fn spawn_wave(&mut self, pos: Vec2, radius: f32, life: f32, color: Rgb) {
@@ -792,6 +936,23 @@ impl Effects {
             text,
             life: POPUP_LIFE,
             color: opaque(color),
+        });
+    }
+
+    /// Shows the damage `amount` done to what is at `pos`, bigger and golden if
+    /// any of it was a critical hit.
+    pub fn spawn_number(&mut self, pos: Vec2, amount: f32, crit: bool) {
+        self.note(Fx::Number {
+            pos: [pos.x, pos.y],
+            amount,
+            crit,
+        });
+        let drift: f32 = (wobble(pos.x + pos.y, amount) - 0.5) * 24.0;
+        self.numbers.push(Number {
+            pos: pos + Vec2::new(drift, -12.0),
+            amount,
+            crit,
+            life: NUMBER_LIFE,
         });
     }
 
@@ -903,11 +1064,25 @@ impl Effects {
         }
         self.strikes.retain(|s: &SkyBolt| s.life > 0.0);
 
+        for scar in &mut self.scars {
+            let dt: f32 = slowed(scar.keeps, scar.from.lerp(scar.to, 0.5));
+            scar.life -= dt;
+        }
+        self.scars.retain(|s: &Scar| s.life > 0.0);
+        cap(&mut self.scars, MOST_SCARS);
+
         for popup in &mut self.popups {
             popup.pos.y -= 45.0 * dt;
             popup.life -= dt;
         }
         self.popups.retain(|p: &Popup| p.life > 0.0);
+
+        for number in &mut self.numbers {
+            number.pos.y -= NUMBER_RISE * dt;
+            number.life -= dt;
+        }
+        self.numbers.retain(|n: &Number| n.life > 0.0);
+        cap(&mut self.numbers, MOST_NUMBERS);
     }
 
     /// The current frame's shake displacement in arena units, oscillating with `time`.
@@ -922,6 +1097,9 @@ impl Effects {
     /// Draws everything that is light, to be added to what is behind.
     pub fn draw_lights(&self, canvas: &mut Canvas, art: &Art, ship: Ship) {
         self.draw_strikes(canvas, art);
+        for scar in &self.scars {
+            draw_scar(canvas, art, scar);
+        }
         for wave in &self.waves {
             draw_wave(canvas, art, wave);
         }
@@ -1033,7 +1211,24 @@ impl Effects {
 
     /// Draws the popups.
     pub fn draw_popups(&self, canvas: &mut Canvas) {
-        for popup in &self.popups {
+        for number in self.numbers.iter().filter(|_| self.show_numbers) {
+            let left: f32 = number.life / NUMBER_LIFE;
+            let alpha: f32 = (left * 3.0).min(1.0);
+            let (style, color): (Style, Color) = if number.crit {
+                (Style::Small, Color::rgb(1.0, 0.82, 0.27))
+            } else {
+                (Style::Tiny, Color::rgb(1.0, 1.0, 0.92))
+            };
+            let words: String = format!("{:.0}", number.amount.max(1.0));
+            let Vec2 { x, y } = number.pos;
+            canvas.text_centered(&words, x + PIXEL, y + PIXEL, style, Color::rgba(0.0, 0.0, 0.0, 0.6 * alpha));
+            canvas.text_centered(&words, x, y, style, color.with_alpha(alpha));
+        }
+        for popup in self
+            .popups
+            .iter()
+            .filter(|p: &&Popup| !(self.show_numbers && p.text == CRIT_WORD))
+        {
             let alpha: f32 = (popup.life / POPUP_LIFE * 2.0).min(1.0);
             let Vec2 { x, y } = popup.pos;
             canvas.text_centered(&popup.text, x, y, Style::Tiny, popup.color.with_alpha(alpha));

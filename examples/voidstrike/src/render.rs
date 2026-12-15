@@ -243,7 +243,15 @@ pub fn draw_world(
         if !bullet.friendly && paces.at(bullet.pos) < 1.0 {
             draw_lag(canvas, art, bullet);
         }
-        draw_bullet(canvas, art, bullet, world.time);
+        let lance: bool = bullet.charged && bullet.weapon == WeaponType::Railgun;
+        if bullet.ghost && !lance && world.arena.solid_at(bullet.pos) {
+            let flicker: f32 = 0.25 + 0.15 * (world.time * 24.0 + bullet.pos.x * 0.1).sin();
+            let color: Color = opaque(bullet.color());
+            canvas.ring(bullet.pos, bullet.size * 0.7, color.with_alpha(flicker + 0.2));
+            draw_orb(canvas, art, bullet.pos, bullet.size / 12.0, color.with_alpha(flicker));
+        } else {
+            draw_bullet(canvas, art, bullet, world.time);
+        }
     }
     draw_sweeps(world, canvas, art, (view, visible));
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {

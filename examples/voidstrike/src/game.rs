@@ -269,6 +269,7 @@ pub struct Voidstrike {
     best:       u32,
     shake:      bool,
     scanlines:  bool,
+    numbers:    bool,
     fps_limit:  Option<u32>,
     slowed:     bool,
     clocks:     render::Clocks,
@@ -297,6 +298,7 @@ impl Voidstrike {
             best:       0,
             shake:      true,
             scanlines:  true,
+            numbers:    true,
             fps_limit:  None,
             slowed:     false,
             clocks:     render::Clocks::default(),
@@ -1018,19 +1020,20 @@ impl Voidstrike {
                 1 => Self::turn_volume(ctx, AudioChannel::Sfx, pick.step),
                 2 => self.shake = !self.shake,
                 3 => self.scanlines = !self.scanlines,
-                4 => {
+                4 => self.numbers = !self.numbers,
+                5 => {
                     set_small_interface(!small_interface());
                 }
-                5 => {
+                6 => {
                     let on: bool = ctx.fullscreen();
                     ctx.set_fullscreen(!on);
                 }
-                6 => {
+                7 => {
                     let on: bool = ctx.vsync();
                     ctx.set_vsync(!on);
                 }
-                7 if !ctx.vsync() => self.fps_limit = menu::turn_limit(self.fps_limit, pick.step),
-                7 => {}
+                8 if !ctx.vsync() => self.fps_limit = menu::turn_limit(self.fps_limit, pick.step),
+                8 => {}
                 _ if pick.pressed => return *under,
                 _ => {}
             }
@@ -1297,6 +1300,7 @@ impl Game for Voidstrike {
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         self.clocks.step(&self.world);
+        self.world.fx.show_numbers = self.numbers;
         let Some(art) = &self.art else { return };
 
         let world: &World = &self.world;
@@ -1312,6 +1316,7 @@ impl Game for Voidstrike {
                 effects:   ctx.channel_volume(AudioChannel::Sfx),
                 shake:     self.shake,
                 scanlines: self.scanlines,
+                numbers:   self.numbers,
                 small:     small_interface(),
                 full:      ctx.fullscreen(),
                 vsync:     ctx.vsync(),

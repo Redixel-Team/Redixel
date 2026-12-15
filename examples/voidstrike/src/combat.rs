@@ -6,7 +6,7 @@ use crate::{
     combo::{Combo, Traits},
     common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
     deck::Ascent,
-    effects::{Burn, Effects},
+    effects::{Burn, CRIT_WORD, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
     pace::Paces,
     quirk::{Flaw, Quirk},
@@ -125,6 +125,9 @@ const WELL_DRAG: f32 = 2.5;
 
 /// How many sparks fall into it each second.
 pub(crate) const WELL_SPARKS: f32 = 6000.0;
+
+/// How wide a cut a lance leaves through rock, for how wide it is.
+const SCAR_SHARE: f32 = 0.6;
 
 /// How many sparks fly off each enemy a lance goes through.
 const LANCE_SPARKS: usize = 200;
@@ -789,6 +792,8 @@ impl World {
 
     pub(crate) fn step_bullets(&mut self, dt: f32, trail_due: bool) {
         let mut sparks: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
+        let mut scars: Vec<(Vec2, Vec2, f32)> = Vec::new();
+        let mut ripples: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
         let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
         let homes: Vec<Option<Vec2>> = self
             .players
@@ -859,6 +864,13 @@ impl World {
                 }
             } else {
                 bullet.pos = to;
+                let (inside, was): (bool, bool) = (self.arena.solid_at(to), self.arena.solid_at(from));
+                let lance: bool = bullet.charged && bullet.weapon == WeaponType::Railgun;
+                if bullet.ghost && lance && (inside || was) {
+                    scars.push((from, to, bullet.size * SCAR_SHARE));
+                } else if bullet.ghost && inside != was {
+                    ripples.push((if inside { to } else { from }, bullet.vel.normalise(), bullet.color()));
+                }
             }
 
             if bullet.life <= 0.0 || !on_map(bullet.pos) {
@@ -877,6 +889,12 @@ impl World {
         for (pos, back, color) in sparks {
             let seed: f32 = self.rng.unit() * 100.0;
             self.fx.spawn_spray(pos, back, color, seed);
+        }
+        for (from, to, width) in scars {
+            self.fx.spawn_scar(from, to, width);
+        }
+        for (pos, along, color) in ripples {
+            self.fx.spawn_ripple(pos, along, color);
         }
         self.fork_bullets();
     }
@@ -967,6 +985,9 @@ impl World {
 
         enemy.flash = 0.08;
         enemy.slayer = pilot;
+        if critical {
+            self.critted.push(id);
+        }
         if !kind.is_boss() {
             enemy.vel += push;
         }
@@ -986,7 +1007,7 @@ impl World {
     fn spread_critical(&mut self, (pilot, weapon): (usize, Option<WeaponType>), id: u32, pos: Vec2, damage: f32) {
         const COLOR: Rgb = (255, 220, 90);
 
-        self.fx.spawn_popup(pos, "CRIT!".into(), COLOR);
+        self.fx.spawn_popup(pos, CRIT_WORD.into(), COLOR);
         self.fx.spawn_ring(pos, CRIT_REACH, COLOR);
         let mut spread: f32 = 0.0;
         for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| e.id != id) {
@@ -1889,6 +1910,36 @@ mod tests {
         fly(&mut world, 70);
         assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
         assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    #[test]
+    fn a_lance_leaves_a_glowing_cut_through_rock_and_a_phased_shot_ripples_its_face() {
+        use crate::effects::Fx;
+
+        let shoot = |weapon: WeaponType, phased: bool| -> Vec<Fx> {
+            let mut world: World = empty_world();
+            world.enemies.clear();
+            world.fx.record();
+            world.players[0].pos = Vec2::new(100.0, 190.0);
+            world.players[0].facing = 0.0;
+            world.players[0].base = weapon;
+            if phased {
+                world.players[0].loadout.grant(Upgrade::Phased);
+                world.shoot(0);
+            } else {
+                world.players[0].charge = 1.0;
+                world.release_charge(0);
+            }
+            fly(&mut world, 30);
+            world.fx.take_recorded()
+        };
+        let lance: Vec<Fx> = shoot(WeaponType::Railgun, false);
+        assert!(lance.iter().filter(|f: &&Fx| matches!(f, Fx::Scar { .. })).count() > 3);
+        assert!(!lance.iter().any(|f: &Fx| matches!(f, Fx::Ripple { .. })));
+
+        let phased: Vec<Fx> = shoot(WeaponType::Echo, true);
+        assert!(phased.iter().filter(|f: &&Fx| matches!(f, Fx::Ripple { .. })).count() >= 2);
+        assert!(!phased.iter().any(|f: &Fx| matches!(f, Fx::Scar { .. })));
     }
 
     #[test]

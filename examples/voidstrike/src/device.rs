@@ -99,7 +99,7 @@ const MAW_COST: f32 = 0.5;
 /// its ship does, how much harder a shot it sends back hits, and how much it
 /// burns, and repairs for each rank, in a second.
 const DOME_REACH: f32 = 135.0;
-const DOME_TIME: f32 = 4.0;
+const DOME_TIME: f32 = 4.5;
 const DOME_PACE: f32 = 190.0;
 const DOME_RETURN: f32 = 3.0;
 const DOME_HEAT: f32 = 55.0;
@@ -151,7 +151,7 @@ pub(crate) const GORGED_TIME: f32 = 3.0;
 /// ends with if it was held up for as long, and what part of that it does at
 /// least.
 const FIELD_REACH: f32 = 235.0;
-const FIELD_TIME: f32 = 3.0;
+const FIELD_TIME: f32 = 2.4;
 const FIELD_BLAST: f32 = 110.0;
 const FIELD_LEAST: f32 = 0.35;
 
@@ -160,7 +160,7 @@ const FIELD_LEAST: f32 = 0.35;
 /// besides, and how soon and how much of it comes around again if it does.
 const DEBT_REACH: (f32, f32) = (80.0, 60.0);
 const DEBT_TIME: f32 = 2.0;
-const DEBT_SHARE: f32 = 0.6;
+const DEBT_SHARE: f32 = 0.45;
 const DEBT_AGAIN: (f32, f32) = (0.5, 0.5);
 
 /// How long enemies stay slow after leaving a field of tar.

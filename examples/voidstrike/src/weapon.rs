@@ -124,7 +124,7 @@ impl WeaponType {
         match self {
             WeaponType::Pulse => PULSE,
             WeaponType::Hammer => WeaponStats {
-                damage: 42.0,
+                damage: 36.0,
                 cooldown: 0.45,
                 speed: 600.0,
                 life: 0.72,
@@ -135,7 +135,7 @@ impl WeaponType {
                 ..PULSE
             },
             WeaponType::Needle => WeaponStats {
-                damage: 4.4,
+                damage: 4.8,
                 pellets: 2,
                 cooldown: 0.12,
                 spread: 0.07,
@@ -212,7 +212,7 @@ impl WeaponType {
                 ..PULSE
             },
             WeaponType::Disc => WeaponStats {
-                damage: 26.0,
+                damage: 36.0,
                 cooldown: 0.2,
                 speed: 760.0,
                 life: 1.0,
@@ -232,14 +232,14 @@ impl WeaponType {
                 ..PULSE
             },
             WeaponType::Tongue => WeaponStats {
-                damage: 22.0,
-                cooldown: 0.3,
+                damage: 32.0,
+                cooldown: 0.26,
                 recoil: 0.0,
                 shove: 0.0,
                 ..PULSE
             },
             WeaponType::Echo => WeaponStats {
-                damage: 16.0,
+                damage: 13.6,
                 cooldown: 0.3,
                 speed: 640.0,
                 size: 12.0,

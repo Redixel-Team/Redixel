@@ -19,14 +19,14 @@ use crate::{
 const LASH_REACH: f32 = 190.0;
 const LASH_TIME: f32 = 0.2;
 const TONGUE_WIDTH: f32 = 10.0;
-const LASH_DAMAGE: f32 = 22.0;
+const LASH_DAMAGE: f32 = 32.0;
 /// How far a hook reaches with no charge and more for a full one, how fast it
 /// flies out, how hard it hits for a full charge, how long it holds still once
 /// it sticks, how long reeling a foe in takes, and how long it takes to come
 /// back limp or snapping.
 const HOOK_REACH: (f32, f32) = (270.0, 180.0);
 const HOOK_SPEED: f32 = 1600.0;
-const HOOK_DAMAGE: f32 = 70.0;
+const HOOK_DAMAGE: f32 = 100.0;
 const HOOK_HOLD: f32 = 0.08;
 const HOOK_REEL: f32 = 0.28;
 const HOOK_BACK: f32 = 0.18;
@@ -43,8 +43,8 @@ const GULP_MEND: (f32, f32) = (6.0, 0.25);
 /// ship from harm, and how much it heals of what it drains.
 pub const MAW_TIME: f32 = 1.4;
 const MAW_REACH: f32 = 260.0;
-const MAW_SUCK: f32 = 900.0;
-const MAW_DRAIN: f32 = 55.0;
+const MAW_SUCK: f32 = 1500.0;
+const MAW_DRAIN: f32 = 80.0;
 const MAW_BOSS_DRAIN: f32 = 0.4;
 const MAW_GULP_GUARD: f32 = 0.3;
 const MAW_MEND: f32 = 0.15;
@@ -367,6 +367,7 @@ impl World {
                 continue;
             }
             self.players[pilot].maw -= dt;
+            self.players[pilot].invulnerable = self.players[pilot].invulnerable.max(dt * 2.0);
             let (ship, mouth, reach): (Vec2, Vec2, f32) =
                 (self.players[pilot].pos, self.mouth(pilot), self.maw_reach(pilot));
             let loadout = &self.players[pilot].loadout;

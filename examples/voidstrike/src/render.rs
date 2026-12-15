@@ -159,6 +159,7 @@ pub fn draw_world(
     for quarry in world.enemies.iter().filter(|e: &&Enemy| e.quarry) {
         draw_bounty(canvas, art, quarry, world.time);
     }
+    draw_rivets(world, canvas, art);
     for husk in &world.husks {
         draw_enemy(world, canvas, art, (husk, clocks));
     }
@@ -1737,6 +1738,14 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
         }
         WeaponType::Needle => canvas.bolt(bullet.pos, dir, 30.0, PIXEL * 1.5, color),
         WeaponType::Disc => draw_disc(canvas, art, bullet, (color, time)),
+        WeaponType::Rivet => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x) * (1.5 * PIXEL);
+            canvas.line(bullet.pos - dir * 9.0, bullet.pos, 2.0 * PIXEL, color.lerp(Color::BLACK, 0.3));
+            canvas.line(bullet.pos - side, bullet.pos + side, 2.0 * PIXEL, Color::WHITE);
+            if bullet.back {
+                draw_glow(canvas, art, bullet.pos, 0.4, color.with_alpha(0.5));
+            }
+        }
         WeaponType::Barb => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x);
             draw_glow(canvas, art, bullet.pos, 0.5, color.with_alpha(0.4));
@@ -1808,6 +1817,44 @@ fn draw_glow(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color
 fn draw_orb(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color) {
     canvas.sized(&art.orb, pos, ORB_SIZE * scale, color);
     canvas.sized(&art.orb, pos, ORB_SIZE * scale * 0.5, Color::rgba(1.0, 1.0, 1.0, 0.9));
+}
+
+/// Draws the rivets driven into enemies, walls and the ground, studs glinting now
+/// and then, glowing if hot, blinking as they are about to give way, and the
+/// wires sparking between those of ships that wire them.
+fn draw_rivets(world: &World, canvas: &mut Canvas, art: &Art) {
+    let time: f32 = world.time;
+    canvas.blend(Blend::Additive);
+    for (from, to, owner) in world.wires() {
+        let color: Color = opaque(world.ship_color(owner)).lerp(Color::WHITE, 0.4);
+        let (along, side): (Vec2, Vec2) = (to - from, (to - from).normalise());
+        let side: Vec2 = Vec2::new(-side.y, side.x);
+        let mut last: Vec2 = from;
+        for k in 1..=6 {
+            let jitter: f32 = (time * 40.0 + k as f32 * 2.3 + from.x).sin() * 4.0 * if k == 6 { 0.0 } else { 1.0 };
+            let next: Vec2 = from + along * (k as f32 / 6.0) + side * jitter;
+            canvas.line(last, next, PIXEL, color.with_alpha(0.75));
+            last = next;
+        }
+    }
+    canvas.blend(Blend::Alpha);
+    let steel: Color = opaque(WeaponType::Rivet.color()).lerp(Color::rgb(0.7, 0.75, 0.8), 0.6);
+    for rivet in &world.rivets {
+        if rivet.life < 1.0 && (rivet.life * 10.0).fract() < 0.5 {
+            continue;
+        }
+        let hot: bool = world.players[rivet.owner].loadout.has(Upgrade::HotRivets);
+        if hot {
+            draw_glow(canvas, art, rivet.pos, 0.35, Color::rgba(1.0, 0.45, 0.1, 0.6));
+        }
+        let head: Color = if hot { Color::rgb(1.0, 0.6, 0.25) } else { steel };
+        canvas.square(rivet.pos, 3.0 * PIXEL, head.lerp(Color::BLACK, 0.45));
+        canvas.square(rivet.pos, 2.0 * PIXEL, head);
+        let glint: bool = (time * 0.7 + rivet.pos.x * 0.013).fract() < 0.08;
+        if glint {
+            canvas.square(rivet.pos - Vec2::splat(PIXEL * 0.5), PIXEL, Color::WHITE);
+        }
+    }
 }
 
 /// Draws a shield disc spinning on its way, faster and throwing sparks while

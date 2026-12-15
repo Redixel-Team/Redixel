@@ -88,9 +88,11 @@ const ANCHOR_PIERCE: u32 = 2;
 /// How hard the copy beside a ship hits for what the ship does.
 const WING_SHARE: f32 = 0.6;
 
-/// How many enemies an arc welder's lightning reaches, and how many its storm.
-const WELD_JUMPS: usize = 2;
-const WELD_TARGETS: u32 = 7;
+/// How many rivets a recall fans out, how far apart, and how far its magnet
+/// reaches, with no charge and more for a full one.
+const RECALL_FAN: u32 = 5;
+const RECALL_SPREAD: f32 = 0.18;
+const RECALL_REACH: (f32, f32) = (300.0, 450.0);
 /// How far a shield disc looks for the next foe to go on to, and how hard it
 /// turns onto it; how far apart split discs fly, how big and how hard each is;
 /// how long a saw-edged one grinds a foe, how often it bites and how hard.
@@ -243,7 +245,7 @@ impl World {
     }
 
     /// A shot of the weapon in hand, with everything that bears on it.
-    fn forge(&self, pilot: usize, pos: Vec2, dir: Vec2) -> Bullet {
+    pub(crate) fn forge(&self, pilot: usize, pos: Vec2, dir: Vec2) -> Bullet {
         let mut bullet: Bullet = self.plain_shot(pilot, self.players[pilot].weapon(), pos, dir);
         bullet.damage *= self.players[pilot].share(Flaw::Power);
         bullet.blast_damage *= self.players[pilot].share(Flaw::Power);
@@ -316,7 +318,8 @@ impl World {
                     bullet.damage = damage * SPLIT_SHARE;
                     bullet.size *= SPLIT_SIZE;
                 }
-                Upgrade::Solder => bullet.chills = true,
+                Upgrade::HotRivets => bullet.ignites = true,
+                Upgrade::LiveWire => bullet.arcs = true,
                 Upgrade::Barbed => bullet.venom = true,
                 Upgrade::Phased => {
                     bullet.ghost = true;
@@ -391,15 +394,6 @@ impl World {
             self.arc(pilot, ARC_JUMPS + extra);
             return;
         }
-        if weapon == WeaponType::Welder {
-            let extra: usize = if self.players[pilot].loadout.has(Upgrade::Overvolt) {
-                2
-            } else {
-                0
-            };
-            self.arc(pilot, WELD_JUMPS + extra);
-            return;
-        }
 
         let single: bool = weapon == WeaponType::Scatter && self.players[pilot].loadout.has(Upgrade::MassDriver);
         let split: bool = weapon == WeaponType::Disc && self.players[pilot].loadout.has(Upgrade::SplitDisc);
@@ -459,19 +453,6 @@ impl World {
             .filter(|e: &&Enemy| self.arena.clear_path(pos, e.pos, 4.0))
             .min_by(|a: &&Enemy, b: &&Enemy| (a.pos - pos).length_sq().total_cmp(&(b.pos - pos).length_sq()))
             .map(|e: &Enemy| e.pos)
-    }
-
-    /// Lightning from `pos` into so many enemies around it, for the ship `pilot`.
-    pub(crate) fn zap_around(&mut self, pilot: usize, pos: Vec2, (reach, targets): (f32, usize), damage: f32) {
-        let color: Rgb = self.ship_color(pilot);
-        let mut struck: Vec<u32> = Vec::new();
-        while struck.len() < targets
-            && let Some(index) = self.nearest_enemy(pos, reach, &struck)
-        {
-            struck.push(self.enemies[index].id);
-            self.fx.spawn_beam(pos, self.enemies[index].pos, color);
-            self.damage_enemy((pilot, None), index, damage, pos, Vec2::ZERO);
-        }
     }
 
     /// Lightning from the ship to the nearest enemy ahead of it, and on from
@@ -710,9 +691,17 @@ impl World {
                     });
                 }
             }
-            WeaponType::Welder => {
-                let more: u32 = extra(Upgrade::Overvolt, 2);
-                self.storm(pilot, (count(WELD_TARGETS) + more) as usize, 58.0 * each);
+            WeaponType::Rivet => {
+                for i in 0..RECALL_FAN {
+                    self.bullets.push(Bullet {
+                        vel: towards(fanned(i, RECALL_FAN, RECALL_SPREAD)) * plain.vel.length(),
+                        damage: 30.0 * power,
+                        charged: false,
+                        ..plain.clone()
+                    });
+                }
+                let (least, more): (f32, f32) = RECALL_REACH;
+                self.recall_rivets(pilot, least + more * charge, 14.0 * power);
             }
             WeaponType::Barb => self.bullets.push(Bullet {
                 vel: from_angle(facing) * 520.0,
@@ -810,6 +799,7 @@ impl World {
         let mut caught: Vec<usize> = Vec::new();
         let mut bites: Vec<(usize, usize)> = Vec::new();
         let mut moving_on: Vec<usize> = Vec::new();
+        let mut driven: Vec<(usize, Vec2)> = Vec::new();
         let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
         let homes: Vec<Option<Vec2>> = self
             .players
@@ -895,6 +885,9 @@ impl World {
 
             if !bullet.ghost && self.arena.solid_at(to) && !self.arena.solid_at(from) {
                 sparks.push((from, -bullet.vel.normalise(), bullet.color()));
+                if bullet.weapon == WeaponType::Rivet && !bullet.charged && !bullet.back {
+                    driven.push((bullet.owner, from));
+                }
                 if bullet.bounces > 0 {
                     bullet.bounces -= 1;
                     bullet.struck.clear();
@@ -922,6 +915,9 @@ impl World {
             }
 
             if bullet.life <= 0.0 || !on_map(bullet.pos) {
+                if bullet.weapon == WeaponType::Rivet && !bullet.charged && !bullet.back && !bullet.destroyed {
+                    driven.push((bullet.owner, bullet.pos));
+                }
                 bullet.destroyed = true;
             }
 
@@ -951,6 +947,9 @@ impl World {
         }
         for index in moving_on {
             self.next_hop(index);
+        }
+        for (owner, pos) in driven {
+            self.drive_rivet(owner.min(self.players.len() - 1), pos, None);
         }
         for pilot in caught {
             self.players[pilot].shoot_cooldown = 0.0;
@@ -1072,7 +1071,7 @@ impl World {
 
     /// Hurts an enemy from `from`, sometimes doubly, and knocks it by `push`,
     /// counting it to the ship `pilot` and the `weapon` it was dealt with.
-    fn damage_enemy(
+    pub(crate) fn damage_enemy(
         &mut self,
         (pilot, weapon): (usize, Option<WeaponType>),
         index: usize,
@@ -1242,6 +1241,7 @@ impl World {
                 _ => 1.0,
             };
         let disc: bool = bullet.weapon == WeaponType::Disc && !bullet.charged && !bullet.back;
+        let rivet: bool = bullet.weapon == WeaponType::Rivet && !bullet.charged && !bullet.back;
         let force: f32 = 300.0 * (damage / 20.0).min(1.5) * (PLAYER_SIZE / kind.stats().size) * shove;
         let (from, color): (Vec2, Rgb) = (bullet.pos, bullet.color());
         let push: Vec2 = bullet.vel.normalise() * force;
@@ -1257,6 +1257,10 @@ impl World {
             self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
         }
         self.damage_enemy((pilot, Some(shot)), target, damage, from, push);
+        if rivet {
+            let (id, size): (u32, f32) = (self.enemies[target].id, kind.stats().size);
+            self.drive_rivet(pilot, from, Some((id, pos, size)));
+        }
         if disc {
             let reach: f32 = (self.bullets[index].size + kind.stats().size) / 2.0;
             let away: Vec2 = (self.bullets[index].pos - pos).normalise();

@@ -23,8 +23,9 @@ const FLAME_FADE: f32 = 0.35;
 
 /// - `Pulse`, `Hammer`, `Needle`: each ship's own, which never run out. Dependable;
 ///   heavy and short, sending enemies flying; quick and light, in pairs.
-/// - `Disc`, `Welder`, `Barb`, `Echo`: ships' own too. A shield thrown from foe
-///   to foe and back to be caught; lightning that jumps once; a slow dart through several enemies; a
+/// - `Disc`, `Rivet`, `Barb`, `Echo`: ships' own too. A shield thrown from foe
+///   to foe and back to be caught; rivets that stay where they hit until called
+///   back; lightning that jumps once; a slow dart through several enemies; a
 ///   shot that fires again by itself a moment later.
 /// - `Scatter`: devastating up close.
 /// - `Flare`: sets enemies on fire and burns bullets out of the air.
@@ -44,7 +45,7 @@ pub enum WeaponType {
     Plasma,
     Ion,
     Disc,
-    Welder,
+    Rivet,
     Barb,
     Echo,
 }
@@ -103,7 +104,7 @@ impl WeaponType {
         WeaponType::Plasma,
         WeaponType::Ion,
         WeaponType::Disc,
-        WeaponType::Welder,
+        WeaponType::Rivet,
         WeaponType::Barb,
         WeaponType::Echo,
     ];
@@ -221,10 +222,13 @@ impl WeaponType {
                 shove: 0.5,
                 ..PULSE
             },
-            WeaponType::Welder => WeaponStats {
-                damage: 12.0,
-                cooldown: 0.22,
-                recoil: 15.0,
+            WeaponType::Rivet => WeaponStats {
+                damage: 13.0,
+                cooldown: 0.17,
+                speed: 900.0,
+                life: 0.6,
+                size: 8.0,
+                recoil: 8.0,
                 ..PULSE
             },
             WeaponType::Barb => WeaponStats {
@@ -262,7 +266,7 @@ impl WeaponType {
             WeaponType::Plasma => [Upgrade::Fission, Upgrade::Gravity],
             WeaponType::Ion => [Upgrade::Stasis, Upgrade::Relay],
             WeaponType::Disc => [Upgrade::SplitDisc, Upgrade::SawEdge],
-            WeaponType::Welder => [Upgrade::Overvolt, Upgrade::Solder],
+            WeaponType::Rivet => [Upgrade::HotRivets, Upgrade::LiveWire],
             WeaponType::Barb => [Upgrade::Barbed, Upgrade::Hooked],
             WeaponType::Echo => [Upgrade::Reverb, Upgrade::Phased],
         }
@@ -281,7 +285,7 @@ impl WeaponType {
             WeaponType::Plasma => (235, 110, 255),
             WeaponType::Ion => (130, 170, 255),
             WeaponType::Disc => (120, 255, 214),
-            WeaponType::Welder => (255, 236, 120),
+            WeaponType::Rivet => (255, 236, 120),
             WeaponType::Barb => (255, 120, 170),
             WeaponType::Echo => (225, 235, 250),
         }
@@ -300,7 +304,7 @@ impl WeaponType {
             WeaponType::Plasma => "PLASMA CANNON",
             WeaponType::Ion => "ION ARC",
             WeaponType::Disc => "SHIELD DISC",
-            WeaponType::Welder => "ARC WELDER",
+            WeaponType::Rivet => "RIVETER",
             WeaponType::Barb => "BARB GUN",
             WeaponType::Echo => "ECHO GUN",
         }
@@ -319,7 +323,7 @@ impl WeaponType {
             WeaponType::Plasma => "SINGULARITY",
             WeaponType::Ion => "ION STORM",
             WeaponType::Disc => "PHALANX",
-            WeaponType::Welder => "TESLA STORM",
+            WeaponType::Rivet => "RECALL",
             WeaponType::Barb => "GREAT HARPOON",
             WeaponType::Echo => "TIME DEBT",
         }

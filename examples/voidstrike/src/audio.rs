@@ -348,7 +348,7 @@ impl Audio {
             Cue::Shoot(WeaponType::Plasma) => (Sfx::Plasma, 0.45),
             Cue::Shoot(WeaponType::Ion) => (Sfx::Ion, 0.35),
             Cue::Shoot(WeaponType::Disc) => (Sfx::Flare, 0.16),
-            Cue::Shoot(WeaponType::Welder) => (Sfx::Ion, 0.25),
+            Cue::Shoot(WeaponType::Rivet) => (Sfx::Ion, 0.25),
             Cue::Shoot(WeaponType::Barb) => (Sfx::Missile, 0.35),
             Cue::Shoot(WeaponType::Echo) => (Sfx::Pulse, 0.3),
             Cue::ChargedShot => (Sfx::Charged, 0.8),

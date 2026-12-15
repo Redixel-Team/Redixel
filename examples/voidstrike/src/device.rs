@@ -1,6 +1,8 @@
 //! What the newer ships' abilities do: the domes, turrets and fields they set up
 //! on the map for a while, and a lamprey's pulse.
 
+use std::f32::consts::TAU;
+
 use redixel::prelude::Vec2;
 
 use crate::{
@@ -71,7 +73,7 @@ impl Device {
             life,
             owner,
             cooldown: 0.0,
-            zap: ZAP_EVERY,
+            zap: SPIKE_EVERY,
             shots: 0,
             stops: false,
             held: 0.0,
@@ -132,10 +134,10 @@ const MISSILE_DAMAGE: f32 = 24.0;
 const MISSILE_BLAST: (f32, f32) = (60.0, 22.0);
 /// How often a turret zaps, how far, how many and how hard, how close it repairs
 /// its ship and how much in a second, and what it goes out with.
-const ZAP_EVERY: f32 = 1.8;
-const ZAP_REACH: f32 = 230.0;
-const ZAP_TARGETS: usize = 4;
-const ZAP_DAMAGE: f32 = 28.0;
+const SPIKE_EVERY: f32 = 2.2;
+const SPIKES: usize = 8;
+const SPIKE_SPEED: f32 = 560.0;
+const SPIKE_FLIGHT: f32 = 0.45;
 const REPAIR_REACH: f32 = 150.0;
 const REPAIR_RATE: f32 = 3.0;
 const SCUTTLE: (f32, f32) = (130.0, 90.0);
@@ -571,8 +573,8 @@ impl World {
         let rank = |upgrade: Upgrade| -> f32 { owner.loadout.rank(upgrade) as f32 };
         let pace: f32 = TURRET_COOLDOWN / (1.0 + 0.2 * rank(Upgrade::Autoloader));
         let heavy: f32 = 1.0 + 0.3 * rank(Upgrade::HeavyBarrel);
-        let (rockets, zaps): (bool, bool) =
-            (owner.loadout.has(Upgrade::RocketPod), owner.loadout.has(Upgrade::TeslaCoil));
+        let (rockets, spikes): (bool, bool) =
+            (owner.loadout.has(Upgrade::RocketPod), owner.loadout.has(Upgrade::SpikeStrip));
         let (follows, mends): (bool, bool) =
             (owner.loadout.holds(Relic::Treads), owner.loadout.holds(Relic::RepairArm));
 
@@ -584,12 +586,22 @@ impl World {
         if mends && leash.length() < REPAIR_REACH {
             self.heal(pilot, REPAIR_RATE * dt);
         }
-        if zaps {
+        if spikes {
             turret.zap -= dt;
             if turret.zap <= 0.0 {
-                turret.zap = ZAP_EVERY;
-                let damage: f32 = ZAP_DAMAGE * self.damage_multiplier(pilot);
-                self.zap_around(pilot, turret.pos, (ZAP_REACH, ZAP_TARGETS), damage);
+                turret.zap = SPIKE_EVERY;
+                let turn: f32 = turret.facing;
+                for k in 0..SPIKES {
+                    let dir: Vec2 = from_angle(turn + TAU * k as f32 / SPIKES as f32);
+                    self.bullets.push(Bullet {
+                        owner: pilot,
+                        damage: TURRET_DAMAGE * self.damage_multiplier(pilot),
+                        vel: dir * SPIKE_SPEED,
+                        life: SPIKE_FLIGHT,
+                        max_life: SPIKE_FLIGHT,
+                        ..Bullet::new(WeaponType::Rivet, turret.pos + dir * 16.0, dir)
+                    });
+                }
             }
         }
 
@@ -620,9 +632,7 @@ impl World {
             Bullet {
                 owner: pilot,
                 damage: TURRET_DAMAGE * power,
-                size: 6.0,
-                tint: Some(self.ship_color(pilot)),
-                ..Bullet::new(WeaponType::Pulse, muzzle, dir)
+                ..Bullet::new(WeaponType::Rivet, muzzle, dir)
             }
         };
         self.bullets.push(shot);
@@ -972,7 +982,7 @@ mod tests {
             Upgrade::Autoloader,
             Upgrade::HeavyBarrel,
             Upgrade::RocketPod,
-            Upgrade::TeslaCoil,
+            Upgrade::SpikeStrip,
         ] {
             assert!(dealt(&[upgrade]) > plain * 1.1, "{upgrade:?}");
         }

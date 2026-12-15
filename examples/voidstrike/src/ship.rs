@@ -86,7 +86,7 @@ impl Ship {
             Ship::Bulwark => WeaponType::Hammer,
             Ship::Phantom => WeaponType::Needle,
             Ship::Sentinel => WeaponType::Disc,
-            Ship::Engineer => WeaponType::Welder,
+            Ship::Engineer => WeaponType::Rivet,
             Ship::Lamprey => WeaponType::Barb,
             Ship::Chrono => WeaponType::Echo,
         }

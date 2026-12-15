@@ -13,6 +13,7 @@ use crate::{
     enemy::{Enemy, EnemyKind, Guard, Mode},
     pace::{Late, Paces},
     quirk::Quirk,
+    rivet::Rivet,
     sector::{Sector, Voyage},
     ship::Ship,
     upgrade::{LoadoutState, Upgrade},
@@ -24,7 +25,7 @@ use crate::{
 pub const PORT: u16 = 5000;
 
 /// Tells this game's builds apart from any other's on the same port.
-pub const PROTOCOL: u64 = 0x564F_4944_5354_5203;
+pub const PROTOCOL: u64 = 0x564F_4944_5354_5204;
 
 /// How many ships can fly together.
 pub const CREW: usize = 4;
@@ -212,6 +213,7 @@ pub struct Snapshot {
     pub wings:       Vec<(Point, f32)>,
     pub devices:     Vec<DeviceState>,
     pub late:        Vec<(Point, f32, Rgb, f32)>,
+    pub rivets:      Vec<(Point, u8, f32)>,
 }
 
 /// What there is to see of what an ability set up.
@@ -538,6 +540,11 @@ impl World {
                     again:  d.again,
                 })
                 .collect(),
+            rivets:      self
+                .rivets
+                .iter()
+                .map(|r: &Rivet| (point(r.pos), r.owner as u8, r.life))
+                .collect(),
             late:        self
                 .late
                 .iter()
@@ -723,6 +730,17 @@ impl World {
                 device
             })
             .collect();
+        self.rivets = snapshot
+            .rivets
+            .iter()
+            .map(|&(pos, owner, life): &(Point, u8, f32)| Rivet {
+                pos: vec(pos),
+                owner: usize::from(owner).min(self.players.len().saturating_sub(1)),
+                life,
+                host: None,
+                prick: 0.0,
+            })
+            .collect();
         self.late = snapshot
             .late
             .iter()
@@ -803,6 +821,7 @@ impl World {
         self.devices.clear();
         self.late.clear();
         self.mines.clear();
+        self.rivets.clear();
     }
 }
 

@@ -25,6 +25,7 @@ use crate::{
     pace::{Late, OPENING, Paces},
     quirk::{Flaw, Quirk},
     relic::Relic,
+    rivet::Rivet,
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     stop::{REPAIR_SHARE, Stop, Ware},
@@ -750,6 +751,8 @@ pub struct World {
     pub(crate) echoes:      Vec<(f32, Bullet)>,
     pub late:               Vec<(f32, Late)>,
     pub(crate) caught:      Vec<usize>,
+    pub rivets:             Vec<Rivet>,
+    pub(crate) wire_clock:  f32,
     pub hazards:            Vec<Hazard>,
     pub mines:              Vec<Vec2>,
     pub hole:               Option<Vec2>,
@@ -852,6 +855,8 @@ impl World {
             echoes: Vec::new(),
             late: Vec::new(),
             caught: Vec::new(),
+            rivets: Vec::new(),
+            wire_clock: 0.0,
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -1122,6 +1127,7 @@ impl World {
         self.hazards.clear();
         self.husks.clear();
         self.clouds.clear();
+        self.rivets.clear();
         self.zones.clear();
         self.revivals.clear();
         self.embers.clear();
@@ -1573,6 +1579,7 @@ impl World {
         self.step_tethers(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
+        self.step_rivets(dt);
         for pilot in std::mem::take(&mut self.caught) {
             if inputs.get(pilot).is_some_and(|i: &PlayerInput| i.shoot) && self.players[pilot].alive() {
                 self.shoot(pilot);

@@ -24,6 +24,7 @@ pub mod pace;
 pub mod quirk;
 pub mod relic;
 pub mod render;
+pub mod rivet;
 pub mod sector;
 pub mod ship;
 pub mod stop;

@@ -163,11 +163,11 @@ pub enum Upgrade {
     Autoloader,
     HeavyBarrel,
     RocketPod,
-    Overvolt,
-    Solder,
+    HotRivets,
+    LiveWire,
     TwinTurrets,
     Scuttle,
-    TeslaCoil,
+    SpikeStrip,
     WideMaw,
     Bloodletting,
     Transfusion,
@@ -260,11 +260,11 @@ impl Upgrade {
         Upgrade::Autoloader,
         Upgrade::HeavyBarrel,
         Upgrade::RocketPod,
-        Upgrade::Overvolt,
-        Upgrade::Solder,
+        Upgrade::HotRivets,
+        Upgrade::LiveWire,
         Upgrade::TwinTurrets,
         Upgrade::Scuttle,
-        Upgrade::TeslaCoil,
+        Upgrade::SpikeStrip,
         Upgrade::WideMaw,
         Upgrade::Bloodletting,
         Upgrade::Transfusion,
@@ -580,17 +580,20 @@ impl Upgrade {
                 Group::Ship(Ship::Engineer),
             )
             .after(Upgrade::HeavyBarrel),
-            Upgrade::Overvolt => Info::new(
-                "OVERVOLT",
-                "LIGHTNING JUMPS TWO MORE TIMES",
+            Upgrade::HotRivets => Info::new(
+                "HOT RIVETS",
+                "RIVETS SET WHAT THEY ARE IN ON FIRE",
                 1,
-                Group::Arsenal(WeaponType::Welder),
+                Group::Arsenal(WeaponType::Rivet),
             )
-            .or(Upgrade::Solder),
-            Upgrade::Solder => {
-                Info::new("SOLDER", "LIGHTNING SLOWS WHAT IT HITS", 1, Group::Arsenal(WeaponType::Welder))
-                    .or(Upgrade::Overvolt)
-            }
+            .or(Upgrade::LiveWire),
+            Upgrade::LiveWire => Info::new(
+                "LIVE WIRE",
+                "RIVETS CLOSE TOGETHER WIRE UP AND SHOCK ANY FOE IN BETWEEN",
+                1,
+                Group::Arsenal(WeaponType::Rivet),
+            )
+            .or(Upgrade::HotRivets),
             Upgrade::TwinTurrets => Info::new(
                 "TWIN TURRETS",
                 "TWO TURRETS CAN STAND AT ONCE",
@@ -603,9 +606,9 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Engineer),
             ),
-            Upgrade::TeslaCoil => Info::new(
-                "TESLA COIL",
-                "THE TURRET ZAPS ALL AROUND NOW AND THEN",
+            Upgrade::SpikeStrip => Info::new(
+                "SPIKE STRIP",
+                "THE TURRET SCATTERS RIVETS ALL AROUND NOW AND THEN",
                 1,
                 Group::Ability(Ship::Engineer),
             ),

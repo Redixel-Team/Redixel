@@ -104,11 +104,6 @@ const SPLIT_SHARE: f32 = 0.6;
 const SAW_TIME: f32 = 0.4;
 const SAW_BITE: f32 = 0.1;
 const SAW_SHARE: f32 = 0.35;
-/// How many shields a phalanx lines up, how far apart, and how much harder than
-/// a disc they shove.
-const PHALANX_SHIELDS: u32 = 5;
-const PHALANX_APART: f32 = 34.0;
-const PHALANX_SHOVE: f32 = 4.0;
 /// The color of a shot fired again by itself.
 const ECHO_TINT: Rgb = (170, 140, 255);
 
@@ -674,29 +669,7 @@ impl World {
                 ..plain
             }),
             WeaponType::Ion => self.storm(pilot, (count(STORM_TARGETS as u32) + relays) as usize, 65.0 * each),
-            WeaponType::Disc => {
-                let side: Vec2 = Vec2::new(-facing.sin(), facing.cos());
-                let split: bool = has(Upgrade::SplitDisc);
-                let (shields, scale): (u32, f32) = if split {
-                    (PHALANX_SHIELDS + 2, SPLIT_SIZE)
-                } else {
-                    (PHALANX_SHIELDS, 1.0)
-                };
-                for i in 0..shields {
-                    self.bullets.push(Bullet {
-                        pos: plain.pos + side * fanned(i, shields, PHALANX_APART * scale),
-                        vel: towards(0.0) * 380.0,
-                        size: (24.0 + 10.0 * charge) * scale,
-                        damage: 60.0 * power * scale,
-                        pierce: 99,
-                        hops: u32::from(has(Upgrade::SawEdge)),
-                        returns: false,
-                        life: 0.9,
-                        max_life: 0.9,
-                        ..plain.clone()
-                    });
-                }
-            }
+            WeaponType::Disc => self.raise_mirror(pilot, charge),
             WeaponType::Rivet => {
                 for i in 0..RECALL_FAN {
                     self.bullets.push(Bullet {
@@ -741,7 +714,7 @@ impl World {
         self.players[pilot].spend_ammo(weapon.stats().ammo * CHARGED_AMMO * charge);
         self.burst(pos, color, 24, 320.0, 0.4, 8.0);
         self.cue(match weapon {
-            WeaponType::Disc => Cue::Phalanx,
+            WeaponType::Disc => Cue::Mirror,
             WeaponType::Rivet => Cue::Magnet,
             WeaponType::Tongue => Cue::Hook,
             _ => Cue::ChargedShot,
@@ -760,6 +733,7 @@ impl World {
 
         self.step_wells(dt);
         self.step_lashes(dt);
+        self.step_mirrors(dt);
         for step in 0..steps {
             self.step_bullets(dt / steps as f32, trail_due && step == 0);
             self.resolve_hits();
@@ -1237,7 +1211,6 @@ impl World {
         let damage: f32 = bullet.current_damage();
         let shove: f32 = bullet.weapon.stats().shove
             * match (bullet.charged, bullet.weapon) {
-                (true, WeaponType::Disc) => PHALANX_SHOVE,
                 (true, _) => 1.5,
                 _ => 1.0,
             };
@@ -1660,10 +1633,12 @@ mod tests {
         }
     }
 
+    /// A shield disc's charged shot, its mirror, only sends back what comes at it.
     #[test]
     fn every_weapon_kills_with_plain_and_charged_shots() {
         for weapon in WeaponType::ALL {
-            for charged in [false, true] {
+            let mirror: bool = weapon == WeaponType::Disc;
+            for charged in [false, true].into_iter().filter(|&c: &bool| !(c && mirror)) {
                 let mut world: World = empty_world();
                 world.players[0].pos = Vec2::new(100.0, 60.0);
                 add_enemy(&mut world, EnemyKind::Skitter, Vec2::new(220.0, 60.0));
@@ -1908,6 +1883,8 @@ mod tests {
         assert!(stasis.enemies[0].stun > 0.0);
     }
 
+    /// A shield disc's fusions change its mirror only in what it sends back, as
+    /// the mirror's own tests show.
     #[test]
     fn every_fusion_changes_the_charged_shot_too() {
         let outcome = |weapon: WeaponType, fusion: Option<Upgrade>| -> String {
@@ -1959,7 +1936,10 @@ mod tests {
             seen
         };
 
-        for weapon in WeaponType::ALL {
+        for weapon in WeaponType::ALL
+            .into_iter()
+            .filter(|&w: &WeaponType| w != WeaponType::Disc)
+        {
             for fusion in weapon.fusions() {
                 assert!(outcome(weapon, Some(fusion)) != outcome(weapon, None), "{fusion:?}");
             }
@@ -2122,27 +2102,6 @@ mod tests {
                 .iter()
                 .all(|b: &Bullet| b.size < WeaponType::Disc.stats().size)
         );
-    }
-
-    #[test]
-    fn a_phalanx_lines_up_five_shields_that_swallow_enemy_shots() {
-        let mut world: World = disc_range(&[]);
-        world.enemies.clear();
-        world.players[0].charge = 1.0;
-        world.release_charge(0);
-        let shields: Vec<Vec2> = world.bullets.iter().map(|b: &Bullet| b.pos).collect();
-        assert_eq!(shields.len(), 5);
-        assert!(shields.iter().all(|p: &Vec2| (p.x - shields[0].x).abs() < 1e-3));
-        for k in 0..5 {
-            world.bullets.push(Bullet::hostile(
-                Vec2::new(760.0, 600.0 + (k as f32 - 2.0) * 34.0),
-                Vec2::X * -200.0,
-                10.0,
-            ));
-        }
-        fly(&mut world, 30);
-        assert!(world.bullets.iter().all(|b: &Bullet| b.friendly));
-        assert_eq!(world.bullets.len(), 5);
     }
 
     #[test]

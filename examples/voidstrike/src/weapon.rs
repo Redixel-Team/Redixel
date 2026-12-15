@@ -318,7 +318,7 @@ impl WeaponType {
             WeaponType::Railgun => "STAR LANCE",
             WeaponType::Plasma => "SINGULARITY",
             WeaponType::Ion => "ION STORM",
-            WeaponType::Disc => "PHALANX",
+            WeaponType::Disc => "MIRROR",
             WeaponType::Rivet => "RECALL",
             WeaponType::Tongue => "HOOK",
             WeaponType::Echo => "TIME DEBT",

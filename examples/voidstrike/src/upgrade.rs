@@ -540,14 +540,14 @@ impl Upgrade {
             }
             Upgrade::SplitDisc => Info::new(
                 "SPLIT DISC",
-                "THROW TWO SMALLER DISCS AT ONCE",
+                "THROW TWO SMALLER DISCS AT ONCE, AND MIRROR BACK IN TWO",
                 1,
                 Group::Arsenal(WeaponType::Disc),
             )
             .or(Upgrade::SawEdge),
             Upgrade::SawEdge => Info::new(
                 "SAW EDGE",
-                "THE DISC GRINDS EACH FOE BEFORE IT MOVES ON",
+                "THE DISC GRINDS EACH FOE BEFORE IT MOVES ON, AND THE MIRROR WHAT TOUCHES IT",
                 1,
                 Group::Arsenal(WeaponType::Disc),
             )

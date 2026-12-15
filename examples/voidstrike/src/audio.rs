@@ -413,7 +413,7 @@ impl Audio {
             Cue::Warning => (Sfx::Warning, 0.5),
             Cue::DiscHop => (Sfx::DiscHop, 0.3),
             Cue::DiscCatch => (Sfx::DiscCatch, 0.45),
-            Cue::Phalanx => (Sfx::Phalanx, 0.8),
+            Cue::Mirror => (Sfx::Phalanx, 0.8),
             Cue::DomeUp => (Sfx::DomeUp, 0.6),
             Cue::ParrySmall => (Sfx::ParrySmall, 0.3),
             Cue::ParryBig => (Sfx::ParryBig, 0.7),

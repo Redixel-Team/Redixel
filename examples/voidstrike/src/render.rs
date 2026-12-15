@@ -20,6 +20,7 @@ use crate::{
     font::Style,
     genesis::Weather,
     hud::{BADGE_CORNER, GOLD, GREEN, RED, draw_badge},
+    mirror::MIRROR_RAY_WIDTH,
     pace::Paces,
     relic::Relic,
     sector::Rule,
@@ -186,6 +187,7 @@ pub fn draw_world(
     for pilot in 0..world.players.len() {
         draw_player(world, canvas, art, pilot);
     }
+    draw_mirrors(world, canvas, art);
     for turret in world.devices.iter().filter(|d: &&Device| d.kind == DeviceKind::Turret) {
         let ending: bool = turret.timer < 1.0 && (world.time * 12.0).fract() < 0.5;
         let tint: Color = if ending {
@@ -270,7 +272,7 @@ pub fn draw_world(
     }
     draw_sweeps(world, canvas, art, (view, visible));
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
-        draw_jets(canvas, art, boss, (&paces, &world.domes(), clocks.enemy(boss, world.time)));
+        draw_jets(canvas, art, boss, (&paces, &world.shields(), clocks.enemy(boss, world.time)));
     }
     draw_weather(canvas, place.weather, view, visible, world.time);
     if world.fx.glare() > 0.0 {
@@ -930,7 +932,11 @@ fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
-        draw_armor(canvas, enemy, (&world.paces(), &world.domes(), clocks.enemy(enemy, world.time)));
+        draw_armor(
+            canvas,
+            enemy,
+            (&world.paces(), &world.shields(), clocks.enemy(enemy, world.time)),
+        );
     }
     canvas.blend(Blend::Alpha);
 }
@@ -1887,6 +1893,58 @@ fn draw_bounty(canvas: &mut Canvas, art: &Art, quarry: &Enemy, time: f32) {
     canvas.diamond(top, 4.0 * PIXEL, Color::rgb(0.16, 0.1, 0.02));
     canvas.diamond(top, 3.0 * PIXEL, gold);
     canvas.square(top - Vec2::new(PIXEL, PIXEL), PIXEL, gold.lerp(Color::WHITE, 0.7));
+}
+
+/// Draws the mirrors sentinels hold up: a disc of glass turned the way its ship
+/// aims, a glint running across its face and its rim bright on the side it sends
+/// things back from, flickering as it is lowered;
+/// and the beams they send back, burning out the way they go.
+fn draw_mirrors(world: &World, canvas: &mut Canvas, art: &Art) {
+    canvas.blend(Blend::Additive);
+    for (from, to, pilot) in world.reflections() {
+        let color: Color = opaque(world.ship_color(pilot));
+        let flicker: f32 = 0.85 + 0.15 * (world.time * 40.0 + from.x).sin();
+        canvas.line(from, to, MIRROR_RAY_WIDTH * flicker, color.with_alpha(0.45));
+        canvas.line(from, to, MIRROR_RAY_WIDTH * 0.35, Color::WHITE.with_alpha(0.9));
+        draw_glow(canvas, art, from, 0.5, color.with_alpha(0.8));
+        draw_glow(canvas, art, to, 0.35, color.with_alpha(0.6));
+    }
+    canvas.blend(Blend::Alpha);
+    for pilot in 0..world.players.len() {
+        let Some((center, radius)) = world.mirror(pilot) else {
+            continue;
+        };
+        let player: &Player = &world.players[pilot];
+        let color: Color = opaque(world.ship_color(pilot));
+        let fading: bool = player.mirror < 0.25 && (world.time * 20.0).fract() < 0.5;
+        let strength: f32 = if fading { 0.4 } else { 1.0 };
+        let facing: f32 = player.facing;
+        canvas.disc(center, radius, color.lerp(Color::BLACK, 0.55).with_alpha(0.55 * strength));
+        canvas.blend(Blend::Additive);
+        draw_glow(canvas, art, center, radius / 40.0, color.with_alpha(0.35 * strength));
+        canvas.ring(center, radius, color.with_alpha(0.9 * strength));
+        canvas.ring(center, radius * 0.72, color.with_alpha(0.35 * strength));
+        for k in 0..9 {
+            let angle: f32 = facing - 0.9 + 1.8 * k as f32 / 8.0;
+            canvas.square(
+                center + from_angle(angle) * radius,
+                2.0 * PIXEL,
+                Color::WHITE.with_alpha(strength),
+            );
+        }
+        let sweep: f32 = (world.time * 1.6).fract() * 2.0 - 1.0;
+        let across: Vec2 = from_angle(facing + 0.8);
+        let along: Vec2 = from_angle(facing + 0.8 + PI / 2.0);
+        let middle: Vec2 = center + along * (sweep * radius * 0.7);
+        let half: f32 = radius * (1.0 - sweep * sweep).max(0.0).sqrt() * 0.7;
+        canvas.line(
+            middle - across * half,
+            middle + across * half,
+            2.0 * PIXEL,
+            Color::WHITE.with_alpha(0.6 * strength),
+        );
+        canvas.blend(Blend::Alpha);
+    }
 }
 
 fn draw_glow(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color) {

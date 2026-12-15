@@ -19,6 +19,7 @@ pub mod headline;
 pub mod hud;
 pub mod link;
 pub mod menu;
+pub mod mirror;
 pub mod net;
 pub mod pace;
 pub mod quirk;

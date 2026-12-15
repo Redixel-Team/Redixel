@@ -260,6 +260,8 @@ pub struct ShipState {
     pub thrust:         Point,
     pub absent:         bool,
     pub maw:            f32,
+    pub mirror:         f32,
+    pub mirror_size:    f32,
 }
 
 /// What there is to see of an enemy.
@@ -448,6 +450,8 @@ impl World {
                     thrust:         point(p.thrust),
                     absent:         p.absent,
                     maw:            p.maw,
+                    mirror:         p.mirror,
+                    mirror_size:    p.mirror_size,
                 })
                 .collect(),
             enemies:     self.enemies.iter().map(enemy_state).collect(),
@@ -606,6 +610,8 @@ impl World {
             player.thrust = vec(ship.thrust);
             player.absent = ship.absent;
             player.maw = ship.maw;
+            player.mirror = ship.mirror;
+            player.mirror_size = ship.mirror_size;
         }
 
         let wave: u32 = self.wave;

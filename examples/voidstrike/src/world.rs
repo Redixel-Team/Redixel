@@ -378,7 +378,7 @@ pub enum Cue {
     Warning,
     DiscHop,
     DiscCatch,
-    Phalanx,
+    Mirror,
     DomeUp,
     ParrySmall,
     ParryBig,
@@ -419,6 +419,8 @@ pub enum Cue {
 /// - `absent`: its pilot left the run, which goes on without the ship.
 /// - `rush`: how much longer kills keep it faster, and `echo` how much longer it
 ///   can warp again for free.
+/// - `mirror`: how much longer a sentinel holds its mirror up, and
+///   `mirror_size` how big it is.
 /// - `stats`: what it has done so far in the run.
 pub struct Player {
     pub pos:            Vec2,
@@ -463,6 +465,8 @@ pub struct Player {
     pub gorged:         f32,
     pub maw:            f32,
     pub gulp:           f32,
+    pub mirror:         f32,
+    pub mirror_size:    f32,
     pub deja:           Option<(f32, f32)>,
     pub scorched:       f32,
     pub sight:          f32,
@@ -535,6 +539,8 @@ impl Player {
             gorged:         0.0,
             maw:            0.0,
             gulp:           0.0,
+            mirror:         0.0,
+            mirror_size:    0.0,
             deja:           None,
             scorched:       0.0,
             sight:          0.0,
@@ -758,68 +764,69 @@ impl RunMode {
 /// abilities set up, and `echoes` the shots about to fire again, and when. `late` is
 /// what blew up where time runs slow and has yet to open up, and when it will.
 pub struct World {
-    pub arena:              Arena,
-    pub players:            Vec<Player>,
-    pub enemies:            Vec<Enemy>,
-    pub bullets:            Vec<Bullet>,
-    pub pickups:            Vec<Pickup>,
-    pub portals:            Vec<Portal>,
-    pub asteroids:          Vec<Asteroid>,
-    pub blasts:             Vec<Blast>,
-    pub decoys:             Vec<Decoy>,
-    pub wings:              Vec<Decoy>,
-    pub devices:            Vec<Device>,
-    pub(crate) echoes:      Vec<(f32, Bullet)>,
-    pub late:               Vec<(f32, Late)>,
-    pub(crate) caught:      Vec<usize>,
-    pub lashes:             Vec<Lash>,
-    pub rivets:             Vec<Rivet>,
-    pub(crate) wire_clock:  f32,
-    pub hazards:            Vec<Hazard>,
-    pub mines:              Vec<Vec2>,
-    pub hole:               Option<Vec2>,
-    pub guard:              Option<Guard>,
-    pub voyage:             Option<Voyage>,
-    pub husks:              Vec<Enemy>,
-    pub clouds:             Vec<Cloud>,
-    pub zones:              Vec<Vec2>,
-    pub sweeps:             Vec<(Vec2, f32)>,
-    pub shells:             Vec<Shell>,
-    pub revivals:           Vec<Revival>,
-    pub beacon:             Option<Beacon>,
-    pub embers:             Vec<(Vec2, f32, usize)>,
-    pub hurled:             Vec<(u32, f32, usize)>,
-    pub combos:             Vec<crate::combo::Combo>,
-    pub hunt_timer:         f32,
-    pub crossing:           Option<bool>,
-    pub risky:              bool,
-    pub risk_wave:          bool,
-    pub relic_due:          bool,
-    pub boss_relic:         bool,
-    pub fx:                 Effects,
-    pub cues:               Vec<Cue>,
-    pub rng:                Rng,
-    pub event:              WaveEvent,
-    pub wave:               u32,
-    pub score:              u32,
-    pub time:               f32,
-    pub wave_time:          f32,
-    pub demo:               bool,
-    pub(crate) flow:        FlowField,
-    queue:                  Vec<EnemyKind>,
-    pub(crate) combo:       u32,
-    pub(crate) combo_timer: f32,
-    pub best_combo:         u32,
-    pub(crate) freeze:      f32,
-    spawn_timer:            f32,
-    asteroid_timer:         f32,
-    pub(crate) clear_timer: f32,
-    pub(crate) arena_seed:  u64,
-    weapon_timer:           f32,
-    trail_timer:            f32,
-    mine_timer:             f32,
-    storm_timer:            f32,
-    next_id:                u32,
+    pub arena:               Arena,
+    pub players:             Vec<Player>,
+    pub enemies:             Vec<Enemy>,
+    pub bullets:             Vec<Bullet>,
+    pub pickups:             Vec<Pickup>,
+    pub portals:             Vec<Portal>,
+    pub asteroids:           Vec<Asteroid>,
+    pub blasts:              Vec<Blast>,
+    pub decoys:              Vec<Decoy>,
+    pub wings:               Vec<Decoy>,
+    pub devices:             Vec<Device>,
+    pub(crate) echoes:       Vec<(f32, Bullet)>,
+    pub late:                Vec<(f32, Late)>,
+    pub(crate) caught:       Vec<usize>,
+    pub lashes:              Vec<Lash>,
+    pub rivets:              Vec<Rivet>,
+    pub(crate) wire_clock:   f32,
+    pub(crate) mirror_clock: f32,
+    pub hazards:             Vec<Hazard>,
+    pub mines:               Vec<Vec2>,
+    pub hole:                Option<Vec2>,
+    pub guard:               Option<Guard>,
+    pub voyage:              Option<Voyage>,
+    pub husks:               Vec<Enemy>,
+    pub clouds:              Vec<Cloud>,
+    pub zones:               Vec<Vec2>,
+    pub sweeps:              Vec<(Vec2, f32)>,
+    pub shells:              Vec<Shell>,
+    pub revivals:            Vec<Revival>,
+    pub beacon:              Option<Beacon>,
+    pub embers:              Vec<(Vec2, f32, usize)>,
+    pub hurled:              Vec<(u32, f32, usize)>,
+    pub combos:              Vec<crate::combo::Combo>,
+    pub hunt_timer:          f32,
+    pub crossing:            Option<bool>,
+    pub risky:               bool,
+    pub risk_wave:           bool,
+    pub relic_due:           bool,
+    pub boss_relic:          bool,
+    pub fx:                  Effects,
+    pub cues:                Vec<Cue>,
+    pub rng:                 Rng,
+    pub event:               WaveEvent,
+    pub wave:                u32,
+    pub score:               u32,
+    pub time:                f32,
+    pub wave_time:           f32,
+    pub demo:                bool,
+    pub(crate) flow:         FlowField,
+    queue:                   Vec<EnemyKind>,
+    pub(crate) combo:        u32,
+    pub(crate) combo_timer:  f32,
+    pub best_combo:          u32,
+    pub(crate) freeze:       f32,
+    spawn_timer:             f32,
+    asteroid_timer:          f32,
+    pub(crate) clear_timer:  f32,
+    pub(crate) arena_seed:   u64,
+    weapon_timer:            f32,
+    trail_timer:             f32,
+    mine_timer:              f32,
+    storm_timer:             f32,
+    next_id:                 u32,
 }
 
 impl World {
@@ -880,6 +887,7 @@ impl World {
             lashes: Vec::new(),
             rivets: Vec::new(),
             wire_clock: 0.0,
+            mirror_clock: 0.0,
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -3124,6 +3132,7 @@ impl World {
         let mut contact: Vec<(f32, f32)> = vec![(0.0, 1.0); self.players.len()];
         let paces: Paces = self.paces();
         let domes: Vec<(Vec2, f32)> = self.domes();
+        let shields: Vec<(Vec2, f32)> = self.shields();
         let mut summons: Vec<EnemyKind> = Vec::new();
         let mut healers: Vec<Vec2> = Vec::new();
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
@@ -3249,7 +3258,7 @@ impl World {
                 if exposed && !sucked && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
                     contact[pilot] = worst(contact[pilot], (stats.contact, pace));
                 }
-                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, (&paces, &domes)) {
+                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, (&paces, &shields)) {
                     contact[pilot] = worst(contact[pilot], (BEAM_DAMAGE, paces.at_big(pos)));
                 }
             }
@@ -3686,21 +3695,23 @@ impl World {
         }
 
         self.step_sweeps(dt);
-        let domes: Vec<(Vec2, f32)> = self.domes();
+        let domes: usize = self.domes().len();
+        let shields: Vec<(Vec2, f32)> = self.shields();
         let leaning: Vec<(usize, Vec2)> = self
             .enemies
             .iter()
-            .flat_map(|e: &Enemy| e.leaning_on_domes(&paces, &domes))
+            .flat_map(|e: &Enemy| e.leaning_on_domes(&paces, &shields))
+            .filter(|&(shield, _): &(usize, Vec2)| shield < domes)
             .collect();
         for (dome, at) in leaning {
-            if let Some(index) = self.dome_over(domes[dome].0) {
+            if let Some(index) = self.dome_over(shields[dome].0) {
                 self.wear_dome(index, at, DOME_BEAM * dt);
             }
         }
         let jets: Vec<Vec<Vec2>> = self
             .enemies
             .iter()
-            .flat_map(|e: &Enemy| e.jet_paths(&paces, &domes))
+            .flat_map(|e: &Enemy| e.jet_paths(&paces, &shields))
             .filter(|path: &Vec<Vec2>| path[0] != path[path.len() - 1])
             .collect();
         for pilot in 0..self.players.len() {

@@ -154,8 +154,8 @@ pub enum Upgrade {
     WideDome,
     Sanctuary,
     Emplacement,
-    Prism,
-    FocusLens,
+    SplitDisc,
+    SawEdge,
     Aftershock,
     TarField,
     TwinDomes,
@@ -251,8 +251,8 @@ impl Upgrade {
         Upgrade::WideDome,
         Upgrade::Sanctuary,
         Upgrade::Emplacement,
-        Upgrade::Prism,
-        Upgrade::FocusLens,
+        Upgrade::SplitDisc,
+        Upgrade::SawEdge,
         Upgrade::Aftershock,
         Upgrade::TarField,
         Upgrade::TwinDomes,
@@ -538,15 +538,20 @@ impl Upgrade {
                 Info::new("EMPLACEMENT", "FIRE 35% FASTER INSIDE THE DOME", 1, Group::Ship(Ship::Sentinel))
                     .after(Upgrade::Sanctuary)
             }
-            Upgrade::Prism => Info::new("PRISM", "THE BEAM SPLITS INTO THREE", 1, Group::Arsenal(WeaponType::Cutter))
-                .or(Upgrade::FocusLens),
-            Upgrade::FocusLens => Info::new(
-                "FOCUS LENS",
-                "THE BEAM REACHES FARTHER AND PIERCES MORE",
+            Upgrade::SplitDisc => Info::new(
+                "SPLIT DISC",
+                "THROW TWO SMALLER DISCS AT ONCE",
                 1,
-                Group::Arsenal(WeaponType::Cutter),
+                Group::Arsenal(WeaponType::Disc),
             )
-            .or(Upgrade::Prism),
+            .or(Upgrade::SawEdge),
+            Upgrade::SawEdge => Info::new(
+                "SAW EDGE",
+                "THE DISC GRINDS EACH FOE BEFORE IT MOVES ON",
+                1,
+                Group::Arsenal(WeaponType::Disc),
+            )
+            .or(Upgrade::SplitDisc),
             Upgrade::Aftershock => {
                 Info::new("AFTERSHOCK", "THE DOME BLOWS UP AS IT FADES", 1, Group::Ability(Ship::Sentinel))
             }

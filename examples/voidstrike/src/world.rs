@@ -747,6 +747,7 @@ pub struct World {
     pub devices:            Vec<Device>,
     pub(crate) echoes:      Vec<(f32, Bullet)>,
     pub late:               Vec<(f32, Late)>,
+    pub(crate) caught:      Vec<usize>,
     pub hazards:            Vec<Hazard>,
     pub mines:              Vec<Vec2>,
     pub hole:               Option<Vec2>,
@@ -848,6 +849,7 @@ impl World {
             devices: Vec::new(),
             echoes: Vec::new(),
             late: Vec::new(),
+            caught: Vec::new(),
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -1569,6 +1571,11 @@ impl World {
         self.step_tethers(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
+        for pilot in std::mem::take(&mut self.caught) {
+            if inputs.get(pilot).is_some_and(|i: &PlayerInput| i.shoot) && self.players[pilot].alive() {
+                self.shoot(pilot);
+            }
+        }
         self.resolve_deaths();
         self.step_husks(dt);
 

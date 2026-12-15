@@ -1606,10 +1606,19 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
                 canvas.square(grain, PIXEL * 1.6, opaque(GOLD).with_alpha(1.0 - k as f32 / 6.0));
             }
         }
-        WeaponType::Cutter if bullet.charged => {
-            canvas.bolt(bullet.pos, dir, 330.0, bullet.size, color);
-            canvas.bolt(bullet.pos, dir, 300.0, bullet.size * 0.4, Color::WHITE);
-            draw_glow(canvas, art, bullet.pos, 1.4, color.with_alpha(0.5));
+        WeaponType::Disc if bullet.charged => {
+            let side: Vec2 = Vec2::new(-dir.y, dir.x) * (bullet.size * 0.62);
+            let thick: Vec2 = dir * (bullet.size * 0.22);
+            draw_glow(canvas, art, bullet.pos, 0.9, color.with_alpha(0.4));
+            canvas.line(
+                bullet.pos - side,
+                bullet.pos + side,
+                bullet.size * 0.44,
+                color.lerp(Color::BLACK, 0.4),
+            );
+            canvas.line(bullet.pos - side + thick, bullet.pos + side + thick, 2.0 * PIXEL, Color::WHITE);
+            canvas.line(bullet.pos - side - thick, bullet.pos + side - thick, PIXEL, color);
+            canvas.square(bullet.pos + thick * 0.2, 2.0 * PIXEL, Color::WHITE);
         }
         WeaponType::Barb if bullet.charged => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x);
@@ -1634,11 +1643,7 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
             canvas.line(bullet.pos - side, bullet.pos + side, 3.0 * PIXEL, Color::WHITE);
         }
         WeaponType::Needle => canvas.bolt(bullet.pos, dir, 30.0, PIXEL * 1.5, color),
-        WeaponType::Cutter => {
-            let fade: f32 = (bullet.life / bullet.max_life).clamp(0.3, 1.0);
-            canvas.bolt(bullet.pos, dir, 150.0, 2.5 * PIXEL, color.with_alpha(fade));
-            draw_glow(canvas, art, bullet.pos, 0.35, color.with_alpha(0.35 * fade));
-        }
+        WeaponType::Disc => draw_disc(canvas, art, bullet, (color, time)),
         WeaponType::Barb => {
             let side: Vec2 = Vec2::new(-dir.y, dir.x);
             draw_glow(canvas, art, bullet.pos, 0.5, color.with_alpha(0.4));
@@ -1710,6 +1715,39 @@ fn draw_glow(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color
 fn draw_orb(canvas: &mut Canvas, art: &Art, pos: Vec2, scale: f32, color: Color) {
     canvas.sized(&art.orb, pos, ORB_SIZE * scale, color);
     canvas.sized(&art.orb, pos, ORB_SIZE * scale * 0.5, Color::rgba(1.0, 1.0, 1.0, 0.9));
+}
+
+/// Draws a shield disc spinning on its way, faster and throwing sparks while
+/// it grinds a foe.
+fn draw_disc(canvas: &mut Canvas, art: &Art, disc: &Bullet, (color, time): (Color, f32)) {
+    let radius: f32 = disc.size / 2.0;
+    let grinding: bool = disc.grind > 0.0;
+    let spin: f32 = time * if grinding { 34.0 } else { 15.0 };
+    draw_glow(canvas, art, disc.pos, 0.45, color.with_alpha(0.35));
+    canvas.disc(disc.pos, radius, color.lerp(Color::BLACK, 0.5));
+    canvas.ring(disc.pos, radius, color);
+    canvas.ring(disc.pos, radius * 0.5, color.with_alpha(0.7));
+    for k in 0..3 {
+        let out: Vec2 = from_angle(spin + TAU * k as f32 / 3.0);
+        canvas.line(
+            disc.pos + out * (radius * 0.5),
+            disc.pos + out * radius,
+            2.0 * PIXEL,
+            Color::WHITE,
+        );
+    }
+    canvas.square(disc.pos, 2.0 * PIXEL, Color::WHITE);
+    if grinding {
+        for k in 0..4 {
+            let fly: f32 = ((time * 7.0 + k as f32 * 0.29).fract()) * 18.0;
+            let way: Vec2 = from_angle(spin * 0.5 + k as f32 * 1.9);
+            canvas.square(
+                disc.pos + way * (radius + fly),
+                PIXEL,
+                Color::rgb(1.0, 0.9, 0.6).with_alpha(1.0 - fly / 18.0),
+            );
+        }
+    }
 }
 
 /// Draws the pulse laser's charged shot: a spearhead of energy pushing shockwaves

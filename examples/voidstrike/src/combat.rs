@@ -4,7 +4,7 @@ use redixel::prelude::Vec2;
 
 use crate::{
     combo::{Combo, Traits},
-    common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, from_angle, squares_overlap},
+    common::{ARENA_SIZE, CHARGE_FULL_BONUS, PLAYER_SIZE, Rgb, Rng, distance_to_segment, from_angle, squares_overlap},
     deck::Ascent,
     effects::{Burn, CRIT_COLOR, CRIT_WORD, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
@@ -91,9 +91,22 @@ const WING_SHARE: f32 = 0.6;
 /// How many enemies an arc welder's lightning reaches, and how many its storm.
 const WELD_JUMPS: usize = 2;
 const WELD_TARGETS: u32 = 7;
-/// How much wider a prism spreads a beam in three, and how hard each hits.
-const PRISM_FAN: f32 = 0.2;
-const PRISM_SHARE: f32 = 0.5;
+/// How far a shield disc looks for the next foe to go on to, and how hard it
+/// turns onto it; how far apart split discs fly, how big and how hard each is;
+/// how long a saw-edged one grinds a foe, how often it bites and how hard.
+const DISC_REACH: f32 = 260.0;
+const DISC_HOMING: f32 = 14.0;
+const SPLIT_FAN: f32 = 0.16;
+const SPLIT_SIZE: f32 = 0.75;
+const SPLIT_SHARE: f32 = 0.6;
+const SAW_TIME: f32 = 0.4;
+const SAW_BITE: f32 = 0.1;
+const SAW_SHARE: f32 = 0.35;
+/// How many shields a phalanx lines up, how far apart, and how much harder than
+/// a disc they shove.
+const PHALANX_SHIELDS: u32 = 5;
+const PHALANX_APART: f32 = 34.0;
+const PHALANX_SHOVE: f32 = 4.0;
 /// The color of a shot fired again by itself.
 const ECHO_TINT: Rgb = (170, 140, 255);
 
@@ -299,13 +312,9 @@ impl World {
                 Upgrade::Stasis => bullet.stuns = true,
                 Upgrade::Fission => bullet.split = split(0.5),
                 Upgrade::Gravity | Upgrade::Hooked => bullet.pull = GRAVITY_PULL,
-                Upgrade::Prism => {
-                    bullet.damage = damage * PRISM_SHARE;
-                }
-                Upgrade::FocusLens => {
-                    bullet.life *= 1.6;
-                    bullet.max_life = bullet.life;
-                    bullet.pierce += 2;
+                Upgrade::SplitDisc => {
+                    bullet.damage = damage * SPLIT_SHARE;
+                    bullet.size *= SPLIT_SIZE;
                 }
                 Upgrade::Solder => bullet.chills = true,
                 Upgrade::Barbed => bullet.venom = true,
@@ -321,6 +330,9 @@ impl World {
 
     pub(crate) fn shoot(&mut self, pilot: usize) {
         let weapon: WeaponType = self.players[pilot].weapon();
+        if weapon == WeaponType::Disc && self.discs_out(pilot) > 0 {
+            return;
+        }
         let stats: WeaponStats = weapon.stats();
         let facing: Vec2 = from_angle(self.players[pilot].facing);
         let muzzle: Vec2 = self.muzzle(pilot);
@@ -390,16 +402,10 @@ impl World {
         }
 
         let single: bool = weapon == WeaponType::Scatter && self.players[pilot].loadout.has(Upgrade::MassDriver);
-        let beam: bool = weapon == WeaponType::Cutter;
-        let muzzle: Vec2 = if beam {
-            muzzle - from_angle(self.players[pilot].facing) * MUZZLE
-        } else {
-            muzzle
-        };
-        let prism: bool = beam && self.players[pilot].loadout.has(Upgrade::Prism);
+        let split: bool = weapon == WeaponType::Disc && self.players[pilot].loadout.has(Upgrade::SplitDisc);
         let (pellets, spread): (usize, f32) = match () {
             _ if single => (1, stats.spread),
-            _ if prism => (3, PRISM_FAN),
+            _ if split => (2, SPLIT_FAN),
             _ => (stats.pellets, stats.spread),
         };
         for i in 0..pellets {
@@ -565,7 +571,7 @@ impl World {
         let (slugs, relays, blades): (bool, u32, u32) =
             (has(Upgrade::MassDriver), extra(Upgrade::Relay, 3), extra(Upgrade::Skewer, 2));
         let wider: f32 = if has(Upgrade::Gravity) { 1.5 } else { 1.0 };
-        let (fission, prism): (bool, bool) = (has(Upgrade::Fission), has(Upgrade::Prism));
+        let fission: bool = has(Upgrade::Fission);
         let mut plain: Bullet = Bullet {
             charged: true,
             ..self.forge(pilot, pos, from_angle(facing))
@@ -681,18 +687,25 @@ impl World {
                 ..plain
             }),
             WeaponType::Ion => self.storm(pilot, (count(STORM_TARGETS as u32) + relays) as usize, 65.0 * each),
-            WeaponType::Cutter => {
-                let beams: u32 = if prism { 3 } else { 1 };
-                let share: f32 = if prism { PRISM_SHARE } else { 1.0 };
-                for i in 0..beams {
+            WeaponType::Disc => {
+                let side: Vec2 = Vec2::new(-facing.sin(), facing.cos());
+                let split: bool = has(Upgrade::SplitDisc);
+                let (shields, scale): (u32, f32) = if split {
+                    (PHALANX_SHIELDS + 2, SPLIT_SIZE)
+                } else {
+                    (PHALANX_SHIELDS, 1.0)
+                };
+                for i in 0..shields {
                     self.bullets.push(Bullet {
-                        vel: towards(fanned(i, beams, PRISM_FAN)) * plain.vel.length(),
-                        size: 18.0 + 24.0 * charge,
-                        damage: 190.0 * power * share,
+                        pos: plain.pos + side * fanned(i, shields, PHALANX_APART * scale),
+                        vel: towards(0.0) * 380.0,
+                        size: (24.0 + 10.0 * charge) * scale,
+                        damage: 60.0 * power * scale,
                         pierce: 99,
-                        ghost: true,
-                        life: plain.life * 2.2,
-                        max_life: plain.life * 2.2,
+                        hops: u32::from(has(Upgrade::SawEdge)),
+                        returns: false,
+                        life: 0.9,
+                        max_life: 0.9,
                         ..plain.clone()
                     });
                 }
@@ -794,6 +807,9 @@ impl World {
         let mut sparks: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
         let mut scars: Vec<(Vec2, Vec2, f32)> = Vec::new();
         let mut ripples: Vec<(Vec2, Vec2, Rgb)> = Vec::new();
+        let mut caught: Vec<usize> = Vec::new();
+        let mut bites: Vec<(usize, usize)> = Vec::new();
+        let mut moving_on: Vec<usize> = Vec::new();
         let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
         let homes: Vec<Option<Vec2>> = self
             .players
@@ -804,10 +820,37 @@ impl World {
             |pos: Vec2| -> bool { (0.0..=ARENA_SIZE.x).contains(&pos.x) && (0.0..=ARENA_SIZE.y).contains(&pos.y) };
 
         let paces: Paces = self.paces();
-        for bullet in &mut self.bullets {
+        for (index, bullet) in self.bullets.iter_mut().enumerate() {
             let dt: f32 = if bullet.friendly { dt } else { dt * paces.at(bullet.pos) };
+            if bullet.grind > 0.0 {
+                let on: Option<usize> = bullet
+                    .struck
+                    .last()
+                    .and_then(|id: &u32| self.enemies.iter().position(|e: &Enemy| e.id == *id));
+                let before: f32 = bullet.grind;
+                bullet.grind = if on.is_some() {
+                    (bullet.grind - dt).max(0.0)
+                } else {
+                    0.0
+                };
+                if let Some(target) = on {
+                    bullet.pos = self.enemies[target].pos;
+                    if (before / SAW_BITE).ceil() != (bullet.grind / SAW_BITE).ceil() {
+                        bites.push((index, target));
+                    }
+                }
+                if bullet.grind <= 0.0 {
+                    moving_on.push(index);
+                }
+                continue;
+            }
             let ahead: Vec2 = bullet.pos + bullet.vel * dt;
             let walled: bool = !bullet.ghost && self.arena.solid_at(ahead) && !self.arena.solid_at(bullet.pos);
+            if walled && !bullet.returns && !bullet.back && bullet.weapon == WeaponType::Disc && !bullet.charged {
+                bullet.back = true;
+                bullet.homing = 0.0;
+                bullet.struck.clear();
+            }
             let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(ahead) || walled;
             if bullet.returns && halfway {
                 bullet.returns = false;
@@ -818,7 +861,12 @@ impl World {
             }
             if bullet.back {
                 match homes[bullet.owner.min(homes.len() - 1)] {
-                    Some(ship) if (ship - bullet.pos).length() < PLAYER_SIZE => bullet.destroyed = true,
+                    Some(ship) if distance_to_segment(ship, bullet.pos, bullet.pos + bullet.vel * dt) < PLAYER_SIZE => {
+                        bullet.destroyed = true;
+                        if bullet.weapon == WeaponType::Disc && !bullet.charged {
+                            caught.push(bullet.owner);
+                        }
+                    }
                     Some(ship) => {
                         bullet.vel = (ship - bullet.pos).normalise() * bullet.vel.length();
                         bullet.life += dt;
@@ -893,10 +941,77 @@ impl World {
         for (from, to, width) in scars {
             self.fx.spawn_scar(from, to, width);
         }
+        for (index, target) in bites {
+            let bullet: &Bullet = &self.bullets[index];
+            let (pilot, damage, from): (usize, f32, Vec2) =
+                (bullet.owner.min(self.players.len() - 1), bullet.damage * SAW_SHARE, bullet.pos);
+            let color: Rgb = bullet.color();
+            self.damage_enemy((pilot, Some(WeaponType::Disc)), target, damage, from, Vec2::ZERO);
+            self.burst(from, color, 4, 240.0, 0.2, 3.0);
+        }
+        for index in moving_on {
+            self.next_hop(index);
+        }
+        for pilot in caught {
+            self.players[pilot].shoot_cooldown = 0.0;
+            self.caught.push(pilot);
+        }
         for (pos, along, color) in ripples {
             self.fx.spawn_ripple(pos, along, color);
         }
         self.fork_bullets();
+    }
+
+    /// How many shield discs of the ship `pilot` are out, which it has to catch
+    /// before it throws another.
+    pub(crate) fn discs_out(&self, pilot: usize) -> usize {
+        self.bullets
+            .iter()
+            .filter(|b: &&Bullet| b.friendly && b.owner == pilot && b.weapon == WeaponType::Disc && !b.charged)
+            .filter(|b: &&Bullet| !b.destroyed)
+            .count()
+    }
+
+    /// Has the shield disc at `index`, having just hit a foe, grind it first if
+    /// it is saw-edged, or go on to the next.
+    fn hop_disc(&mut self, index: usize) {
+        let pilot: usize = self.bullets[index].owner.min(self.players.len() - 1);
+        let saw: bool = self.players[pilot].loadout.has(Upgrade::SawEdge);
+        let disc: &mut Bullet = &mut self.bullets[index];
+        disc.returns = false;
+        disc.life = disc.max_life;
+        if saw {
+            disc.grind = SAW_TIME;
+            return;
+        }
+        self.next_hop(index);
+    }
+
+    /// Sends the shield disc at `index` on to the nearest foe it has not hit yet
+    /// close enough, if it has hops left, or back to its ship.
+    fn next_hop(&mut self, index: usize) {
+        let speed: f32 = WeaponType::Disc.stats().speed;
+        let disc: &Bullet = &self.bullets[index];
+        let next: Option<Vec2> = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| !e.illusion && !e.barrier && !disc.struck.contains(&e.id))
+            .map(|e: &Enemy| e.pos)
+            .filter(|pos: &Vec2| (*pos - disc.pos).length() < DISC_REACH)
+            .min_by(|a: &Vec2, b: &Vec2| (*a - disc.pos).length_sq().total_cmp(&(*b - disc.pos).length_sq()));
+        let disc: &mut Bullet = &mut self.bullets[index];
+        match next.filter(|_| disc.hops > 0) {
+            Some(pos) => {
+                disc.hops -= 1;
+                disc.vel = (pos - disc.pos).normalise() * speed;
+                disc.homing = DISC_HOMING;
+            }
+            None => {
+                disc.back = true;
+                disc.homing = 0.0;
+                disc.vel = disc.vel.normalise() * speed;
+            }
+        }
     }
 
     /// Splits the shots that do so in flight, once they are well on their way.
@@ -1104,6 +1219,10 @@ impl World {
         }
 
         bullet.struck.push(self.enemies[target].id);
+        if bullet.charged && bullet.weapon == WeaponType::Disc && bullet.hops > 0 {
+            bullet.hops -= 1;
+            bullet.struck.pop();
+        }
         if bullet.pierce == 0 {
             bullet.destroyed = true;
         } else {
@@ -1115,7 +1234,13 @@ impl World {
         bullet.afflict(enemy);
 
         let damage: f32 = bullet.current_damage();
-        let shove: f32 = bullet.weapon.stats().shove * if bullet.charged { 1.5 } else { 1.0 };
+        let shove: f32 = bullet.weapon.stats().shove
+            * match (bullet.charged, bullet.weapon) {
+                (true, WeaponType::Disc) => PHALANX_SHOVE,
+                (true, _) => 1.5,
+                _ => 1.0,
+            };
+        let disc: bool = bullet.weapon == WeaponType::Disc && !bullet.charged && !bullet.back;
         let force: f32 = 300.0 * (damage / 20.0).min(1.5) * (PLAYER_SIZE / kind.stats().size) * shove;
         let (from, color): (Vec2, Rgb) = (bullet.pos, bullet.color());
         let push: Vec2 = bullet.vel.normalise() * force;
@@ -1131,6 +1256,12 @@ impl World {
             self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
         }
         self.damage_enemy((pilot, Some(shot)), target, damage, from, push);
+        if disc {
+            let reach: f32 = (self.bullets[index].size + kind.stats().size) / 2.0;
+            let away: Vec2 = (self.bullets[index].pos - pos).normalise();
+            self.bullets[index].pos = pos + away * reach;
+            self.hop_disc(index);
+        }
         if rail && self.players[pilot].loadout.has(Upgrade::Recycler) && self.enemies[target].health <= 0.0 {
             let room: f32 = self.room(pilot);
             self.players[pilot].reload(RECLAIMED, room);
@@ -1908,6 +2039,103 @@ mod tests {
         fly(&mut world, 70);
         assert!(start - world.enemies[0].health > damage * 1.5 || world.bullets.is_empty());
         assert!(world.bullets.iter().all(|b: &Bullet| !b.returns));
+    }
+
+    /// A world with a Sentinel at `(600, 600)` facing a line of tough, still foes
+    /// 100 apart, holding `fusions`.
+    fn disc_range(fusions: &[Upgrade]) -> World {
+        let mut world: World = empty_world();
+        world.enemies.clear();
+        world.players[0].pos = Vec2::new(600.0, 600.0);
+        world.players[0].facing = 0.0;
+        world.players[0].base = WeaponType::Disc;
+        for fusion in fusions {
+            world.players[0].loadout.grant(*fusion);
+        }
+        for k in 0..6 {
+            add_enemy(
+                &mut world,
+                EnemyKind::Behemoth,
+                Vec2::new(700.0 + 100.0 * k as f32, 600.0 + 20.0 * (k % 2) as f32),
+            );
+        }
+        for enemy in &mut world.enemies {
+            (enemy.health, enemy.max_health, enemy.stun) = (50_000.0, 50_000.0, 99.0);
+        }
+        world
+    }
+
+    fn hurt(world: &World) -> Vec<bool> {
+        world.enemies.iter().map(|e: &Enemy| e.health < 50_000.0).collect()
+    }
+
+    #[test]
+    fn a_shield_disc_goes_on_to_four_more_foes_and_back_to_be_caught_before_another() {
+        let mut world: World = disc_range(&[]);
+        world.shoot(0);
+        assert_eq!(world.discs_out(0), 1);
+        world.shoot(0);
+        assert_eq!(world.discs_out(0), 1);
+        let mut out: bool = true;
+        for _ in 0..240 {
+            fly(&mut world, 1);
+            world.players[0].pos = Vec2::new(600.0, 600.0);
+            for enemy in &mut world.enemies {
+                enemy.vel = Vec2::ZERO;
+            }
+            out &= world.discs_out(0) > 0 || world.bullets.is_empty();
+            if world.discs_out(0) == 0 {
+                break;
+            }
+        }
+        assert_eq!(hurt(&world), [true, true, true, true, true, false]);
+        assert_eq!(world.discs_out(0), 0);
+        assert!(out && world.players[0].shoot_cooldown <= 0.0);
+    }
+
+    #[test]
+    fn a_saw_edged_disc_bites_a_foe_again_and_again_and_split_discs_fly_in_pairs() {
+        let mut world: World = disc_range(&[Upgrade::SawEdge]);
+        world.shoot(0);
+        let mut bites: u32 = 0;
+        let mut last: f32 = world.enemies[0].health;
+        for _ in 0..30 {
+            fly(&mut world, 1);
+            bites += u32::from(world.enemies[0].health < last);
+            last = world.enemies[0].health;
+        }
+        assert!(bites >= 3, "{bites}");
+
+        let mut world: World = disc_range(&[Upgrade::SplitDisc]);
+        world.shoot(0);
+        assert_eq!(world.discs_out(0), 2);
+        assert!(
+            world
+                .bullets
+                .iter()
+                .all(|b: &Bullet| b.size < WeaponType::Disc.stats().size)
+        );
+    }
+
+    #[test]
+    fn a_phalanx_lines_up_five_shields_that_swallow_enemy_shots() {
+        let mut world: World = disc_range(&[]);
+        world.enemies.clear();
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        let shields: Vec<Vec2> = world.bullets.iter().map(|b: &Bullet| b.pos).collect();
+        assert_eq!(shields.len(), 5);
+        assert!(shields.iter().all(|p: &Vec2| (p.x - shields[0].x).abs() < 1e-3));
+        for k in 0..5 {
+            world.bullets.push(Bullet::hostile(
+                Vec2::new(760.0, 600.0 + (k as f32 - 2.0) * 34.0),
+                Vec2::X * -200.0,
+                10.0,
+            ));
+        }
+        fly(&mut world, 30);
+        assert!(world.bullets.iter().all(|b: &Bullet| b.friendly));
+        assert_eq!(world.bullets.len(), 5);
     }
 
     #[test]

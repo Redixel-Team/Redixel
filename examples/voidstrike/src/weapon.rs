@@ -15,13 +15,16 @@ pub const CRYO_COLOR: Rgb = (140, 220, 255);
 /// How hard a missile turns towards its target.
 const HOMING_TURN: f32 = 6.0;
 
+/// How many more foes a shield disc goes on to after the first it hits.
+pub const DISC_HOPS: u32 = 4;
+
 /// How much of its damage a flame still does as it goes out.
 const FLAME_FADE: f32 = 0.35;
 
 /// - `Pulse`, `Hammer`, `Needle`: each ship's own, which never run out. Dependable;
 ///   heavy and short, sending enemies flying; quick and light, in pairs.
-/// - `Cutter`, `Welder`, `Barb`, `Echo`: ships' own too. A beam as short as it is
-///   strong; lightning that jumps once; a slow dart through several enemies; a
+/// - `Disc`, `Welder`, `Barb`, `Echo`: ships' own too. A shield thrown from foe
+///   to foe and back to be caught; lightning that jumps once; a slow dart through several enemies; a
 ///   shot that fires again by itself a moment later.
 /// - `Scatter`: devastating up close.
 /// - `Flare`: sets enemies on fire and burns bullets out of the air.
@@ -40,7 +43,7 @@ pub enum WeaponType {
     Railgun,
     Plasma,
     Ion,
-    Cutter,
+    Disc,
     Welder,
     Barb,
     Echo,
@@ -99,7 +102,7 @@ impl WeaponType {
         WeaponType::Railgun,
         WeaponType::Plasma,
         WeaponType::Ion,
-        WeaponType::Cutter,
+        WeaponType::Disc,
         WeaponType::Welder,
         WeaponType::Barb,
         WeaponType::Echo,
@@ -207,15 +210,15 @@ impl WeaponType {
                 ammo: 48.0,
                 ..PULSE
             },
-            WeaponType::Cutter => WeaponStats {
-                damage: 9.0,
-                cooldown: 0.095,
-                speed: 1900.0,
-                life: 0.15,
-                size: 9.0,
-                recoil: 6.0,
-                pierce: 1,
-                shove: 0.15,
+            WeaponType::Disc => WeaponStats {
+                damage: 26.0,
+                cooldown: 0.2,
+                speed: 760.0,
+                life: 1.0,
+                size: 18.0,
+                recoil: 4.0,
+                pierce: 99,
+                shove: 0.5,
                 ..PULSE
             },
             WeaponType::Welder => WeaponStats {
@@ -258,7 +261,7 @@ impl WeaponType {
             WeaponType::Railgun => [Upgrade::Conductor, Upgrade::Recycler],
             WeaponType::Plasma => [Upgrade::Fission, Upgrade::Gravity],
             WeaponType::Ion => [Upgrade::Stasis, Upgrade::Relay],
-            WeaponType::Cutter => [Upgrade::Prism, Upgrade::FocusLens],
+            WeaponType::Disc => [Upgrade::SplitDisc, Upgrade::SawEdge],
             WeaponType::Welder => [Upgrade::Overvolt, Upgrade::Solder],
             WeaponType::Barb => [Upgrade::Barbed, Upgrade::Hooked],
             WeaponType::Echo => [Upgrade::Reverb, Upgrade::Phased],
@@ -277,7 +280,7 @@ impl WeaponType {
             WeaponType::Railgun => (120, 255, 140),
             WeaponType::Plasma => (235, 110, 255),
             WeaponType::Ion => (130, 170, 255),
-            WeaponType::Cutter => (120, 255, 214),
+            WeaponType::Disc => (120, 255, 214),
             WeaponType::Welder => (255, 236, 120),
             WeaponType::Barb => (255, 120, 170),
             WeaponType::Echo => (225, 235, 250),
@@ -296,7 +299,7 @@ impl WeaponType {
             WeaponType::Railgun => "RAILGUN",
             WeaponType::Plasma => "PLASMA CANNON",
             WeaponType::Ion => "ION ARC",
-            WeaponType::Cutter => "BEAM CUTTER",
+            WeaponType::Disc => "SHIELD DISC",
             WeaponType::Welder => "ARC WELDER",
             WeaponType::Barb => "BARB GUN",
             WeaponType::Echo => "ECHO GUN",
@@ -315,7 +318,7 @@ impl WeaponType {
             WeaponType::Railgun => "STAR LANCE",
             WeaponType::Plasma => "SINGULARITY",
             WeaponType::Ion => "ION STORM",
-            WeaponType::Cutter => "SUNBEAM",
+            WeaponType::Disc => "PHALANX",
             WeaponType::Welder => "TESLA STORM",
             WeaponType::Barb => "GREAT HARPOON",
             WeaponType::Echo => "TIME DEBT",
@@ -353,6 +356,8 @@ pub struct Split {
 /// - `shard`: a piece of a combo, which sets off none itself.
 /// - `toughness`: how many more shots it takes to bring down, for an enemy's that
 ///   can take more than one.
+/// - `hops`: how many more foes a shield disc goes on to, and `grind` how much
+///   longer a saw-edged one bites into the one it is on.
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -388,6 +393,8 @@ pub struct Bullet {
     pub seeks:        bool,
     pub shard:        bool,
     pub toughness:    u32,
+    pub hops:         u32,
+    pub grind:        f32,
 }
 
 impl Bullet {
@@ -417,7 +424,7 @@ impl Bullet {
             chills: false,
             stuns: false,
             venom: false,
-            returns: false,
+            returns: weapon == WeaponType::Disc,
             back: false,
             arcs: false,
             split: None,
@@ -432,6 +439,8 @@ impl Bullet {
             seeks: false,
             shard: false,
             toughness: 0,
+            hops: if weapon == WeaponType::Disc { DISC_HOPS } else { 0 },
+            grind: 0.0,
         }
     }
 

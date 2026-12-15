@@ -3128,7 +3128,7 @@ impl World {
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
         let mut mimics: Vec<(Vec2, Vec2)> = Vec::new();
         let mut crashes: Vec<Vec2> = Vec::new();
-        let mut rams: Vec<(Vec2, Vec2)> = Vec::new();
+        let mut rams: Vec<(Vec2, Vec2, bool)> = Vec::new();
         let mut ailing: Vec<(usize, f32)> = Vec::new();
         let mut moves: Vec<Move> = Vec::new();
         let mut pillars: Vec<Vec2> = Vec::new();
@@ -3151,8 +3151,8 @@ impl World {
             let before: Vec2 = enemy.pos;
             let mut intent: Intent = enemy.step(dt * pace, target, &self.arena, &self.flow);
             if let Some(&dome) = domes.iter().find(|&&dome: &&(Vec2, f32)| enemy.ram_dome(before, dome)) {
-                rams.push((dome.0, enemy.pos));
-                intent.crashed = true;
+                rams.push((dome.0, enemy.pos, enemy.kind.is_boss()));
+                intent.crashed |= enemy.kind.is_boss();
             }
             enemy.linger(dt, &paces);
             summons.extend(intent.summons);
@@ -3270,8 +3270,8 @@ impl World {
                 self.land_move(id, pos, attack);
             }
         }
-        for (center, pos) in rams {
-            self.rammed_dome(center, pos);
+        for (center, pos, boss) in rams {
+            self.rammed_dome(center, pos, boss);
         }
         for pos in crashes {
             self.fx.add_shake(16.0);

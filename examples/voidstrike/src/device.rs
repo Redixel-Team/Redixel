@@ -424,14 +424,15 @@ impl World {
         landing
     }
 
-    /// Has the dome at `center` take a boss ramming it at `from`.
-    pub(crate) fn rammed_dome(&mut self, center: Vec2, from: Vec2) {
+    /// Has the dome at `center` take an enemy, a boss or not, ramming it at
+    /// `from`.
+    pub(crate) fn rammed_dome(&mut self, center: Vec2, from: Vec2, boss: bool) {
         if let Some(index) = self
             .devices
             .iter()
             .position(|d: &Device| d.kind == DeviceKind::Dome && d.pos == center)
         {
-            self.wear_dome(index, from, DOME_HEAVY);
+            self.wear_dome(index, from, if boss { DOME_HEAVY } else { DOME_SHELL });
         }
     }
 
@@ -1178,6 +1179,35 @@ mod tests {
             assert!(!dome.covers(boss.pos), "{spot:?}: {:?}", boss.pos);
             assert_eq!(world.arena.confine(boss.pos, boss.kind.stats().size / 2.0), boss.pos);
             assert!(boss.dizzy > 0.0 && world.players[0].health == world.players[0].loadout.max_health());
+        }
+    }
+
+    #[test]
+    fn an_enemy_ramming_a_dome_stops_on_its_rim_without_reeling_but_one_walking_goes_in() {
+        for rushing in [true, false] {
+            let mut world: World = aboard(Ship::Sentinel, &[], None);
+            world.invoke(0);
+            let ship: Vec2 = world.players[0].pos;
+            add_enemy(&mut world, EnemyKind::Gorer, ship + Vec2::X * 240.0);
+            let gorer: &mut Enemy = world.enemies.last_mut().unwrap();
+            gorer.aim = -Vec2::X;
+            if rushing {
+                gorer.mode = crate::enemy::Mode::Rush(0.5);
+            }
+            let mut inside: bool = false;
+            for _ in 0..60 {
+                world.step(DT, &PlayerInput::default());
+                let gorer: &Enemy = world.enemies.last().unwrap();
+                inside |= world.devices[0].covers(gorer.pos);
+                assert_eq!(gorer.dizzy, 0.0);
+                if let crate::enemy::Mode::Rush(_) = gorer.mode {
+                    continue;
+                }
+                if rushing {
+                    break;
+                }
+            }
+            assert_eq!(inside, !rushing);
         }
     }
 

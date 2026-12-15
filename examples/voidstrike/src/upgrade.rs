@@ -589,7 +589,7 @@ impl Upgrade {
             .or(Upgrade::LiveWire),
             Upgrade::LiveWire => Info::new(
                 "LIVE WIRE",
-                "RIVETS CLOSE TOGETHER WIRE UP AND SHOCK ANY FOE IN BETWEEN",
+                "RIVETS CLOSE TO YOUR SHIP WIRE UP AND SHOCK ANY FOE IN BETWEEN",
                 1,
                 Group::Arsenal(WeaponType::Rivet),
             )

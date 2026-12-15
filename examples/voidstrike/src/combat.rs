@@ -917,9 +917,6 @@ impl World {
             }
 
             if bullet.life <= 0.0 || !on_map(bullet.pos) {
-                if bullet.weapon == WeaponType::Rivet && !bullet.charged && !bullet.back && !bullet.destroyed {
-                    driven.push((bullet.owner, bullet.pos));
-                }
                 bullet.destroyed = true;
             }
 

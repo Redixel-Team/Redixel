@@ -27,8 +27,10 @@ const PRICK_REACH: f32 = 10.0;
 /// is.
 const HOT_BURN: f32 = 0.3;
 /// How far apart two rivets of a ship that wires them can be and still be wired,
-/// how often a wire bites, how hard, and how close an enemy has to come to it.
+/// how close the ship has to be for a wire to be live, how often a wire bites,
+/// how hard, and how close an enemy has to come to it.
 pub const WIRE_REACH: f32 = 160.0;
+const WIRE_POWER: f32 = 300.0;
 const WIRE_BITE: f32 = 0.25;
 const WIRE_DAMAGE: f32 = 9.0;
 const WIRE_REACH_ACROSS: f32 = 6.0;
@@ -72,8 +74,8 @@ impl World {
         }
     }
 
-    /// Moves the rivets in enemies along with them, leaves those whose enemy fell
-    /// where it was, and has them burn, prick and bite as their ships learnt.
+    /// Moves the rivets in enemies along with them, drops those whose enemy fell,
+    /// and has them burn, prick and bite as their ships learnt.
     pub(crate) fn step_rivets(&mut self, dt: f32) {
         let mut burning: Vec<u32> = Vec::new();
         let mut pricks: Vec<(usize, usize)> = Vec::new();
@@ -89,7 +91,7 @@ impl World {
                             burning.push(id);
                         }
                     }
-                    None => rivet.host = None,
+                    None => rivet.life = 0.0,
                 },
                 None if rivet.prick <= 0.0 => {
                     let stepped: Option<usize> = self.enemies.iter().position(|e: &Enemy| {
@@ -117,16 +119,18 @@ impl World {
         self.bite_wires(dt);
     }
 
-    /// The wires between the rivets of each ship that wires them: from where to
-    /// where, and whose.
+    /// The live wires between the rivets of each ship that wires them, those its
+    /// ship is close enough to: from where to where, and whose.
     pub fn wires(&self) -> Vec<(Vec2, Vec2, usize)> {
         let mut wires: Vec<(Vec2, Vec2, usize)> = Vec::new();
         for (i, a) in self.rivets.iter().enumerate() {
-            if !self.players[a.owner].loadout.has(Upgrade::LiveWire) {
+            let owner: &crate::world::Player = &self.players[a.owner];
+            if !owner.loadout.has(Upgrade::LiveWire) || !owner.alive() {
                 continue;
             }
             for b in self.rivets[i + 1..].iter().filter(|b: &&Rivet| b.owner == a.owner) {
-                if (a.pos - b.pos).length() < WIRE_REACH {
+                let near: bool = distance_to_segment(owner.pos, a.pos, b.pos) < WIRE_POWER;
+                if near && (a.pos - b.pos).length() < WIRE_REACH {
                     wires.push((a.pos, b.pos, a.owner));
                 }
             }
@@ -215,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rivet_goes_along_with_what_it_is_in_stays_where_it_fell_and_gives_way_in_time() {
+    fn a_rivet_goes_along_with_what_it_is_in_falls_with_it_and_gives_way_in_time() {
         let mut world: World = riveting(Vec2::new(900.0, 600.0), &[]);
         world.drive_rivet(0, Vec2::new(895.0, 600.0), Some(host(&world)));
         world.enemies[0].pos += Vec2::new(40.0, 10.0);
@@ -224,10 +228,10 @@ mod tests {
 
         world.enemies.clear();
         world.step_rivets(DT);
-        let left: Vec2 = world.rivets[0].pos;
-        world.step_rivets(DT);
-        assert_eq!((world.rivets[0].pos, world.rivets[0].host), (left, None));
-        for _ in 0..(RIVET_LIFE / DT) as usize {
+        assert!(world.rivets.is_empty());
+
+        world.drive_rivet(0, Vec2::new(100.0, 100.0), None);
+        for _ in 0..=(RIVET_LIFE / DT) as usize {
             world.step_rivets(DT);
         }
         assert!(world.rivets.is_empty());
@@ -270,6 +274,9 @@ mod tests {
         let mut world: World = riveting(Vec2::new(900.0, 600.0), &[Upgrade::LiveWire]);
         world.drive_rivet(0, Vec2::new(900.0, 540.0), None);
         world.drive_rivet(0, Vec2::new(900.0, 660.0), None);
+        world.players[0].pos = Vec2::new(900.0 + WIRE_POWER + 10.0, 600.0);
+        assert!(world.wires().is_empty());
+        world.players[0].pos = Vec2::new(700.0, 600.0);
         assert_eq!(world.wires().len(), 1);
         world.rivets.iter_mut().for_each(|r: &mut Rivet| r.prick = 99.0);
         for _ in 0..30 {

@@ -1,6 +1,6 @@
 use super::*;
 
-include!("../../assets/forest/river.rs");
+include!("../../assets/cenario/floresta/river.rs");
 
 /// Position within the Blender water ribbon. Lane runs from -1 to 1 across the current.
 fn river_point(t: f32, lane: f32) -> Vec2 {
@@ -440,30 +440,10 @@ impl UnitesWar {
                     }
                 }
                 AttackEffectKind::CannonImpact { radius } => {
-                    let alpha = ((1.0 - t) * 190.0) as u8;
-                    Self::ellipse(
-                        ctx,
-                        end,
-                        Vec2::splat(radius * t.sqrt() * scale),
-                        Color::from_rgba8(212, 128, 51, alpha / 2),
-                    );
-                    Self::ellipse(
-                        ctx,
-                        end,
-                        Vec2::splat((5.0 + 18.0 * t) * scale),
-                        Color::from_rgba8(255, 207, 109, alpha),
-                    );
-                    for i in 0..8 {
-                        let angle = i as f32 * std::f32::consts::TAU / 8.0;
-                        let direction = Vec2::new(angle.cos(), angle.sin());
-                        Self::draw_line(
-                            ctx,
-                            end + direction * 10.0 * t * scale,
-                            end + direction * (12.0 + 40.0 * t) * scale,
-                            2.0 * scale,
-                            Color::from_rgba8(224, 171, 94, alpha),
-                        );
-                    }
+                    Self::draw_blast(ctx, end, radius, t, scale, TowerKind::Fortress.impact_colors());
+                }
+                AttackEffectKind::TowerImpact { radius, weapon } => {
+                    Self::draw_blast(ctx, end, radius, t, scale, weapon.impact_colors());
                 }
                 _ => {
                     for i in 0..5 {
@@ -501,6 +481,33 @@ impl UnitesWar {
         }
     }
 
+    /// A spreading cloud, a bright core and flying debris, `t` of the way
+    /// through.
+    fn draw_blast(
+        ctx: &mut dyn GameContext<Action>,
+        end: Vec2,
+        radius: f32,
+        t: f32,
+        scale: f32,
+        [cloud, core, debris]: [(u8, u8, u8); 3],
+    ) {
+        let alpha = ((1.0 - t) * 190.0) as u8;
+        let color = |(r, g, b): (u8, u8, u8), a: u8| Color::from_rgba8(r, g, b, a);
+        Self::ellipse(ctx, end, Vec2::splat(radius * t.sqrt() * scale), color(cloud, alpha / 2));
+        Self::ellipse(ctx, end, Vec2::splat((5.0 + 18.0 * t) * scale), color(core, alpha));
+        for i in 0..8 {
+            let angle = i as f32 * std::f32::consts::TAU / 8.0;
+            let direction = Vec2::new(angle.cos(), angle.sin());
+            Self::draw_line(
+                ctx,
+                end + direction * 10.0 * t * scale,
+                end + direction * (12.0 + 40.0 * t) * scale,
+                2.0 * scale,
+                color(debris, alpha),
+            );
+        }
+    }
+
     fn draw_forest_tower(
         &self,
         ctx: &mut dyn GameContext<Action>,
@@ -510,8 +517,11 @@ impl UnitesWar {
         faction: Faction,
     ) {
         if self.forest_sprites.is_some() {
-            // The Blender background includes both towers, but health and
-            // upgrade indicators remain live game data.
+            // The background is exported without towers: each army's kind is
+            // drawn over it, then its live cannon, health and upgrades.
+            if let Some(towers) = &self.tower_sprites {
+                towers.draw(ctx, castle.kind, faction, self.clan.camera, scale);
+            }
             self.draw_cannon(ctx, foot, scale, castle, faction);
             Self::draw_forest_tower_status(ctx, foot, scale, castle, faction);
             return;
@@ -598,9 +608,10 @@ impl UnitesWar {
                 rgb(226, 186, 84),
             );
         }
+        let bar = castle.kind.bar_height();
         Self::draw_bar(
             ctx,
-            p(-47.0, -170.0),
+            p(-47.0, -bar),
             Vec2::new(94.0, 6.0) * scale,
             castle.health / castle.max_health,
             banner.lerp(Color::WHITE, 0.25),

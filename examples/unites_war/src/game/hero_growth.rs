@@ -167,12 +167,7 @@ impl UnitesWar {
     }
 
     pub(super) fn hero_max_health(&self, faction: Faction) -> f32 {
-        // Clan renown strengthens only the player's chief.
-        let base = match faction {
-            Faction::Player => self.profile.hero_health(),
-            Faction::Enemy => HERO_MAX_HEALTH,
-        };
-        base * self.sides[faction].growth.health()
+        HERO_MAX_HEALTH * self.sides[faction].growth.health()
     }
 
     /// Damage the hero's arrows dealt becomes hero XP.

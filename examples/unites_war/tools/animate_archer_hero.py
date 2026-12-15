@@ -208,7 +208,7 @@ def main():
     root['animacoes'] = 'Idle, Run, Attack; espera 1, corrida 66, disparo 121.'
     output = source.with_name('arqueiro_heroi_animado.blend')
     bpy.ops.wm.save_as_mainfile(filepath=str(output))
-    asset = HERE.parent / 'assets/arqueiro_heroi/source.blend'
+    asset = HERE.parent / 'fontes/arqueiro_heroi/source.blend'
     asset.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(asset), copy=True)
     assert hashlib.sha256(source.read_bytes()).hexdigest() == digest

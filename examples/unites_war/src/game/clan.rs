@@ -98,6 +98,10 @@ pub(super) struct ClanWar {
     pub(super) hero_kind:       HeroKind,
     /// The rival army's chief.
     pub(super) rival_hero_kind: HeroKind,
+    /// The player's tower, chosen before the battle, and the rival's. The
+    /// battle's XP goes to the level of the player's kind.
+    pub(super) tower_kind:       TowerKind,
+    pub(super) rival_tower_kind: TowerKind,
     pub(super) camera:          f32,
     pub(super) elapsed:         f32,
     pub(super) tab:             CommandTab,
@@ -117,6 +121,8 @@ impl Default for ClanWar {
             difficulty:      Difficulty::default(),
             hero_kind:       HeroKind::default(),
             rival_hero_kind: HeroKind::default(),
+            tower_kind:       TowerKind::default(),
+            rival_tower_kind: TowerKind::default(),
             camera:          CAMERA_MIN,
             elapsed:         0.0,
             tab:             CommandTab::Army,
@@ -189,7 +195,9 @@ impl UnitesWar {
     }
 
     pub(super) fn faction_research_cost(&self, faction: Faction, research: Research) -> f32 {
-        100.0 + self.research_level(faction, research) as f32 * 110.0
+        let base = 100.0 + self.research_level(faction, research) as f32 * 110.0;
+        // Raízes do saber, from the tower's tree.
+        base * (1.0 - self.skills(faction).research_discount)
     }
 
     pub(super) fn research_cost(&self, research: Research) -> f32 {
@@ -328,7 +336,7 @@ impl UnitesWar {
         }
         self.kick_later(landing, target.x, 0.7, 0.09, Some(Sfx::Explosion));
         if (Self::castle_x(rival, WORLD_WIDTH) - target.x).abs() < METEOR_RADIUS {
-            self.sides[rival].castle.health -= METEOR_TOWER_DAMAGE;
+            self.damage_castle(rival, METEOR_TOWER_DAMAGE);
         }
         // The rock falls from the caster's side of the sky.
         let fall = Vec2::new(-180.0 * faction.direction(), -370.0);

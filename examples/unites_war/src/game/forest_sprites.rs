@@ -1,6 +1,6 @@
 use super::*;
 
-include!("../../assets/forest/tiles.rs");
+include!("../../assets/cenario/floresta/tiles.rs");
 
 #[derive(Clone, Copy)]
 pub(super) struct ForestSprites {

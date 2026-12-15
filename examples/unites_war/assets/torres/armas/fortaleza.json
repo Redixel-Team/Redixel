@@ -1,0 +1,36 @@
+{
+  "angle_min": -10,
+  "angle_step": 5,
+  "canvas_world_size": 128,
+  "pivot": [
+    0.5,
+    0.5
+  ],
+  "muzzle_world_distance": 46.4,
+  "ball_diameter": 10,
+  "source": "fontes/canhao/source.blend",
+  "sprites": [
+    "fortaleza_000.png",
+    "fortaleza_005.png",
+    "fortaleza_010.png",
+    "fortaleza_015.png",
+    "fortaleza_020.png",
+    "fortaleza_025.png",
+    "fortaleza_030.png",
+    "fortaleza_035.png",
+    "fortaleza_040.png",
+    "fortaleza_045.png",
+    "fortaleza_050.png",
+    "fortaleza_055.png",
+    "fortaleza_060.png",
+    "fortaleza_065.png",
+    "fortaleza_070.png",
+    "fortaleza_075.png",
+    "fortaleza_080.png",
+    "fortaleza_085.png",
+    "fortaleza_090.png",
+    "fortaleza_095.png",
+    "fortaleza_100.png"
+  ],
+  "ball": "bala.png"
+}

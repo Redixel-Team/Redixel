@@ -15,7 +15,10 @@ Execute os comandos deste README na raiz do repositório:
 cargo run --release --bin unites_war
 ```
 
-No menu, clique em **Jogar** e escolha a dificuldade; `Enter` confirma.
+No menu, clique em **Jogar**. A escolha vem em três etapas, uma por tela: **1 Herói**, **2 Torre** e
+**3 Desafio** ([stage_select.rs](src/game/stage_select.rs)). Clique numa carta para escolher e em
+**Avançar** para seguir; na última etapa, **Jogar** começa a batalha. `Enter` avança, `Esc` volta
+uma etapa, as setas trocam a escolha e as abas no topo pulam direto para uma etapa.
 As **Configurações** abrem uma janela com abas ([settings.rs](src/game/settings.rs)).
 Clique numa aba ou use as setas para trocar; o `X` vermelho ou `Esc` fecha.
 
@@ -29,7 +32,7 @@ Clique numa aba ou use as setas para trocar; o `X` vermelho ou `Esc` fecha.
 | Outro | Mostrar FPS; voltar às opções padrão |
 
 Volumes, janela e resolução ficam no `config/config.json` da engine. As demais opções
-ficam em `unites_war/opcoes.txt`, ao lado do perfil do clã.
+ficam em `unites_war/opcoes.txt`, ao lado do perfil.
 
 | Dificuldade | Comportamento inimigo | Multiplicador de renda |
 | --- | --- | ---: |
@@ -52,13 +55,13 @@ cargo run --release --bin unites_war -- --test-army
 | `--test-map` | `F7` | Floresta a partir da torre inicial |
 | `--test-army` | `F8` | Todas as tropas e o herói escolhido, com ouro e XP para testes |
 | `--test-mage` | — | O mesmo teste, com o Mago das Cinzas como herói |
-| `--test-heroes` | — | Tela de escolha do herói e da dificuldade |
+| `--test-heroes` | — | Tela de escolha do herói, da torre e da dificuldade |
 | `--test-settings` | — | Janela de configurações com abas |
 | `--test-finale` | — | Ogros na torre rival quase destruída, para ver a queda em câmera lenta |
 | `--test-spider` | — | Os dois exércitos invocam suas aranhas numa escaramuça, com o painel de Magias aberto |
 | `--test-chiefs` | — | Os chefes dos dois exércitos, um de cada tipo, se enfrentam no meio do vale, sem a IA inimiga |
 | `--test-cannons` | — | Tropas próximas aos dois castelos para testar os canhões |
-| `--test-end` | — | Tela de fim de partida com renome em alta, sem salvar o perfil |
+| `--test-end` | — | Tela de fim de partida em que a torre sobe de nível, sem salvar o perfil |
 
 ## Interface e controles
 
@@ -150,8 +153,75 @@ uma **investida**: dá o triplo do dano e empurra a tropa ou o chefe atingido 22
 Se ficar parado atrás da própria linha, ele perde o embalo. Contra a torre o golpe é sempre
 normal. A IA inimiga também o recruta, sobretudo para alcançar arqueiros.
 
-Os chefes têm 250 de vida. Cada torre tem 2000 de vida e seu canhão causa 20 de dano em
-área por bala. Um teste garante que um chefe sozinho não derruba uma torre sem defesa.
+Os chefes têm 250 de vida. A Fortaleza do Clã, torre padrão, tem 2000 de vida e seu canhão
+causa 20 de dano em área por bala. Um teste garante que um chefe sozinho não derruba essa
+torre sem defesa.
+
+### Tipos de torre
+
+Na segunda etapa da tela de escolha, o jogador escolhe a torre da partida
+([tower_kinds.rs](src/game/tower_kinds.rs)). Cada tipo tem modelo próprio, renderizado no
+Blender ([tower_sprites.rs](src/game/tower_sprites.rs)), e seu canhão sai da abertura do
+modelo: na Atalaia, de cima do mirante. A escolha vale até ser trocada. O inimigo recebe uma torre sorteada a cada batalha
+iniciada pela tela de escolha; reiniciar mantém a mesma.
+
+| Torre | Arma e projétil | Vida | Dano por disparo | Recarga | Alcance | Raio | Reparo próprio |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fortaleza do Clã | Canhão de ferro; bala de ferro | 2000 | 20 | 1,25 s | 235 | 55 | — |
+| Bastião de Pedra | Morteiro de bronze; pedra girando em arco alto | 3000 | 20 | 1,6 s | 220 | 55 | — |
+| Atalaia | Balista; virote em linha reta | 1700 | 14 | 0,9 s | 300 | 45 | — |
+| Bombarda | Bombarda octogonal; bomba de pavio aceso em arco baixo | 1800 | 36 | 2,1 s | 235 | 75 | — |
+| Santuário do Musgo | Cajado de raízes; orbe verde com rastro | 1800 | 16 | 1,25 s | 235 | 55 | 5 por segundo |
+
+O arco é só visual: cada disparo cai no ponto mirado, no mesmo tempo, qualquer que
+seja a arma. A explosão tem a cor da arma: fogo, poeira de pedra, lascas ou luz verde.
+
+### Nível e árvore de habilidades das torres
+
+Cada tipo de torre tem nível próprio, de 1 a 20, guardado entre as partidas
+([tower_levels.rs](src/game/tower_levels.rs)). Toda batalha encerrada, vencida ou
+perdida, rende XP ao tipo de torre com que o jogador lutou; os outros tipos não
+mudam. A tela de fim detalha o ganho e enche a barra do nível. Durante a batalha,
+a torre não sobe de nível: o nível dá pontos para a árvore de habilidades, e as
+melhorias da aba **Torre** continuam valendo.
+
+| Fonte | XP da torre |
+| --- | ---: |
+| Reputação da batalha (1 por abate de tropa, mais pelos chefes e aranhas) | 1 por ponto |
+| Batalha travada | 5 |
+| Vitória no Batedor / Guerreiro / Senhor da Guerra | 20 / 40 / 70 |
+| Primeira vitória da torre em cada dificuldade | 50 |
+| Vitória com a torre acima de 75% de vida | 15 |
+
+Subir do nível N para o seguinte custa 100 + 50 × (N − 1) de XP. Na etapa da torre,
+cada carta mostra o nível e a barra de XP do tipo, e o botão **Árvore de
+habilidades** abre a árvore daquela torre ([skill_tree.rs](src/game/skill_tree.rs));
+o botão avisa quando há pontos livres. Cada nível acima do primeiro rende um ponto.
+
+Cada torre tem sua própria árvore ([skills.rs](src/game/skills.rs)), com três ramos,
+**Arma**, **Muralhas** e **Suporte**, de três habilidades cada. A primeira de cada
+ramo aceita até 3 pontos, a segunda até 2 e a última, própria da torre, 1. Uma
+habilidade abre quando a anterior do ramo está completa. Clique numa habilidade
+para gastar um ponto; passe o mouse para ver o que ela faz. **Redefinir pontos**
+devolve todos os pontos daquela torre. A árvore inteira custa 18 pontos (nível 19).
+As habilidades valem só para a torre do jogador; a torre rival não tem nenhuma.
+
+| Torre | Arma (3 / 2 / 1) | Muralhas (3 / 2 / 1) | Suporte (3 / 2 / 1) |
+| --- | --- | --- | --- |
+| Fortaleza do Clã | Pólvora fina: +8% de dano · Mira de artilheiro: +15 de alcance · **Salva dupla**: +1 disparo por salva | Pedra talhada: +6% de vida · Pedreiros: +2 de reparo/s · **Última muralha**: uma vez por batalha, abaixo de 25% da vida, recupera 30% | Cofre do clã: +25 de ouro inicial · Oficina: melhorias da torre 8% mais baratas · **Tributo**: +0,5 de ouro/s |
+| Bastião de Pedra | Pedras maiores: +8 de raio · Carga pesada: +10% de dano · **Abalo**: cada impacto empurra as tropas atingidas 18 px para trás | Muro duplo: +8% de vida · Argamassa: +2 de reparo/s · **Muralha viva**: abaixo de 50% da vida, o reparo triplica | Pedreira: +25 de ouro inicial · Mestres de obra: melhorias da torre 8% mais baratas · **Quartel**: tropas treinam 15% mais rápido |
+| Atalaia | Corda tensa: disparos 6% mais rápidos · Olho de águia: +20 de alcance · **Caçador de chefes**: +50% de dano em chefes e aranhas | Tábuas de carvalho: +6% de vida · Telhado de ardósia: −6% de dano recebido · **Estacas afiadas**: quem golpeia a torre sofre 30% do golpe | Batedores: +25 de ouro inicial · Mensageiros: +0,2 de ouro/s · **Recompensa**: +2 de ouro por inimigo atingido |
+| Bombarda | Pólvora negra: +10% de dano · Pavio longo: +10 de raio · **Carga dupla**: a cada terceira salva, o dano dobra | Cintas de ferro: +6% de vida · Paiol blindado: −6% de dano recebido · **Última muralha** | Oficina de pólvora: melhorias da torre 8% mais baratas · Bolsa de guerra: +30 de ouro inicial · **Arsenal**: começa com Área de dano no nível 1 |
+| Santuário do Musgo | Espinhos de raiz: +8% de dano · Seiva rápida: disparos 6% mais rápidos · **Raiz sedenta**: a torre recupera 25% do dano que causa | Casca grossa: +6% de vida · Brotos: +2 de reparo/s · **Bosque protetor**: tropas e chefe aliados a até 180 px da torre recuperam 4 de vida/s | Oferendas: +25 de ouro inicial · Seiva dourada: +0,2 de ouro/s · **Raízes do saber**: melhorias das tropas 20% mais baratas |
+
+Os valores das duas primeiras habilidades são por ponto. Os bônus somam-se ao tipo da
+torre e às melhorias compradas na batalha.
+
+A última torre jogada volta escolhida na próxima vez. O progresso fica em
+`unites_war/perfil.txt`, na pasta de dados do usuário (`~/.local/share` no Linux,
+`%APPDATA%` no Windows, `~/Library/Application Support` no macOS). Apague o
+arquivo para recomeçar. O renome do clã dos perfis antigos é ignorado. Na web e no
+Android, o progresso vale apenas durante a sessão.
 
 ### Melhorias
 
@@ -166,43 +236,15 @@ ao custo de **120 / 220 / 320 de ouro**:
 | --- | --- |
 | Tiro múltiplo | +1 bola por salva em dispersão, até quatro, mesmo com um único inimigo |
 | Velocidade de ataque | +20% na frequência de disparos |
-| Área de dano | +15 no raio da explosão, partindo de 55 |
-| Reparo | Recupera 3 de vida por segundo, até o máximo; não revive torres |
+| Área de dano | +15 no raio da explosão, partindo do raio do tipo de torre |
+| Reparo | Recupera 3 de vida por segundo, somados ao reparo do tipo, até o máximo; não revive torres |
 | Vida máxima | +200 de vida máxima e atual, preservando o dano já sofrido |
 
 As melhorias de torre não alteram as tropas.
 
-### Renome do clã
-
-Cada batalha encerrada, vencida ou perdida, soma reputação ao renome do clã, que
-passa de uma partida para outra. A tela de fim detalha o ganho e mostra quanto
-falta para o próximo bônus.
-
-| Fonte | Reputação |
-| --- | ---: |
-| Abate de tropa inimiga | 1 |
-| Batalha travada | 5 |
-| Vitória no Batedor / Guerreiro / Senhor da Guerra | 20 / 40 / 70 |
-| Primeira vitória em cada dificuldade | 50 |
-| Vitória com a torre acima de 75% de vida | 15 |
-
-| Renome | Reputação total | Bônus permanente |
-| --- | ---: | --- |
-| Bando da Trilha | 60 | +30 de ouro inicial |
-| Clã do Musgo | 160 | Treino 10% mais rápido |
-| Clã das Raízes | 320 | Chefe com +15% de vida |
-| Clã do Carvalho | 540 | Raio recarrega 20% mais rápido |
-| Clã da Lua Verde | 820 | Torre com +150 de vida |
-| Senhores da Mata | 1200 | +1 de ouro por segundo |
-
-Os bônus valem só para o jogador. O progresso fica em `unites_war/perfil.txt`,
-na pasta de dados do usuário (`~/.local/share` no Linux, `%APPDATA%` no Windows,
-`~/Library/Application Support` no macOS). Apague o arquivo para recomeçar. Na
-web e no Android, o renome vale apenas durante a sessão.
-
 ### Herói e magias
 
-Na tela de dificuldade, o jogador escolhe o herói da partida. A escolha vale até
+Na primeira etapa da tela de escolha, o jogador escolhe o herói da partida. A escolha vale até
 ser trocada, inclusive ao reiniciar:
 
 | Herói | Ataque |
@@ -315,31 +357,47 @@ Cada efeito visual abaixo pode ser desligado na aba Efeitos das Configurações.
 
 ## Editar a arte no Blender
 
-Edite e salve as fontes integradas antes de exportar:
+As fontes editáveis (`.blend`, GLBs, prévias e vídeos) ficam em [fontes/](fontes/),
+uma pasta por assunto. O que o jogo embute fica em [assets/](assets/), por categoria:
+
+| Pasta em `assets/` | Conteúdo |
+| --- | --- |
+| `unidades/<tropa>/` | quadros de espera, corrida e ataque (`frames.rs`); a morte fica em `queda/` |
+| `herois/arqueiro/`, `herois/mago/` | quadros dos heróis |
+| `criaturas/aranha/` | a aranha gigante |
+| `torres/` | uma imagem por tipo e lado (`sprites.rs`); `armas/` tem as armas e os projéteis das torres (`armas.rs`) |
+| `projeteis/` | `flecha/` das tropas, `flecha_heroi/` e `bola_de_fogo/` do mago |
+| `cenario/floresta/` | fundo em faixas e o rio |
+| `interface/icones/` | ícones da barra lateral |
+| `audio/` | efeitos e música |
+
+Edite e salve as fontes antes de exportar:
 
 | Conteúdo | Fonte editável | Exportador em `tools/` |
 | --- | --- | --- |
-| Saqueador | [assets/goblin_saqueador/soldado_de_campanha.blend](assets/goblin_saqueador/soldado_de_campanha.blend) | [export_goblin_sprites.py](tools/export_goblin_sprites.py) |
-| Arqueiro goblin, guardião e ogro | [assets/tropas/tropas_de_campanha.blend](assets/tropas/tropas_de_campanha.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `troops` |
-| Herói arqueiro, Vigia da Mata | [assets/arqueiro_heroi/vigia_da_mata.blend](assets/arqueiro_heroi/vigia_da_mata.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
-| Mago das Cinzas | [assets/mago/mago_animado.blend](assets/mago/mago_animado.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `mage` |
-| Bola de fogo do mago | [assets/mago/fogo.blend](assets/mago/fogo.blend) | [export_fireball.py](tools/export_fireball.py) |
-| Cavaleiro javali (vida, corrida, ataque e queda) | [assets/cavaleiro_javali/cavaleiro_javali.blend](assets/cavaleiro_javali/cavaleiro_javali.blend), feito por [build_boar_knight.py](tools/build_boar_knight.py) | [export_boar_knight.py](tools/export_boar_knight.py) (quadros e `manifest.json`), depois `python3 tools/import_boar_knight.py` (gera `frames.rs` e `death.rs`) |
-| Mortes das tropas | [assets/tropas/quedas/quedas_de_campanha.blend](assets/tropas/quedas/quedas_de_campanha.blend) | [animate_troop_deaths.py](tools/animate_troop_deaths.py), opção `--sprites` (quadros) ou `--rust` (só os `death.rs`) |
-| Aranha gigante | [assets/aranha/aranha.blend](assets/aranha/aranha.blend), feito por [animate_spider.py](tools/animate_spider.py) a partir da cena `Aranha - Dark` | [export_spider.py](tools/export_spider.py) |
-| Flecha dos arqueiros e do herói | [assets/flecha/flecha.blend](assets/flecha/flecha.blend) | [build_arrow.py](tools/build_arrow.py), opção `--export` (voo das tropas) |
-| Floresta e castelos | [assets/forest/bosque_de_campanha.blend](assets/forest/bosque_de_campanha.blend) | [export_forest_sprites.py](tools/export_forest_sprites.py) |
+| Saqueador | [fontes/goblin_saqueador/soldado_de_campanha.blend](fontes/goblin_saqueador/soldado_de_campanha.blend) | [export_goblin_sprites.py](tools/export_goblin_sprites.py) |
+| Arqueiro goblin, guardião e ogro | [fontes/tropas/tropas_de_campanha.blend](fontes/tropas/tropas_de_campanha.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `troops` |
+| Herói arqueiro, Vigia da Mata | [fontes/arqueiro_heroi/vigia_da_mata.blend](fontes/arqueiro_heroi/vigia_da_mata.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
+| Mago das Cinzas | [fontes/mago/mago_animado.blend](fontes/mago/mago_animado.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `mage` |
+| Bola de fogo do mago | [fontes/mago/fogo.blend](fontes/mago/fogo.blend) | [export_fireball.py](tools/export_fireball.py) |
+| Cavaleiro javali (vida, corrida, ataque e queda) | [fontes/cavaleiro_javali/cavaleiro_javali.blend](fontes/cavaleiro_javali/cavaleiro_javali.blend), feito por [build_boar_knight.py](tools/build_boar_knight.py) | [export_boar_knight.py](tools/export_boar_knight.py) (quadros e `manifest.json`), depois `python3 tools/import_boar_knight.py` (gera `frames.rs` e `queda/death.rs`) |
+| Mortes das tropas | [fontes/tropas/quedas/quedas_de_campanha.blend](fontes/tropas/quedas/quedas_de_campanha.blend) | [animate_troop_deaths.py](tools/animate_troop_deaths.py), opção `--sprites` (quadros) ou `--rust` (só os `death.rs`) |
+| Aranha gigante | [fontes/aranha/aranha.blend](fontes/aranha/aranha.blend), feito por [animate_spider.py](tools/animate_spider.py) a partir da cena `Aranha - Dark` | [export_spider.py](tools/export_spider.py) |
+| Flecha dos arqueiros e do herói | [fontes/flecha/flecha.blend](fontes/flecha/flecha.blend) | [build_arrow.py](tools/build_arrow.py), opção `--export` (voo das tropas) |
+| Floresta (fundo, sem as torres) | [fontes/floresta/bosque_de_campanha.blend](fontes/floresta/bosque_de_campanha.blend) | [export_forest_sprites.py](tools/export_forest_sprites.py) |
+| Armas e projéteis das torres | [fontes/torres/armas.blend](fontes/torres/armas.blend), feito por [build_tower_weapons.py](tools/build_tower_weapons.py); o canhão da Fortaleza vem de [fontes/canhao/source.blend](fontes/canhao/source.blend) | [build_tower_weapons.py](tools/build_tower_weapons.py) |
+| Torres, uma por tipo | Fortaleza: as coleções `08 - Torre do cla` e `09 - Torre rival` de `bosque_de_campanha.blend`; demais tipos: [build_tower_kinds.py](tools/build_tower_kinds.py), com cópia editável em [fontes/torres/torres.blend](fontes/torres/torres.blend) | [build_tower_kinds.py](tools/build_tower_kinds.py) |
 
 Exporte apenas o conteúdo alterado. Para tropas e herói:
 
 ```sh
-blender --background examples/unites_war/assets/tropas/tropas_de_campanha.blend \
+blender --background examples/unites_war/fontes/tropas/tropas_de_campanha.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_character_sprites.py -- --group troops
-blender --background examples/unites_war/assets/arqueiro_heroi/vigia_da_mata.blend \
+blender --background examples/unites_war/fontes/arqueiro_heroi/vigia_da_mata.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_character_sprites.py -- --group hero
-blender --background examples/unites_war/assets/mago/mago_animado.blend \
+blender --background examples/unites_war/fontes/mago/mago_animado.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_character_sprites.py -- --group mage
 ```
@@ -350,7 +408,7 @@ acima a 45° abaixo da horizontal, em três giros da chama que o jogo alterna pa
 ela tremular:
 
 ```sh
-blender --background examples/unites_war/assets/mago/fogo.blend \
+blender --background examples/unites_war/fontes/mago/fogo.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_fireball.py
 ```
@@ -362,7 +420,7 @@ a queda do corpo com o marcador `Impacto`; a caminhada guarda o tamanho do passo
 na propriedade `stride_height_ratio`, que o jogo usa para os pés não deslizarem. Ajuste-as em `aranha.blend` e exporte:
 
 ```sh
-blender --background examples/unites_war/assets/aranha/aranha.blend \
+blender --background examples/unites_war/fontes/aranha/aranha.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_spider.py
 ```
@@ -370,24 +428,24 @@ blender --background examples/unites_war/assets/aranha/aranha.blend \
 Rodar `animate_spider.py` de novo refaz `aranha.blend` do zero e descarta ajustes
 feitos à mão.
 
-Ao editar a flecha, trabalhe na malha `Flecha do bosque` em modo de edição. O encaixe fica na origem e a ponta em X = 1. Os dois comandos acima ajustam a malha ao comprimento da flecha de cada arco e preservam o instante de soltura. O grupo `hero` também renderiza a flecha do herói em voo (`assets/arqueiro_heroi/voo_*.png`), na mesma cena e com a mesma luz do arco, para que ela não mude ao ser disparada; use `--clips flight` para refazer só esses quadros. Para atualizar a aparência em voo das flechas das tropas:
+Ao editar a flecha, trabalhe na malha `Flecha do bosque` em modo de edição. O encaixe fica na origem e a ponta em X = 1. Os dois comandos acima ajustam a malha ao comprimento da flecha de cada arco e preservam o instante de soltura. O grupo `hero` também renderiza a flecha do herói em voo (`assets/projeteis/flecha_heroi/voo_*.png`), na mesma cena e com a mesma luz do arco, para que ela não mude ao ser disparada; use `--clips flight` para refazer só esses quadros. Para atualizar a aparência em voo das flechas das tropas:
 
 ```sh
-blender --background examples/unites_war/assets/flecha/flecha.blend \
+blender --background examples/unites_war/fontes/flecha/flecha.blend \
   --python-exit-code 1 --python examples/unites_war/tools/build_arrow.py -- --export
 ```
 
 Para o saqueador ou cenário:
 
 ```sh
-blender --background examples/unites_war/assets/goblin_saqueador/soldado_de_campanha.blend \
+blender --background examples/unites_war/fontes/goblin_saqueador/soldado_de_campanha.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_goblin_sprites.py -- \
-  --output examples/unites_war/assets/goblin_saqueador
-blender --background examples/unites_war/assets/forest/bosque_de_campanha.blend \
+  --output examples/unites_war/assets/unidades/goblin_saqueador
+blender --background examples/unites_war/fontes/floresta/bosque_de_campanha.blend \
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_forest_sprites.py -- \
-  --output examples/unites_war/assets/forest
+  --output examples/unites_war/assets/cenario/floresta
 ```
 
 Esses exportadores preservam o `.blend` e geram PNGs, manifestos e referências
@@ -398,9 +456,38 @@ incorporar os novos sprites:
 cargo build --release --bin unites_war
 ```
 
-O canhão e a bola ficam em [assets/cannon/source.blend](assets/cannon/source.blend),
+As torres são renderizadas à parte, sobre o mesmo cenário e com a mesma câmera do
+fundo: cada tipo, nas duas bases, vira um PNG com transparência em
+[assets/torres/](assets/torres/). O chão recebe a sombra da torre e o resto da
+floresta recorta a torre onde está na frente. Por isso, o fundo é exportado sem
+as torres. Os modelos do Bastião, da Atalaia, da Bombarda e do Santuário são
+criados pelo próprio script, que também grava `sprites.rs` com a altura do
+canhão e da barra de vida de cada tipo. Depois de mudar a floresta ou um
+modelo, rode os dois:
+
+```sh
+blender --background examples/unites_war/fontes/floresta/bosque_de_campanha.blend \
+  --python-exit-code 1 \
+  --python examples/unites_war/tools/build_tower_kinds.py -- \
+  --output examples/unites_war/assets/torres
+```
+
+`torres.blend` é uma cópia para consulta e edição: o script recria os modelos a
+cada execução, então ajustes duradouros devem ir para as funções `build_*` dele.
+
+As armas das outras torres seguem o canhão: pivô no centro de uma tela de 128
+pixels do jogo e os mesmos 21 ângulos de mira. O script também renderiza os
+projéteis (a pedra em 8 giros, o virote nos 21 ângulos) e grava `armas.rs`, com a
+distância do pivô à boca de cada arma:
+
+```sh
+blender --background --factory-startup --python-exit-code 1 \
+  --python examples/unites_war/tools/build_tower_weapons.py
+```
+
+O canhão e a bola ficam em [fontes/canhao/source.blend](fontes/canhao/source.blend),
 com GLBs separados. [build_cannon.py](tools/build_cannon.py) recria os modelos e
-as imagens usadas pelo jogo; o exportador da floresta oculta os canhões fixos
+as imagens usadas pelo jogo (`fortaleza_NNN.png` e `bala.png`, em `assets/torres/armas/`); o exportador da floresta oculta os canhões fixos
 para permitir a mira móvel no jogo.
 
 Os scripts de construção e animação originais permanecem em [tools/](tools/).
@@ -419,8 +506,8 @@ ordem, sobre o herói anterior a essas revisões. Ambos recusam um arquivo já
 revisado; ajuste as ações salvas diretamente no Blender e exporte em seguida. Ao
 mudar o ângulo, mude o script e o jogo juntos.
 
-Os ícones de espada, escudo e cadeado ficam em [assets/ui_icons/](assets/ui_icons/).
-A origem e os prompts de geração estão em [generation.json](assets/ui_icons/generation.json).
+Os ícones de espada, escudo e cadeado ficam em [assets/interface/icones/](assets/interface/icones/).
+A origem e os prompts de geração estão em [generation.json](assets/interface/icones/generation.json).
 
 ## Validação
 

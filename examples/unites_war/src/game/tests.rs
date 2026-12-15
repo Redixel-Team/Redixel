@@ -1297,8 +1297,9 @@ fn research_cannot_be_bought_while_paused() {
 }
 
 #[test]
-fn a_finished_battle_banks_renown_and_the_next_battle_uses_it() {
+fn a_finished_battle_banks_xp_for_its_tower_kind_only() {
     let mut game = UnitesWar::new();
+    game.clan.tower_kind = TowerKind::Bastion;
     game.start_battle();
     game.clan.reputation = 20;
     game.sides[Faction::Enemy].castle.health = 0.0;
@@ -1310,9 +1311,12 @@ fn a_finished_battle_banks_renown_and_the_next_battle_uses_it() {
         .expect("the end screen shows what the battle earned");
     // Kills, the battle, a Warrior victory, the first one, an intact tower.
     assert_eq!((report.before, report.after), (0, 20 + 5 + 40 + 50 + 15));
-    assert!(report.ranked_up());
-    assert_eq!(game.profile.reputation, 130);
-    assert_eq!(game.profile.victories, [0, 1, 0]);
+    assert_eq!(report.tower, TowerKind::Bastion);
+    assert!(report.leveled_up());
+    assert_eq!(game.profile.tower(TowerKind::Bastion).xp, 130);
+    assert_eq!(game.profile.tower(TowerKind::Bastion).victories, [0, 1, 0]);
+    assert_eq!(game.profile.tower_level(TowerKind::Bastion).level, 2);
+    assert_eq!(game.profile.tower_level(TowerKind::Fortress).level, 1);
 
     // A click right as the battle ends does not skip the end screen.
     let click = Vec2::new(10.0, 10.0);
@@ -1323,8 +1327,10 @@ fn a_finished_battle_banks_renown_and_the_next_battle_uses_it() {
     assert_eq!(game.state, BattleState::Playing);
     assert!(game.report.is_none());
 
-    // The new rank's bonus applies to the player only.
-    assert_eq!(game.profile.reputation, 130);
-    assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS + 30.0);
+    // The tower's level brings no bonus yet: its skill tree is empty.
+    assert_eq!(game.sides[Faction::Player].castle.kind, TowerKind::Bastion);
+    assert_eq!(game.sides[Faction::Player].castle.max_health, 3_000.0);
+    assert_eq!(game.profile.tower(TowerKind::Bastion).xp, 130);
+    assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
     assert_eq!(game.sides[Faction::Enemy].coins, STARTING_COINS);
 }

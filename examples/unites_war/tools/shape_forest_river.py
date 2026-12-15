@@ -7,7 +7,7 @@ import bmesh
 import bpy
 
 TOOLS = Path(__file__).resolve().parent
-OUT = TOOLS.parent / 'assets' / 'forest'
+OUT = TOOLS.parent / 'fontes' / 'floresta'
 helpers = runpy.run_path(str(TOOLS / 'build_forest_scene.py'))
 point, ground, linear, Mesh = (helpers[name] for name in ('point', 'ground', 'linear', 'Mesh'))
 STEPS = 48

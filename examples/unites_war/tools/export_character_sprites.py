@@ -20,14 +20,16 @@ V = Vector
 # running toward the export camera's right, three quarters to the viewer.
 MAGE_YAW = .7
 # group: (scene, [(root, action prefix, output folder, body height, yaw)])
+# The hero's released arrow goes to its own folder, under the projectiles.
+FLIGHT = 'projeteis/flecha_heroi'
 MODELS = {
     'troops': ('Unites War - Tropas animadas', [
-        ('Goblin Arqueiro - Goblin Saqueador', 'Arqueiro', 'goblin_arqueiro', 3.2, 0),
-        ('Goblin Guardiao - Goblin Saqueador', 'Guardiao', 'goblin_guardiao', 3.2, 0),
-        ('Ogro - Corpo novo', 'Ogro', 'ogro', 5.26, 0),
+        ('Goblin Arqueiro - Goblin Saqueador', 'Arqueiro', 'unidades/goblin_arqueiro', 3.2, 0),
+        ('Goblin Guardiao - Goblin Saqueador', 'Guardiao', 'unidades/goblin_guardiao', 3.2, 0),
+        ('Ogro - Corpo novo', 'Ogro', 'unidades/ogro', 5.26, 0),
     ]),
-    'hero': ('Heroi Arqueiro - Vigia Sombrio', [('Heroi Arqueiro', 'Heroi', 'arqueiro_heroi', 3.42, -math.pi / 2)]),
-    'mage': ('Mago das Cinzas', [('Mago animado', 'Mago', 'mago', 2.96, MAGE_YAW)]),
+    'hero': ('Heroi Arqueiro - Vigia Sombrio', [('Heroi Arqueiro', 'Heroi', 'herois/arqueiro', 3.42, -math.pi / 2)]),
+    'mage': ('Mago das Cinzas', [('Mago animado', 'Mago', 'herois/mago', 2.96, MAGE_YAW)]),
 }
 
 
@@ -187,7 +189,7 @@ def main():
         # The game draws the flying projectile from the release event. Keep
         # only the nocked arrow in the character frames, avoiding two arrows.
         arrows = [o for o in objects if o.name == 'Arqueiro - Flecha do disparo' or o.name.startswith('Flecha armada')]
-        arrow_source = HERE.parent / 'assets/flecha/flecha.blend'
+        arrow_source = HERE.parent / 'fontes/flecha/flecha.blend'
         if arrows:
             objects = [o for o in objects if o not in arrows]
             arrows = [attach_shared_arrow(rig, arrows, arrow_source)]
@@ -274,9 +276,9 @@ def main():
             if 'flight' in args.clips:
                 # The last frame with the arrow on the string, as it is released.
                 set_pose(attack, hit - 1)
-                render_flight(scene, camera, arrows[0], objects, out, body_height, 96)
+                render_flight(scene, camera, arrows[0], objects, args.output / FLIGHT, body_height, 96)
             else:
-                assert (out / 'voo.rs').is_file(), 'Missing hero flight frames; render the flight clip.'
+                assert (args.output / FLIGHT / 'voo.rs').is_file(), 'Missing hero flight frames; render the flight clip.'
         for ob in objects:
             ob.hide_render = True
         print('CHARACTER_EXPORTED', directory, json.dumps({k: v for k, v in metadata.items() if k != 'files'}), flush=True)

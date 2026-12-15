@@ -1,7 +1,7 @@
 """Build the shared arrow, or export flight sprites from its edited Blender file.
 
 blender -b --factory-startup -P tools/build_arrow.py
-blender -b assets/flecha/flecha.blend -P tools/build_arrow.py -- --export
+blender -b fontes/flecha/flecha.blend -P tools/build_arrow.py -- --export
 """
 import math
 import runpy
@@ -12,7 +12,8 @@ import bpy
 from mathutils import Vector
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets' / 'flecha'
+OUT = HERE.parent / 'assets' / 'projeteis' / 'flecha'
+SOURCE = HERE.parent / 'fontes' / 'flecha'
 helpers = runpy.run_path(str(HERE / 'build_forest_scene.py'))
 ASSET = 'Flecha do bosque'
 
@@ -88,13 +89,13 @@ def build():
             space.shading.color_type = 'MATERIAL'
             space.overlay.show_overlays = False
             space.region_3d.view_perspective = 'CAMERA'
-    OUT.mkdir(parents=True, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'flecha.blend'), compress=True)
+    SOURCE.mkdir(parents=True, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=str(SOURCE / 'flecha.blend'), compress=True)
 
 
 def export():
     scene = bpy.context.scene
-    scene.render.filepath = str(OUT / 'flecha.png')
+    scene.render.filepath = str(SOURCE / 'flecha.png')
     bpy.ops.render.render(write_still=True)
     scene.render.resolution_x = scene.render.resolution_y = 96
     camera = scene.camera

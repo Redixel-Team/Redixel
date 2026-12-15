@@ -17,27 +17,27 @@ struct SpriteData {
 
 mod archer {
     use super::SpriteData;
-    include!("../../assets/goblin_arqueiro/frames.rs");
+    include!("../../assets/unidades/goblin_arqueiro/frames.rs");
 }
 mod guard {
     use super::SpriteData;
-    include!("../../assets/goblin_guardiao/frames.rs");
+    include!("../../assets/unidades/goblin_guardiao/frames.rs");
 }
 mod ogre {
     use super::SpriteData;
-    include!("../../assets/ogro/frames.rs");
+    include!("../../assets/unidades/ogro/frames.rs");
 }
 mod knight {
     use super::SpriteData;
-    include!("../../assets/cavaleiro_javali/frames.rs");
+    include!("../../assets/unidades/cavaleiro_javali/frames.rs");
 }
 mod hero {
     use super::SpriteData;
-    include!("../../assets/arqueiro_heroi/frames.rs");
+    include!("../../assets/herois/arqueiro/frames.rs");
 }
 mod mage {
     use super::SpriteData;
-    include!("../../assets/mago/frames.rs");
+    include!("../../assets/herois/mago/frames.rs");
 }
 
 fn hero_data(kind: HeroKind) -> &'static SpriteData {

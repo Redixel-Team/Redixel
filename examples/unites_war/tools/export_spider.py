@@ -1,10 +1,10 @@
 """Export the dark spider's idle, bite and death as transparent game frames.
 
-blender -b assets/aranha/aranha.blend --python-exit-code 1 --python tools/export_spider.py
+blender -b fontes/aranha/aranha.blend --python-exit-code 1 --python tools/export_spider.py
 
 Uses the same camera direction, light rig and exposure as
 tools/export_character_sprites.py, so the spider sits in the troops' world.
-Writes assets/aranha/{idle,run,attack,death}_NN.png, manifest.json and frames.rs.
+Writes assets/criaturas/aranha/{idle,run,attack,death}_NN.png, manifest.json and frames.rs.
 The source file is never saved.
 """
 
@@ -18,7 +18,7 @@ import bpy
 from mathutils import Vector as V
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets/aranha'
+OUT = HERE.parent / 'assets/criaturas/aranha'
 SCENE = 'Aranha - Dark'
 RIG = 'Aranha rig'
 # The game sizes the spider by this model height (the top of its back spines).

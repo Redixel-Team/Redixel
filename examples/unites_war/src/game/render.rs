@@ -305,7 +305,7 @@ impl UnitesWar {
         );
 
         if let Some(report) = &self.report {
-            // Lines appear one by one, then the renown bar fills.
+            // Lines appear one by one, then the tower's XP bar fills.
             let line_time = 0.28;
             let (left, right) = (pos.x + 70.0 * s, pos.x + size.x - 70.0 * s);
             for (i, (label, value)) in report.lines.iter().enumerate() {
@@ -326,11 +326,11 @@ impl UnitesWar {
             let lines_done = report.lines.len() as f32 * line_time;
             let fill = ((report.shown - lines_done) / 1.3).clamp(0.0, 1.0);
             let eased = 1.0 - (1.0 - fill).powi(3);
-            let shown_reputation = report.before as f32 + report.total() as f32 * eased;
+            let shown_xp = report.before as f32 + report.total() as f32 * eased;
             if report.shown >= lines_done {
                 Self::draw_text_centered(
                     ctx,
-                    &format!("+{} DE REPUTACAO", report.total()),
+                    &format!("{} +{} XP", report.tower.name(), report.total()),
                     center,
                     pos.y + 204.0 * s,
                     1.5 * s,
@@ -338,12 +338,12 @@ impl UnitesWar {
                 );
             }
 
-            let rank = profile::rank_index(shown_reputation as u32);
-            let promoted = rank > profile::rank_index(report.before);
+            let level = TowerLevel::of(shown_xp as u32);
+            let promoted = level.level > TowerLevel::of(report.before).level;
             let name = if promoted {
-                format!("NOVO RENOME: {}", profile::RANKS[rank].name)
+                format!("NOVO NIVEL DA TORRE: {}", level.level)
             } else {
-                profile::RANKS[rank].name.to_string()
+                format!("NIVEL DA TORRE: {}", level.level)
             };
             Self::draw_text_centered(
                 ctx,
@@ -358,23 +358,19 @@ impl UnitesWar {
                 ctx,
                 Vec2::new(center - bar.x * 0.5, pos.y + 252.0 * s),
                 bar,
-                profile::rank_progress(shown_reputation),
-                if promoted { bright } else { gold },
+                level.progress(),
+                if promoted { bright } else { skill_tree::tower_stone() },
             );
-            let next = if fill >= 1.0 && report.ranked_up() {
-                {
-                    let earned = &profile::RANKS[profile::rank_index(report.before) + 1..=rank];
-                    let rewards: Vec<_> = earned.iter().map(|rank| rank.reward).collect();
-                    format!("DESBLOQUEADO: {}", rewards.join(" E "))
-                }
-            } else if let Some(next) = profile::RANKS.get(rank + 1) {
+            let next = if fill >= 1.0 && report.leveled_up() {
+                let points = level.level - TowerLevel::of(report.before).level;
                 format!(
-                    "FALTAM {} PARA: {}",
-                    next.reputation.saturating_sub(shown_reputation as u32),
-                    next.reward
+                    "+{points} {} NA ARVORE DE HABILIDADES",
+                    if points == 1 { "PONTO" } else { "PONTOS" }
                 )
+            } else if level.needed > 0 {
+                format!("FALTAM {} XP PARA O NIVEL {}", level.needed - level.into, level.level + 1)
             } else {
-                "RENOME MAXIMO. A MATA E DO SEU CLA.".to_string()
+                "NIVEL MAXIMO. A TORRE E LENDA NA MATA.".to_string()
             };
             Self::draw_text_centered(ctx, &next, center, pos.y + 274.0 * s, 0.95 * s, parchment);
         }

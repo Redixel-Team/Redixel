@@ -1,7 +1,7 @@
 """Export the saved Blender forest into seamless, game-aligned background tiles.
 
 Run with Blender --background <source.blend> --python-exit-code 1 --python
-<this script> -- --output examples/unites_war/assets/forest
+<this script> -- --output examples/unites_war/assets/cenario/floresta
 The source file is never modified. No third-party Python packages are needed.
 """
 
@@ -102,9 +102,12 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     scene = bpy.data.scenes['Unites War - Floresta 3D']
     bpy.context.window.scene = scene
-    # Artillery is rendered separately at runtime so it can track its target.
+    # Artillery is rendered separately at runtime so it can track its target,
+    # and so are the towers, one sprite per kind (tools/build_tower_kinds.py).
+    towers = [bpy.data.collections[name] for name in
+              ['FLORESTA - 08 - Torre do cla', 'FLORESTA - 09 - Torre rival']]
     for obj in scene.objects:
-        if obj.name.endswith(' - canhao'):
+        if obj.name.endswith(' - canhao') or any(obj.name in col.all_objects for col in towers):
             obj.hide_render = True
 
     # point(x,y,depth) in build_forest_scene.py already compensates for depth.
@@ -201,6 +204,7 @@ def main():
         'max_ground_projection_error': max_error,
         'samples': args.samples,
         'dynamic_cannons': True,
+        'dynamic_towers': True,
         'tiles': tiles,
     }
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

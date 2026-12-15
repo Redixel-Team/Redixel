@@ -1,4 +1,6 @@
-# Local Blender/Python working files; keep source.blend and exported assets.
+# Local Blender/Python working files; keep the sources in fontes/ and exported assets.
 __pycache__/
 *.py[cod]
 *.blend[0-9]
+# Preview videos rendered from the sources; they are not used by the game.
+*.mp4

@@ -31,7 +31,7 @@ struct SpiderData {
     pixels:                u32,
 }
 
-const DATA: SpiderData = include!("../../assets/aranha/frames.rs");
+const DATA: SpiderData = include!("../../assets/criaturas/aranha/frames.rs");
 
 /// Its footprint: the width blocks the lane, the height sizes the sprite.
 pub(super) const SPIDER_SIZE: Vec2 = Vec2::new(96.0, 64.0);

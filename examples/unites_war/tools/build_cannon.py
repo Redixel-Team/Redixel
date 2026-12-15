@@ -1,5 +1,9 @@
 """Build editable artillery and bake transparent sprites for the 2D runtime.
 Run in a fresh background Blender; existing character/forest sources stay intact.
+
+The model goes to fontes/canhao (source.blend and GLBs). The Fortaleza's cannon
+frames, fortaleza_NNN.png, and its ball, bala.png, go to assets/torres/armas,
+where tools/build_tower_weapons.py lists them in armas.rs.
 """
 import bpy
 import math
@@ -8,8 +12,10 @@ from pathlib import Path
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / 'assets/cannon'
+OUT = ROOT / 'fontes/canhao'
+SPRITES = ROOT / 'assets/torres/armas'
 OUT.mkdir(parents=True, exist_ok=True)
+SPRITES.mkdir(parents=True, exist_ok=True)
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.object.delete(use_global=False)
 scene = bpy.context.scene
@@ -109,8 +115,8 @@ ball.hide_render = True
 files = []
 for angle in range(-10, 91, 5):
     root.rotation_euler.y = math.radians(angle)
-    name = f'cannon_{angle+10:03}.png'
-    scene.render.filepath = str(OUT/name)
+    name = f'fortaleza_{angle+10:03}.png'
+    scene.render.filepath = str(SPRITES/name)
     bpy.ops.render.render(write_still=True)
     files.append(name)
 for obj in root.children:
@@ -118,8 +124,7 @@ for obj in root.children:
 ball.hide_render = False
 camera.data.ortho_scale = .3
 scene.render.resolution_x = scene.render.resolution_y = 64
-scene.render.filepath = str(OUT/'ball.png')
+scene.render.filepath = str(SPRITES/'bala.png')
 bpy.ops.render.render(write_still=True)
-(OUT/'frames.rs').write_text('const CANNON_PNG: [&[u8]; 21] = [\n' + ''.join(f'    include_bytes!("{f}"),\n' for f in files) + '];\n')
-(OUT/'manifest.json').write_text(json.dumps({'angle_min':-10,'angle_step':5,'canvas_world_size':128,'pivot':[.5,.5],'muzzle_world_distance':46.4,'ball_diameter':10,'source':'source.blend','sprites':files},indent=2)+'\n')
+(SPRITES/'fortaleza.json').write_text(json.dumps({'angle_min':-10,'angle_step':5,'canvas_world_size':128,'pivot':[.5,.5],'muzzle_world_distance':46.4,'ball_diameter':10,'source':'fontes/canhao/source.blend','sprites':files,'ball':'bala.png'},indent=2)+'\n')
 print('ARTILLERY_EXPORTED', flush=True)

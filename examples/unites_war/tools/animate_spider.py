@@ -1,10 +1,10 @@
 """Rig and animate the dark spider for the game: idle, walk, bite and death.
 
-blender -b assets/goblin_saqueador/source.blend --python-exit-code 1 --python tools/animate_spider.py
+blender -b fontes/goblin_saqueador/source.blend --python-exit-code 1 --python tools/animate_spider.py
 
 The source file is only read. The spider scene is saved alone, with a simple
 rig and the actions Aranha_Idle, Aranha_Run, Aranha_Attack and Aranha_Death, as
-assets/aranha/aranha.blend; edit that file to refine the motion, then run
+fontes/aranha/aranha.blend; edit that file to refine the motion, then run
 tools/export_spider.py. Every leg is one rigid mesh hung from its hip, so the
 script keeps the feet that should rest on the ground there by turning each
 leg about its hip, frame by frame.
@@ -17,7 +17,7 @@ import bpy
 from mathutils import Vector as V
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets/aranha/aranha.blend'
+OUT = HERE.parent / 'fontes/aranha/aranha.blend'
 SCENE = 'Aranha - Dark'
 CONTROL = 'Aranha - Controle do modelo'
 SIDES = {'Esquerda': ('L', 'Esquerdo', -1), 'Direita': ('R', 'Direito', 1)}

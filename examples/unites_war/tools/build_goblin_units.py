@@ -14,7 +14,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 HERE = Path(__file__).resolve().parent
-SOURCE = HERE.parent / 'assets/goblin_saqueador/source.blend'
+SOURCE = HERE.parent / 'fontes/goblin_saqueador/source.blend'
 OUTPUT = Path.home() / 'Documents/Blender'
 H = runpy.run_path(str(HERE / 'build_forest_scene.py'), run_name='forest_mesh_helpers')
 Mesh, linear = H['Mesh'], H['linear']

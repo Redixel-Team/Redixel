@@ -1,0 +1,159 @@
+{
+  "source": "bosque_de_campanha.blend",
+  "source_sha256": "f970d94dcc4e24e1e3f17ba83e37ed023476c2afbe99d76996a3bb8a1266fbc8",
+  "scene": "Unites War - Floresta 3D",
+  "blender_version": "5.2.1 LTS",
+  "pixels_per_unit": 2,
+  "samples": 64,
+  "kinds": [
+    "fortaleza",
+    "bastiao",
+    "atalaia",
+    "bombarda",
+    "santuario"
+  ],
+  "heights": {
+    "fortaleza": {
+      "cannon": 88,
+      "top": 170
+    },
+    "bastiao": {
+      "cannon": 72,
+      "top": 182
+    },
+    "atalaia": {
+      "cannon": 136,
+      "top": 232
+    },
+    "bombarda": {
+      "cannon": 78,
+      "top": 166
+    },
+    "santuario": {
+      "cannon": 88,
+      "top": 204
+    }
+  },
+  "sprites": [
+    {
+      "file": "fortaleza_jogador.png",
+      "kind": "fortaleza",
+      "faction": "jogador",
+      "world_rect": [
+        -1,
+        40,
+        145,
+        296
+      ],
+      "sha256": "8a9512e4be2cc7f83be25ea1fdf07a63d2c5792ed01cf7abc28fe7ad31d4ed7c"
+    },
+    {
+      "file": "fortaleza_rival.png",
+      "kind": "fortaleza",
+      "faction": "rival",
+      "world_rect": [
+        2256,
+        40,
+        145,
+        296
+      ],
+      "sha256": "441238c5ead7f65bf29c4816db197a36f0e588bc3d2770c68fa904d058b13c8e"
+    },
+    {
+      "file": "bastiao_jogador.png",
+      "kind": "bastiao",
+      "faction": "jogador",
+      "world_rect": [
+        -1,
+        40,
+        145,
+        296
+      ],
+      "sha256": "551ec2729aac19fbe9387c6eef96effddee68538801cc65fcec6a9eb14c98ad3"
+    },
+    {
+      "file": "bastiao_rival.png",
+      "kind": "bastiao",
+      "faction": "rival",
+      "world_rect": [
+        2256,
+        40,
+        145,
+        296
+      ],
+      "sha256": "1b836e55fa698087ddc3e8e690e8d46093c4ac00788c54d27e76b6875bacba2a"
+    },
+    {
+      "file": "atalaia_jogador.png",
+      "kind": "atalaia",
+      "faction": "jogador",
+      "world_rect": [
+        -1,
+        40,
+        145,
+        296
+      ],
+      "sha256": "fc8461d5b38c42a9d6b6ca2713a573645dd77f379e76022b5f7baffcedafb342"
+    },
+    {
+      "file": "atalaia_rival.png",
+      "kind": "atalaia",
+      "faction": "rival",
+      "world_rect": [
+        2256,
+        40,
+        145,
+        296
+      ],
+      "sha256": "8445df5f7f894a7d568bb52cb2cd989dfb7891b53d2c0f1f856ca464d9874f64"
+    },
+    {
+      "file": "bombarda_jogador.png",
+      "kind": "bombarda",
+      "faction": "jogador",
+      "world_rect": [
+        -1,
+        40,
+        145,
+        296
+      ],
+      "sha256": "31beb453b8a56b342dde45d5c5338db2f79a4a7fa72eef5d3a53475abc80ebd1"
+    },
+    {
+      "file": "bombarda_rival.png",
+      "kind": "bombarda",
+      "faction": "rival",
+      "world_rect": [
+        2256,
+        40,
+        145,
+        296
+      ],
+      "sha256": "b13c31610a7893a4e3a87f4f6e736ecd154f841d2804df5108d1da49777d2fd9"
+    },
+    {
+      "file": "santuario_jogador.png",
+      "kind": "santuario",
+      "faction": "jogador",
+      "world_rect": [
+        -1,
+        40,
+        145,
+        296
+      ],
+      "sha256": "5e5afdad9d9ab654748632bfbc13412e95d92e6b59ef743aa6f1effc31396517"
+    },
+    {
+      "file": "santuario_rival.png",
+      "kind": "santuario",
+      "faction": "rival",
+      "world_rect": [
+        2256,
+        40,
+        145,
+        296
+      ],
+      "sha256": "5ff88b6562fc0549ecfb8fc4df84417ccbddb08b97a608b9bd8e739588f9b95a"
+    }
+  ]
+}

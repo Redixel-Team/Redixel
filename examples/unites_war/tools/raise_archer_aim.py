@@ -1,6 +1,6 @@
 """Raise the Vigia da Mata hero's shot so the arrow leaves the bow angled upwards.
 
-blender -b examples/unites_war/assets/arqueiro_heroi/vigia_da_mata.blend \
+blender -b examples/unites_war/fontes/arqueiro_heroi/vigia_da_mata.blend \
   --python-exit-code 1 --python examples/unites_war/tools/raise_archer_aim.py [-- --output FILE]
 
 Run after reanimate_archer_hero.py. The game launches the hero's arrows in an arc

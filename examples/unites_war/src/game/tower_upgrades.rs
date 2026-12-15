@@ -30,7 +30,7 @@ impl TowerUpgrade {
     }
     pub(super) fn description(self) -> &'static str {
         match self {
-            Self::Multishot => "+1 BOLA POR SALVA EM DISPERSAO, ATE 4.",
+            Self::Multishot => "+1 DISPARO POR SALVA EM DISPERSAO, ATE 4.",
             Self::AttackSpeed => "+20% DE VELOCIDADE DE ATAQUE POR NIVEL.",
             Self::BlastArea => "+15 DE RAIO DA EXPLOSAO POR NIVEL.",
             Self::Repair => "RECUPERA 3 DE VIDA POR SEGUNDO POR NIVEL.",
@@ -43,7 +43,7 @@ impl UnitesWar {
         self.sides[faction].castle.upgrades[upgrade.index()]
     }
     pub(super) fn tower_upgrade_cost(&self, faction: Faction, upgrade: TowerUpgrade) -> f32 {
-        120.0 + 100.0 * self.tower_level(faction, upgrade) as f32
+        (120.0 + 100.0 * self.tower_level(faction, upgrade) as f32) * (1.0 - self.skills(faction).upgrade_discount)
     }
     pub(super) fn buy_tower_upgrade(&mut self, faction: Faction, upgrade: TowerUpgrade) -> bool {
         if self.state != BattleState::Playing || self.clan.paused {
@@ -67,11 +67,11 @@ impl UnitesWar {
         true
     }
     pub(super) fn update_tower_repairs(&mut self, dt: f32) {
-        for castle in self.sides.iter_mut().map(|side| &mut side.castle) {
+        for faction in [Faction::Player, Faction::Enemy] {
+            let rate = self.repair_rate(faction);
+            let castle = &mut self.sides[faction].castle;
             if castle.health > 0.0 {
-                castle.health = (castle.health
-                    + 3.0 * castle.upgrades[TowerUpgrade::Repair.index()] as f32 * dt.max(0.0))
-                .min(castle.max_health);
+                castle.health = (castle.health + rate * dt.max(0.0)).min(castle.max_health);
             }
         }
     }

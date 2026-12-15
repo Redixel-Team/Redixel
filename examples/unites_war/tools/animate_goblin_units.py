@@ -404,7 +404,7 @@ def main():
     archer=next(o for o in roots[0].children_recursive if o.type=='ARMATURE')
     guard=next(o for o in roots[1].children_recursive if o.type=='ARMATURE')
     ogre=rig_ogre(scene,roots[2]);prepare_bow(scene,roots[0],archer)
-    raider=HERE.parent/'assets/goblin_saqueador/source.blend'
+    raider=HERE.parent/'fontes/goblin_saqueador/source.blend'
     with bpy.data.libraries.load(str(raider),link=False) as (available,loaded):loaded.actions=['Run','Attack']
     run_source,attack_source=loaded.actions
     pairs=[animate_archer(scene,archer,run_source),animate_guard(scene,guard,run_source,attack_source),animate_ogre(scene,ogre)]

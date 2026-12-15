@@ -1,0 +1,49 @@
+{
+  "source": "bosque_de_campanha.blend",
+  "source_sha256": "f970d94dcc4e24e1e3f17ba83e37ed023476c2afbe99d76996a3bb8a1266fbc8",
+  "scene": "Unites War - Floresta 3D",
+  "blender_version": "5.2.1 LTS",
+  "world_size": [
+    2400,
+    540
+  ],
+  "tile_width": 800,
+  "bleed": 1,
+  "pixels_per_unit": 2,
+  "max_ground_projection_error": 0.0001327991485595703,
+  "samples": 32,
+  "dynamic_cannons": true,
+  "dynamic_towers": true,
+  "tiles": [
+    {
+      "file": "tile_00.png",
+      "world_x": -1,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "afb3679c9a0e2a5da89119caddf96b67822377eb5c36c3c7a06df83b5ce41032"
+    },
+    {
+      "file": "tile_01.png",
+      "world_x": 799,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "cf1876c4864c1cc27a5acada6dc340bd59473e724d415781c82d342de4c17fed"
+    },
+    {
+      "file": "tile_02.png",
+      "world_x": 1599,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "49ebcb901a2107aa13670d9db0d21ef9c0c298b46c393f633d17c16a0c8c4cd2"
+    }
+  ]
+}

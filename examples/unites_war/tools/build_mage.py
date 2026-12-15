@@ -8,7 +8,7 @@ import bpy
 from mathutils import Vector
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets' / 'mago'
+OUT = HERE.parent / 'fontes' / 'mago'
 helpers = runpy.run_path(str(HERE / 'build_forest_scene.py'))
 Mesh, linear = helpers['Mesh'], helpers['linear']
 V = Vector

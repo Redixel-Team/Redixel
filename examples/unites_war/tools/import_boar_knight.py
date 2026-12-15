@@ -3,8 +3,8 @@
 
 The knight's clips come from tools/export_boar_knight.py, which writes one
 manifest with every clip (idle, run, attack and death) and its own framing.
-This writes assets/cavaleiro_javali/frames.rs (SpriteData, for the living
-troop) and death.rs (DeathData, for its fall), in the same shape as the other
+This writes assets/unidades/cavaleiro_javali/frames.rs (SpriteData, for the
+living troop) and queda/death.rs (DeathData, for its fall), in the same shape as the other
 troops' generated files.
 
     python3 tools/import_boar_knight.py
@@ -13,7 +13,7 @@ troops' generated files.
 import json
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent / "assets" / "cavaleiro_javali"
+ROOT = Path(__file__).resolve().parent.parent / "assets" / "unidades" / "cavaleiro_javali"
 
 
 def num(value):
@@ -66,7 +66,7 @@ DeathData {{
 }}
 """
     (ROOT / "frames.rs").write_text(living)
-    (ROOT / "death.rs").write_text(fall)
+    (ROOT / "queda" / "death.rs").write_text(fall)
     print(f"frames.rs: {len(idle['files'])} idle, {len(run['files'])} run, {len(attack['files'])} attack")
     print(f"death.rs: {len(death['files'])} frames")
 

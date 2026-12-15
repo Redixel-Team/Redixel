@@ -8,8 +8,8 @@ import numpy as np
 from mathutils import Matrix, Vector as V
 
 HERE = Path(__file__).resolve().parent
-ASSETS = HERE.parent / 'assets'
-OUT = ASSETS / 'cavaleiro_javali'
+FONTES = HERE.parent / 'fontes'
+OUT = FONTES / 'cavaleiro_javali'
 MODEL = runpy.run_path(str(HERE / 'build_goblin_units.py'))
 ANIM = runpy.run_path(str(HERE / 'animate_goblin_units.py'))
 Mesh, Parts, material = (MODEL[k] for k in ('Mesh', 'Parts', 'material'))
@@ -25,7 +25,7 @@ CLIPS = {'Idle': 61, 'Run': 25, 'Attack': 37, 'Death': 55}
 
 
 def import_rider(scene):
-    source = ASSETS/'tropas/tropas_de_campanha.blend'
+    source = FONTES/'tropas/tropas_de_campanha.blend'
     with bpy.data.libraries.load(str(source)) as (_, dst):
         dst.scenes = ['Unites War - Tropas animadas']
     original = dst.scenes[0]

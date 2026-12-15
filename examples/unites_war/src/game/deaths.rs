@@ -17,11 +17,11 @@ pub(super) struct DeathData {
     pixels:              u32,
 }
 
-const RUNNER: DeathData = include!("../../assets/tropas/quedas/goblin_saqueador/death.rs");
-const GUARD: DeathData = include!("../../assets/tropas/quedas/goblin_guardiao/death.rs");
-const ARCHER: DeathData = include!("../../assets/tropas/quedas/goblin_arqueiro/death.rs");
-const OGRE: DeathData = include!("../../assets/tropas/quedas/ogro/death.rs");
-const KNIGHT: DeathData = include!("../../assets/cavaleiro_javali/death.rs");
+const RUNNER: DeathData = include!("../../assets/unidades/goblin_saqueador/queda/death.rs");
+const GUARD: DeathData = include!("../../assets/unidades/goblin_guardiao/queda/death.rs");
+const ARCHER: DeathData = include!("../../assets/unidades/goblin_arqueiro/queda/death.rs");
+const OGRE: DeathData = include!("../../assets/unidades/ogro/queda/death.rs");
+const KNIGHT: DeathData = include!("../../assets/unidades/cavaleiro_javali/queda/death.rs");
 
 /// The body stays on the ground this long after its clip ends...
 const REST_SECONDS: f32 = 1.4;

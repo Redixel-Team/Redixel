@@ -1,6 +1,6 @@
 use super::*;
 
-include!("../../assets/goblin_saqueador/frames.rs");
+include!("../../assets/unidades/goblin_saqueador/frames.rs");
 
 #[derive(Clone, Copy)]
 pub(super) struct RunnerSprites {

@@ -1,0 +1,198 @@
+{
+  "angle_min": -10,
+  "angle_step": 5,
+  "canvas_world_size": 128,
+  "pivot": [
+    0.5,
+    0.5
+  ],
+  "source": "fontes/torres/armas.blend",
+  "muzzle_world_distance": {
+    "fortaleza": 46.4,
+    "bastiao": 24.8,
+    "atalaia": 52.8,
+    "bombarda": 46.4,
+    "santuario": 58.4
+  },
+  "projectiles": {
+    "fortaleza": {
+      "files": [
+        "bala.png"
+      ],
+      "world_size": 12.5,
+      "frames": "still"
+    },
+    "bastiao": {
+      "files": [
+        "pedra_0.png",
+        "pedra_1.png",
+        "pedra_2.png",
+        "pedra_3.png",
+        "pedra_4.png",
+        "pedra_5.png",
+        "pedra_6.png",
+        "pedra_7.png"
+      ],
+      "world_size": 19.2,
+      "frames": "spin"
+    },
+    "atalaia": {
+      "files": [
+        "virote_000.png",
+        "virote_005.png",
+        "virote_010.png",
+        "virote_015.png",
+        "virote_020.png",
+        "virote_025.png",
+        "virote_030.png",
+        "virote_035.png",
+        "virote_040.png",
+        "virote_045.png",
+        "virote_050.png",
+        "virote_055.png",
+        "virote_060.png",
+        "virote_065.png",
+        "virote_070.png",
+        "virote_075.png",
+        "virote_080.png",
+        "virote_085.png",
+        "virote_090.png",
+        "virote_095.png",
+        "virote_100.png"
+      ],
+      "world_size": 40.0,
+      "frames": "aim"
+    },
+    "bombarda": {
+      "files": [
+        "bomba.png"
+      ],
+      "world_size": 19.2,
+      "frames": "still"
+    },
+    "santuario": {
+      "files": [
+        "orbe.png"
+      ],
+      "world_size": 16.0,
+      "frames": "still"
+    }
+  },
+  "weapons": {
+    "fortaleza": [
+      "fortaleza_000.png",
+      "fortaleza_005.png",
+      "fortaleza_010.png",
+      "fortaleza_015.png",
+      "fortaleza_020.png",
+      "fortaleza_025.png",
+      "fortaleza_030.png",
+      "fortaleza_035.png",
+      "fortaleza_040.png",
+      "fortaleza_045.png",
+      "fortaleza_050.png",
+      "fortaleza_055.png",
+      "fortaleza_060.png",
+      "fortaleza_065.png",
+      "fortaleza_070.png",
+      "fortaleza_075.png",
+      "fortaleza_080.png",
+      "fortaleza_085.png",
+      "fortaleza_090.png",
+      "fortaleza_095.png",
+      "fortaleza_100.png"
+    ],
+    "bastiao": [
+      "bastiao_000.png",
+      "bastiao_005.png",
+      "bastiao_010.png",
+      "bastiao_015.png",
+      "bastiao_020.png",
+      "bastiao_025.png",
+      "bastiao_030.png",
+      "bastiao_035.png",
+      "bastiao_040.png",
+      "bastiao_045.png",
+      "bastiao_050.png",
+      "bastiao_055.png",
+      "bastiao_060.png",
+      "bastiao_065.png",
+      "bastiao_070.png",
+      "bastiao_075.png",
+      "bastiao_080.png",
+      "bastiao_085.png",
+      "bastiao_090.png",
+      "bastiao_095.png",
+      "bastiao_100.png"
+    ],
+    "atalaia": [
+      "atalaia_000.png",
+      "atalaia_005.png",
+      "atalaia_010.png",
+      "atalaia_015.png",
+      "atalaia_020.png",
+      "atalaia_025.png",
+      "atalaia_030.png",
+      "atalaia_035.png",
+      "atalaia_040.png",
+      "atalaia_045.png",
+      "atalaia_050.png",
+      "atalaia_055.png",
+      "atalaia_060.png",
+      "atalaia_065.png",
+      "atalaia_070.png",
+      "atalaia_075.png",
+      "atalaia_080.png",
+      "atalaia_085.png",
+      "atalaia_090.png",
+      "atalaia_095.png",
+      "atalaia_100.png"
+    ],
+    "bombarda": [
+      "bombarda_000.png",
+      "bombarda_005.png",
+      "bombarda_010.png",
+      "bombarda_015.png",
+      "bombarda_020.png",
+      "bombarda_025.png",
+      "bombarda_030.png",
+      "bombarda_035.png",
+      "bombarda_040.png",
+      "bombarda_045.png",
+      "bombarda_050.png",
+      "bombarda_055.png",
+      "bombarda_060.png",
+      "bombarda_065.png",
+      "bombarda_070.png",
+      "bombarda_075.png",
+      "bombarda_080.png",
+      "bombarda_085.png",
+      "bombarda_090.png",
+      "bombarda_095.png",
+      "bombarda_100.png"
+    ],
+    "santuario": [
+      "santuario_000.png",
+      "santuario_005.png",
+      "santuario_010.png",
+      "santuario_015.png",
+      "santuario_020.png",
+      "santuario_025.png",
+      "santuario_030.png",
+      "santuario_035.png",
+      "santuario_040.png",
+      "santuario_045.png",
+      "santuario_050.png",
+      "santuario_055.png",
+      "santuario_060.png",
+      "santuario_065.png",
+      "santuario_070.png",
+      "santuario_075.png",
+      "santuario_080.png",
+      "santuario_085.png",
+      "santuario_090.png",
+      "santuario_095.png",
+      "santuario_100.png"
+    ]
+  }
+}

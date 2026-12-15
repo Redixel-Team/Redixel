@@ -1,8 +1,8 @@
 """Render the mage's fireball as flight frames for the game.
 
-blender -b assets/mago/fogo.blend --python-exit-code 1 --python <this file>
+blender -b fontes/mago/fogo.blend --python-exit-code 1 --python <this file>
 
-Writes assets/mago/bola_RR_AA.png and bola.rs. The source is never saved.
+Writes assets/projeteis/bola_de_fogo/bola_RR_AA.png and bola.rs. The source is never saved.
 Frame AA points 5 * AA - 45 degrees below the horizontal, head to the right;
 RR turns the flame around its own flight axis, so cycling it makes the
 tongues of fire flicker without changing the direction.
@@ -15,7 +15,7 @@ import bpy
 from mathutils import Matrix, Vector
 
 HERE = Path(__file__).resolve().parent
-OUT = HERE.parent / 'assets' / 'mago'
+OUT = HERE.parent / 'assets' / 'projeteis' / 'bola_de_fogo'
 V = Vector
 ANGLES = list(range(-45, 50, 5))
 ROLLS = [0, 120, 240]

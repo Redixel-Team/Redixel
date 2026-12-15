@@ -6,9 +6,16 @@ mod arrows;
 mod battle_menu;
 mod cannons;
 mod deaths;
+mod tower_kinds;
+mod tower_levels;
+mod tower_sprites;
 mod tower_upgrades;
-use cannons::{CannonSprites, Cannonball};
+use cannons::{Cannonball, WeaponSprites};
 use deaths::{Corpse, DeathSprites};
+use tower_kinds::TowerKind;
+use skills::{BRANCHES, LearnBlock, SKILL_TIERS, SkillBonuses, SkillRanks};
+use tower_levels::TowerLevel;
+use tower_sprites::TowerSprites;
 use tower_upgrades::TowerUpgrade;
 #[cfg(test)]
 mod character_combat_tests;
@@ -35,6 +42,9 @@ mod orders;
 mod profile;
 mod render;
 mod settings;
+mod skill_tree;
+mod skills;
+mod stage_select;
 use character_sprites::ArmySprites;
 use forest_sprites::ForestSprites;
 use goblin_sprites::RunnerSprites;
@@ -45,6 +55,7 @@ use options::{CameraSpeed, Options};
 use orders::Order;
 use profile::{BattleReport, Profile};
 use settings::SettingsTab;
+use stage_select::StageStep;
 
 const STARTING_COINS: f32 = 120.0;
 const PASSIVE_COIN_RATE: f32 = 6.0;
@@ -344,11 +355,20 @@ impl Unit {
 
 #[derive(Debug, Clone, Copy)]
 struct Castle {
+    /// What was built: its health and cannon; see tower_kinds.rs.
+    kind:            TowerKind,
     health:          f32,
     max_health:      f32,
     upgrades:        [u8; 5],
     cannon_angle:    f32,
     attack_cooldown: f32,
+    /// The learned skills of the kind's tree; none for the rival. See
+    /// skills.rs.
+    skills:          SkillBonuses,
+    /// Volleys fired, for Carga dupla.
+    volleys:         u32,
+    /// Whether Última muralha already lifted the tower this battle.
+    last_stand_used: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -399,12 +419,21 @@ impl Hero {
 
 impl Castle {
     fn new() -> Self {
+        Self::of(TowerKind::default())
+    }
+
+    fn of(kind: TowerKind) -> Self {
+        let health = kind.stats().health;
         Self {
-            health:          CASTLE_MAX_HEALTH,
-            max_health:      CASTLE_MAX_HEALTH,
+            kind,
+            health,
+            max_health: health,
             upgrades:        [0; 5],
             cannon_angle:    -10.0_f32.to_radians(),
             attack_cooldown: 0.0,
+            skills:          SkillBonuses::default(),
+            volleys:         0,
+            last_stand_used: false,
         }
     }
 }
@@ -494,6 +523,8 @@ enum AttackEffectKind {
     MeleeImpact,
     HeavyImpact,
     CannonImpact { radius: f32 },
+    /// A tower's shot landing; its weapon picks the colours.
+    TowerImpact { radius: f32, weapon: TowerKind },
     Lightning,
     Meteor,
 }
@@ -527,7 +558,8 @@ pub(crate) struct UnitesWar {
     runner_sprites: Option<RunnerSprites>,
     army_sprites:   Option<ArmySprites>,
     death_sprites:  Option<DeathSprites>,
-    cannon_sprites: Option<CannonSprites>,
+    weapon_sprites: Option<WeaponSprites>,
+    tower_sprites:  Option<TowerSprites>,
     arrow_sprites:  Option<ArrowSprites>,
     ui_icons:       Option<UiIcons>,
     sound_bank:     Option<SoundBank>,
@@ -552,7 +584,8 @@ pub(crate) struct UnitesWar {
     state:                  BattleState,
     rng:                    u32,
     selected_resolution:    usize,
-    /// Renown kept between battles, and what the last battle earned.
+    /// Each tower kind's level, kept between battles, and what the last
+    /// battle earned its tower.
     profile:                Profile,
     report:                 Option<BattleReport>,
     /// The player's options, kept in opcoes.txt.
@@ -563,6 +596,10 @@ pub(crate) struct UnitesWar {
     battle_menu:            Option<bool>,
     /// The screen closing the settings goes back to.
     settings_return:        ScreenState,
+    /// Which choice the stage select is showing; see stage_select.rs.
+    stage_step:             StageStep,
+    /// The chosen tower's skill tree is shown over the stage select.
+    skill_tree_open:        bool,
 }
 
 impl UnitesWar {
@@ -572,7 +609,8 @@ impl UnitesWar {
             runner_sprites: None,
             army_sprites:   None,
             death_sprites:  None,
-            cannon_sprites: None,
+            weapon_sprites: None,
+            tower_sprites:  None,
             arrow_sprites:  None,
             ui_icons:       None,
             sound_bank:     None,
@@ -600,18 +638,22 @@ impl UnitesWar {
             settings_tab:           SettingsTab::default(),
             battle_menu:            None,
             settings_return:        ScreenState::Menu,
+            stage_step:             StageStep::Hero,
+            skill_tree_open:        false,
         }
     }
 
     fn reset(&mut self) {
         let difficulty = self.clan.difficulty;
         let hero_kind = self.clan.hero_kind;
+        let tower_kinds = (self.clan.tower_kind, self.clan.rival_tower_kind);
         let selected_resolution: usize = self.selected_resolution;
         let runner_sprites = self.runner_sprites;
         let army_sprites = self.army_sprites.take();
         let death_sprites = self.death_sprites.take();
         let forest_sprites = self.forest_sprites;
-        let cannon_sprites = self.cannon_sprites;
+        let weapon_sprites = self.weapon_sprites.take();
+        let tower_sprites = self.tower_sprites;
         let arrow_sprites = self.arrow_sprites;
         let ui_icons = self.ui_icons;
         let sound_bank = self.sound_bank;
@@ -629,9 +671,15 @@ impl UnitesWar {
         self.options = options;
         self.settings_tab = settings_tab;
         self.impact.sounds = sounds;
-        self.apply_renown();
+        (self.clan.tower_kind, self.clan.rival_tower_kind) = tower_kinds;
+        self.sides[Faction::Player].castle = Castle::of(tower_kinds.0);
+        self.sides[Faction::Enemy].castle = Castle::of(tower_kinds.1);
+        // Only the player's tower brings the skills it learned.
+        self.sides[Faction::Player].castle.skills = self.profile.skill_bonuses(tower_kinds.0);
+        self.apply_tower_skills(Faction::Player);
         self.forest_sprites = forest_sprites;
-        self.cannon_sprites = cannon_sprites;
+        self.weapon_sprites = weapon_sprites;
+        self.tower_sprites = tower_sprites;
         self.arrow_sprites = arrow_sprites;
         self.ui_icons = ui_icons;
         self.sound_bank = sound_bank;
@@ -648,15 +696,6 @@ impl UnitesWar {
         self.screen = ScreenState::Battle;
     }
 
-    /// The player's permanent bonuses from clan renown; see profile.rs.
-    fn apply_renown(&mut self) {
-        let player = &mut self.sides[Faction::Player];
-        player.coins += self.profile.bonus_coins();
-        player.castle.max_health += self.profile.bonus_castle_health();
-        player.castle.health = player.castle.max_health;
-        self.sides[Faction::Player].hero = self.new_hero(Faction::Player);
-    }
-
     fn new_hero(&self, faction: Faction) -> Hero {
         let mut hero = Hero::new();
         hero.max_health = self.hero_max_health(faction);
@@ -664,18 +703,13 @@ impl UnitesWar {
         hero
     }
 
-    fn recruit_interval(&self, faction: Faction) -> f32 {
-        match faction {
-            Faction::Player => self.profile.recruit_interval(),
-            Faction::Enemy => RECRUIT_INTERVAL,
-        }
-    }
-
-    /// Banks the finished battle's reputation for the end screen.
+    /// Banks the finished battle's XP for the kind of tower that fought it,
+    /// and shows it on the end screen.
     fn finish_battle(&mut self) {
         let castle = &self.sides[Faction::Player].castle;
         let tower_health = castle.health / castle.max_health;
         self.report = Some(self.profile.record_battle(
+            self.clan.tower_kind,
             self.state == BattleState::Victory,
             self.clan.difficulty,
             self.clan.reputation,
@@ -683,11 +717,11 @@ impl UnitesWar {
         ));
     }
 
-    /// A won battle that ranks the clan up twice, to preview the end screen.
-    /// It uses an unsaved profile: the player's renown is left untouched.
+    /// A won battle that raises the tower a level, to preview the end screen.
+    /// It uses an unsaved profile: the player's towers are left untouched.
     fn start_end_test(&mut self) {
         self.profile = Profile::default();
-        self.profile.reputation = 40;
+        self.profile.towers[self.clan.tower_kind.index()].xp = 60;
         self.start_battle();
         self.clan.reputation = 23;
         self.clan.elapsed = 312.0;
@@ -701,8 +735,18 @@ impl UnitesWar {
         self.reset();
     }
 
+    /// A battle chosen on the stage select: the rival raises a tower drawn
+    /// at random. A restart keeps it, so the rematch is against the same walls.
+    fn launch_battle(&mut self) {
+        let pick = (self.next_random() >> 16) as usize % TowerKind::ALL.len();
+        self.clan.rival_tower_kind = TowerKind::ALL[pick];
+        self.start_battle();
+    }
+
     fn open_stage_select(&mut self) {
         self.screen = ScreenState::StageSelect;
+        self.stage_step = StageStep::Hero;
+        self.skill_tree_open = false;
     }
 
     fn open_settings(&mut self) {
@@ -857,10 +901,7 @@ impl UnitesWar {
             return false;
         }
 
-        self.sides[faction].lightning_cooldown = match faction {
-            Faction::Player => self.profile.spell_cooldown(),
-            Faction::Enemy => SPELL_COOLDOWN,
-        };
+        self.sides[faction].lightning_cooldown = SPELL_COOLDOWN;
         let rival = faction.opposite();
         let targets: Vec<usize> = self
             .units
@@ -911,20 +952,6 @@ impl UnitesWar {
         let x = (width - MENU_BUTTON_WIDTH * scale) * 0.5;
         let y = height * 0.47 + index as f32 * (MENU_BUTTON_HEIGHT + MENU_BUTTON_GAP) * scale;
         (Vec2::new(x, y), Vec2::new(MENU_BUTTON_WIDTH, MENU_BUTTON_HEIGHT) * scale)
-    }
-
-    fn stage_select_panel_rect(width: f32, height: f32) -> (Vec2, Vec2) {
-        let size: Vec2 = Vec2::new((width - 36.0).min(1060.0), (height - 34.0).min(690.0));
-        (Vec2::new((width - size.x) * 0.5, (height - size.y) * 0.46), size)
-    }
-
-    fn stage_back_button_rect(width: f32, height: f32) -> (Vec2, Vec2) {
-        let (panel_pos, panel_size): (Vec2, Vec2) = Self::stage_select_panel_rect(width, height);
-        let size: Vec2 = Vec2::new(190.0_f32.min(panel_size.x - 48.0), 43.0);
-        (
-            Vec2::new(panel_pos.x + (panel_size.x - size.x) * 0.5, panel_pos.y + panel_size.y - 58.0),
-            size,
-        )
     }
 
     fn point_in_rect(point: Vec2, pos: Vec2, size: Vec2) -> bool {
@@ -1469,8 +1496,11 @@ impl UnitesWar {
                     end
                 }
                 AttackTarget::Castle(target_faction) => {
-                    let castle: &mut Castle = &mut self.sides[target_faction].castle;
-                    castle.health -= damage;
+                    self.damage_castle(target_faction, damage);
+                    // Estacas afiadas: the striker takes part of its blow back.
+                    if self.skills(target_faction).spikes {
+                        self.apply_damage(intent.attacker, damage * skills::SPIKES, 0.12);
+                    }
                     Vec2::new(Self::castle_x(target_faction, width), attacker_pos.y)
                 }
                 AttackTarget::Spider(owner) => {
@@ -1491,6 +1521,7 @@ impl UnitesWar {
                 AttackEffectKind::MeleeImpact => 0.16,
                 AttackEffectKind::ArrowImpact
                 | AttackEffectKind::CannonImpact { .. }
+                | AttackEffectKind::TowerImpact { .. }
                 | AttackEffectKind::Lightning
                 | AttackEffectKind::Meteor => unreachable!(),
             };
@@ -1596,7 +1627,7 @@ impl UnitesWar {
     }
 
     fn update_economy(&mut self, dt: f32) {
-        self.add_coins(Faction::Player, (PASSIVE_COIN_RATE + self.profile.bonus_income()) * dt);
+        self.add_coins(Faction::Player, (PASSIVE_COIN_RATE + self.skills(Faction::Player).income) * dt);
         self.add_coins(Faction::Enemy, PASSIVE_COIN_RATE * self.clan.difficulty.income() * dt);
     }
 
@@ -1637,6 +1668,7 @@ impl UnitesWar {
         self.update_hero_regeneration(dt);
         self.update_economy(dt);
         self.update_tower_repairs(dt);
+        self.update_tower_skills(dt, width);
         for side in self.sides.iter_mut() {
             side.lightning_cooldown = (side.lightning_cooldown - dt).max(0.0);
             side.meteor_cooldown = (side.meteor_cooldown - dt).max(0.0);
@@ -1678,13 +1710,15 @@ impl Game for UnitesWar {
         self.runner_sprites = Some(RunnerSprites::load(ctx));
         self.army_sprites = Some(ArmySprites::load(ctx));
         self.death_sprites = Some(DeathSprites::load(ctx));
-        self.cannon_sprites = Some(CannonSprites::load(ctx));
+        self.weapon_sprites = Some(WeaponSprites::load(ctx));
+        self.tower_sprites = Some(TowerSprites::load(ctx));
         self.arrow_sprites = Some(ArrowSprites::load(ctx));
         self.sound_bank = Some(SoundBank::load(ctx));
         impact::start_music(ctx);
         self.spider_sprites = Some(SpiderSprites::load(ctx));
         self.ui_icons = Some(UiIcons::load(ctx));
         self.profile = Profile::load();
+        self.clan.tower_kind = self.profile.last_tower;
         self.options = Options::load();
         self.selected_resolution = Self::closest_resolution(ctx.surface_width(), ctx.surface_height());
         ctx.input_mut().bind(Action::RecruitRunner, KeyCode::Digit1.into());
@@ -1810,42 +1844,7 @@ impl Game for UnitesWar {
         }
 
         if self.screen == ScreenState::StageSelect {
-            // How long the player lingers here makes each battle's dice differ.
-            self.rng ^= (ctx.elapsed_time() * 1000.0) as u32;
-            if ctx.input().just_pressed(Action::Exit) {
-                self.screen = ScreenState::Menu;
-                return;
-            }
-            if ctx.input().just_pressed(Action::Confirm) {
-                self.start_battle();
-                return;
-            }
-            if ctx.input().just_pressed(Action::Click)
-                && let Some(mouse) = ctx.input().mouse_position()
-            {
-                for (index, kind) in HeroKind::ALL.into_iter().enumerate() {
-                    let (pos, size) = Self::hero_choice_rect(index, width, height);
-                    if Self::point_in_rect(mouse, pos, size) {
-                        self.click();
-                        self.clan.hero_kind = kind;
-                        return;
-                    }
-                }
-                for (index, difficulty) in Difficulty::ALL.into_iter().enumerate() {
-                    let (pos, size) = Self::difficulty_rect(index, width, height);
-                    if Self::point_in_rect(mouse, pos, size) {
-                        self.click();
-                        self.clan.difficulty = difficulty;
-                        self.start_battle();
-                        return;
-                    }
-                }
-                let (back_pos, back_size): (Vec2, Vec2) = Self::stage_back_button_rect(width, height);
-                if Self::point_in_rect(mouse, back_pos, back_size) {
-                    self.click();
-                    self.screen = ScreenState::Menu;
-                }
-            }
+            self.update_stage_select(ctx, width, height);
             return;
         }
 

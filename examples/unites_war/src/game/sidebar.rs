@@ -10,10 +10,10 @@ pub(super) struct UiIcons {
 impl UiIcons {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
-            sword:  ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/sword.png"), TextureFilter::Linear),
+            sword:  ctx.load_texture_filtered(include_bytes!("../../assets/interface/icones/sword.png"), TextureFilter::Linear),
             shield: ctx
-                .load_texture_filtered(include_bytes!("../../assets/ui_icons/shield.png"), TextureFilter::Linear),
-            lock:   ctx.load_texture_filtered(include_bytes!("../../assets/ui_icons/lock.png"), TextureFilter::Linear),
+                .load_texture_filtered(include_bytes!("../../assets/interface/icones/shield.png"), TextureFilter::Linear),
+            lock:   ctx.load_texture_filtered(include_bytes!("../../assets/interface/icones/lock.png"), TextureFilter::Linear),
         }
     }
 }
@@ -33,7 +33,7 @@ const CATEGORIES: [(CommandTab, &str, &str); 4] = [
     (CommandTab::Army, "TROPAS", "RECRUTE UNIDADES PARA O CAMPO DE BATALHA."),
     (CommandTab::Research, "MELHORIAS", "MELHORE AS ARMAS E A ARMADURA DAS TROPAS."),
     (CommandTab::Magic, "MAGIAS", "SELECIONE UMA MAGIA E CLIQUE NO CAMPO."),
-    (CommandTab::Tower, "TORRE", "MELHORE O CANHAO, O REPARO E A VIDA DA TORRE."),
+    (CommandTab::Tower, "TORRE", "MELHORE A ARMA, O REPARO E A VIDA DA TORRE."),
 ];
 
 enum Command {

@@ -15,8 +15,13 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 HERE = Path(__file__).resolve().parent
-ASSETS = HERE.parent / 'assets'
-OUT = ASSETS / 'tropas' / 'quedas'
+FONTES = HERE.parent / 'fontes'
+# The scene and each unit's death.glb; the frames go to the unit's queda/ folder.
+OUT = FONTES / 'tropas' / 'quedas'
+
+
+def game(folder):
+    return HERE.parent / 'assets' / 'unidades' / folder / 'queda'
 H = runpy.run_path(str(HERE / 'animate_goblin_units.py'))
 V, R = Vector, H['rotation']
 UP = V((0, 0, 1))
@@ -255,7 +260,8 @@ def studio(scene):
 
 def sprites(scene,unit,meshes,cam,direction):
     folder,_,_,_,impact,end=unit
-    out=OUT/folder
+    out=game(folder)
+    out.mkdir(parents=True,exist_ok=True)
     right=np.array(cam.rotation_euler.to_matrix()@V((1,0,0)))
     lo,hi=np.array([np.inf,np.inf]),np.array([-np.inf,-np.inf])
     frames=sorted(set([*range(1,end+1,2),impact,end]))
@@ -313,8 +319,8 @@ def main():
     scene=bpy.context.scene
     scene.name='Quedas das tropas'
     scene.render.fps=30
-    append_units(scene,ASSETS/'goblin_saqueador/soldado_de_campanha.blend',UNITS[:1])
-    append_units(scene,ASSETS/'tropas/tropas_de_campanha.blend',UNITS[1:])
+    append_units(scene,FONTES/'goblin_saqueador/soldado_de_campanha.blend',UNITS[:1])
+    append_units(scene,FONTES/'tropas/tropas_de_campanha.blend',UNITS[1:])
     bpy.context.view_layer.update()
     cam,direction=studio(scene)
     models=[author(scene,u) for u in UNITS]
@@ -370,7 +376,7 @@ if __name__=='__main__':
     if '--rust' in sys.argv:
         # Rewrite only death.rs from the saved manifests, without rendering.
         for unit in UNITS:
-            write_rust(OUT/unit[0],json.loads((OUT/unit[0]/'manifest.json').read_text()))
+            write_rust(game(unit[0]),json.loads((game(unit[0])/'manifest.json').read_text()))
     elif '--sprites' in sys.argv and bpy.context.scene.name=='Quedas das tropas':
         export_saved_sprites(bpy.context.scene)
     else:

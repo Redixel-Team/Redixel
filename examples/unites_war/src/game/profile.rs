@@ -1,70 +1,25 @@
-//! Clan renown kept between battles. Every battle, won or lost, banks
-//! reputation; the total climbs a ladder of ranks, and each rank gives the
-//! player's clan a small permanent bonus. The enemy never gets them.
+//! What every tower kind has earned, kept between battles. Each battle, won
+//! or lost, banks XP for the kind of tower the player fought with; the XP
+//! raises that kind's level (see tower_levels.rs). Kinds level apart.
 
 use std::path::PathBuf;
 
 use super::*;
 
-pub(super) struct Rank {
-    pub(super) name:       &'static str,
-    /// Total reputation that reaches this rank.
-    pub(super) reputation: u32,
-    /// The bonus this rank unlocks, as shown to the player.
-    pub(super) reward:     &'static str,
-}
-
-pub(super) const RANKS: [Rank; 7] = [
-    Rank {
-        name:       "BANDO SEM NOME",
-        reputation: 0,
-        reward:     "",
-    },
-    Rank {
-        name:       "BANDO DA TRILHA",
-        reputation: 60,
-        reward:     "+30 DE OURO INICIAL",
-    },
-    Rank {
-        name:       "CLA DO MUSGO",
-        reputation: 160,
-        reward:     "TREINO 10% MAIS RAPIDO",
-    },
-    Rank {
-        name:       "CLA DAS RAIZES",
-        reputation: 320,
-        reward:     "CHEFE COM +15% DE VIDA",
-    },
-    Rank {
-        name:       "CLA DO CARVALHO",
-        reputation: 540,
-        reward:     "RAIO RECARREGA 20% MAIS RAPIDO",
-    },
-    Rank {
-        name:       "CLA DA LUA VERDE",
-        reputation: 820,
-        reward:     "TORRE COM +150 DE VIDA",
-    },
-    Rank {
-        name:       "SENHORES DA MATA",
-        reputation: 1200,
-        reward:     "+1 DE OURO POR SEGUNDO",
-    },
-];
-
 /// Every battle fought, even a lost one, is worth this much.
-const BATTLE_REPUTATION: u32 = 5;
-const FIRST_VICTORY_REPUTATION: u32 = 50;
-const INTACT_TOWER_REPUTATION: u32 = 15;
+const BATTLE_XP: u32 = 5;
+const FIRST_VICTORY_XP: u32 = 50;
+const INTACT_TOWER_XP: u32 = 15;
 /// A victory with the tower at or above this health is an intact one.
 const INTACT_TOWER_HEALTH: f32 = 0.75;
+const DIFFICULTY_KEYS: [&str; 3] = ["scout", "warrior", "warlord"];
 
 impl Difficulty {
     fn index(self) -> usize {
         self as usize
     }
 
-    fn victory_reputation(self) -> u32 {
+    fn victory_xp(self) -> u32 {
         match self {
             Self::Scout => 20,
             Self::Warrior => 40,
@@ -73,26 +28,11 @@ impl Difficulty {
     }
 }
 
-pub(super) fn rank_index(reputation: u32) -> usize {
-    RANKS
-        .iter()
-        .rposition(|rank| reputation >= rank.reputation)
-        .unwrap_or(0)
-}
-
-/// Progress through the current rank, from 0 to 1; 1 at the last rank.
-pub(super) fn rank_progress(reputation: f32) -> f32 {
-    let index = rank_index(reputation as u32);
-    let Some(next) = RANKS.get(index + 1) else {
-        return 1.0;
-    };
-    let low = RANKS[index].reputation as f32;
-    ((reputation - low) / (next.reputation as f32 - low)).clamp(0.0, 1.0)
-}
-
-/// What one battle earned, line by line, for the end screen.
+/// What one battle earned its tower, line by line, for the end screen.
 pub(super) struct BattleReport {
+    pub(super) tower:  TowerKind,
     pub(super) lines:  Vec<(String, u32)>,
+    /// The tower kind's XP before and after the battle.
     pub(super) before: u32,
     pub(super) after:  u32,
     /// Seconds the end screen has been shown, for its animation.
@@ -104,17 +44,27 @@ impl BattleReport {
         self.after - self.before
     }
 
-    pub(super) fn ranked_up(&self) -> bool {
-        rank_index(self.after) > rank_index(self.before)
+    pub(super) fn leveled_up(&self) -> bool {
+        TowerLevel::of(self.after).level > TowerLevel::of(self.before).level
     }
+}
+
+/// One tower kind's record.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct TowerProgress {
+    /// Total XP ever earned. It is never spent.
+    pub(super) xp:        u32,
+    pub(super) battles:   u32,
+    pub(super) victories: [u32; 3],
+    /// Ranks learned in the kind's skill tree; see skills.rs.
+    pub(super) skills:    SkillRanks,
 }
 
 #[derive(Default, Debug, PartialEq)]
 pub(super) struct Profile {
-    /// Total reputation ever earned. It is never spent.
-    pub(super) reputation: u32,
-    pub(super) battles:    u32,
-    pub(super) victories:  [u32; 3],
+    pub(super) towers:     [TowerProgress; TowerKind::ALL.len()],
+    /// The tower that fought last, chosen again on the next visit.
+    pub(super) last_tower: TowerKind,
     /// Where the profile is saved; `None` keeps it in memory only (tests and
     /// platforms without a writable data folder).
     path:                  Option<PathBuf>,
@@ -132,32 +82,63 @@ impl Profile {
         profile
     }
 
+    /// Reads `torre=<key>`, `<key>.habilidades=<nine ranks>` and
+    /// `<key>.<field>=<number>` lines. Anything else, such as the clan renown
+    /// of older profiles, is skipped.
     fn parse(text: &str) -> Self {
         let mut profile = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            let Ok(value) = value.trim().parse::<u32>() else {
+            let (key, value) = (key.trim(), value.trim());
+            if key == "torre" {
+                profile.last_tower = TowerKind::from_key(value).unwrap_or_default();
+                continue;
+            }
+            if let Some(tower) = key.strip_suffix(".habilidades").and_then(TowerKind::from_key) {
+                let ranks: Vec<u8> = value.split(',').filter_map(|rank| rank.trim().parse().ok()).collect();
+                if ranks.len() == BRANCHES * SKILL_TIERS {
+                    let skills = &mut profile.towers[tower.index()].skills;
+                    for (i, rank) in ranks.into_iter().enumerate() {
+                        skills[i / SKILL_TIERS][i % SKILL_TIERS] = rank;
+                    }
+                }
+                continue;
+            }
+            let (Some((tower, field)), Ok(value)) = (key.split_once('.'), value.parse::<u32>()) else {
                 continue;
             };
-            match key.trim() {
-                "reputation" => profile.reputation = value,
-                "battles" => profile.battles = value,
-                "victories_scout" => profile.victories[0] = value,
-                "victories_warrior" => profile.victories[1] = value,
-                "victories_warlord" => profile.victories[2] = value,
-                _ => {}
+            let Some(tower) = TowerKind::from_key(tower) else {
+                continue;
+            };
+            let progress = &mut profile.towers[tower.index()];
+            match field {
+                "xp" => progress.xp = value,
+                "battles" => progress.battles = value,
+                _ => {
+                    if let Some(i) = DIFFICULTY_KEYS.iter().position(|d| field == format!("victories_{d}")) {
+                        progress.victories[i] = value;
+                    }
+                }
             }
         }
         profile
     }
 
     fn serialize(&self) -> String {
-        format!(
-            "# Unites War: renome do cla\nreputation={}\nbattles={}\nvictories_scout={}\nvictories_warrior={}\nvictories_warlord={}\n",
-            self.reputation, self.battles, self.victories[0], self.victories[1], self.victories[2]
-        )
+        let mut text = format!("# Unites War: niveis das torres\ntorre={}\n", self.last_tower.key());
+        for tower in TowerKind::ALL {
+            let progress = &self.towers[tower.index()];
+            let key = tower.key();
+            text += &format!("{key}.xp={}\n{key}.battles={}\n", progress.xp, progress.battles);
+            for (d, wins) in DIFFICULTY_KEYS.iter().zip(progress.victories) {
+                text += &format!("{key}.victories_{d}={wins}\n");
+            }
+            let ranks: Vec<String> = progress.skills.iter().flatten().map(u8::to_string).collect();
+            text += &format!("{key}.habilidades={}\n", ranks.join(","));
+        }
+        text
     }
 
     fn save(&self) {
@@ -173,80 +154,87 @@ impl Profile {
             .and_then(|()| std::fs::write(&temporary, self.serialize()))
             .and_then(|()| std::fs::rename(&temporary, path));
         if let Err(error) = result {
-            log::warn!("Failed to save the clan profile to {}: {error}", path.display());
+            log::warn!("Failed to save the profile to {}: {error}", path.display());
         }
     }
 
-    pub(super) fn rank(&self) -> usize {
-        rank_index(self.reputation)
+    pub(super) fn tower(&self, tower: TowerKind) -> &TowerProgress {
+        &self.towers[tower.index()]
     }
 
-    fn has(&self, rank: usize) -> bool {
-        self.rank() >= rank
+    pub(super) fn tower_level(&self, tower: TowerKind) -> TowerLevel {
+        TowerLevel::of(self.tower(tower).xp)
     }
 
-    pub(super) fn bonus_coins(&self) -> f32 {
-        if self.has(1) { 30.0 } else { 0.0 }
+    /// What the learned skills of `tower` add in battle.
+    pub(super) fn skill_bonuses(&self, tower: TowerKind) -> SkillBonuses {
+        SkillBonuses::of(tower, &self.tower(tower).skills)
     }
 
-    pub(super) fn recruit_interval(&self) -> f32 {
-        RECRUIT_INTERVAL * if self.has(2) { 0.9 } else { 1.0 }
+    /// Points `tower` has earned and not spent in its tree.
+    pub(super) fn free_skill_points(&self, tower: TowerKind) -> u32 {
+        self.tower_level(tower).skill_points().saturating_sub(skills::spent(&self.tower(tower).skills))
     }
 
-    pub(super) fn hero_health(&self) -> f32 {
-        HERO_MAX_HEALTH * if self.has(3) { 1.15 } else { 1.0 }
+    /// Spends a point of `tower` in a skill of its tree and saves.
+    pub(super) fn learn_skill(&mut self, tower: TowerKind, branch: usize, tier: usize) -> Result<(), LearnBlock> {
+        let points = self.tower_level(tower).skill_points();
+        let skills = &mut self.towers[tower.index()].skills;
+        skills::can_learn(tower, skills, points, branch, tier)?;
+        skills[branch][tier] += 1;
+        self.save();
+        Ok(())
     }
 
-    pub(super) fn spell_cooldown(&self) -> f32 {
-        SPELL_COOLDOWN * if self.has(4) { 0.8 } else { 1.0 }
+    /// Gives back every point spent in `tower`'s tree and saves.
+    pub(super) fn reset_skills(&mut self, tower: TowerKind) {
+        self.towers[tower.index()].skills = SkillRanks::default();
+        self.save();
     }
 
-    pub(super) fn bonus_castle_health(&self) -> f32 {
-        if self.has(5) { 150.0 } else { 0.0 }
-    }
-
-    pub(super) fn bonus_income(&self) -> f32 {
-        if self.has(6) { 1.0 } else { 0.0 }
-    }
-
-    /// Banks a finished battle and saves the profile.
+    /// Banks a finished battle for the `tower` kind and saves the profile.
     pub(super) fn record_battle(
         &mut self,
+        tower: TowerKind,
         victory: bool,
         difficulty: Difficulty,
         kills: u32,
         tower_health: f32,
     ) -> BattleReport {
+        let progress = &mut self.towers[tower.index()];
         let mut lines = vec![
             (format!("{kills} ABATES"), kills),
-            ("BATALHA TRAVADA".to_string(), BATTLE_REPUTATION),
+            ("BATALHA TRAVADA".to_string(), BATTLE_XP),
         ];
         if victory {
-            let wins = &mut self.victories[difficulty.index()];
-            lines.push((format!("VITORIA NO {}", difficulty.name()), difficulty.victory_reputation()));
+            let wins = &mut progress.victories[difficulty.index()];
+            lines.push((format!("VITORIA NO {}", difficulty.name()), difficulty.victory_xp()));
             if *wins == 0 {
-                lines.push(("PRIMEIRA VITORIA NESTE DESAFIO".to_string(), FIRST_VICTORY_REPUTATION));
+                lines.push(("PRIMEIRA VITORIA NESTE DESAFIO".to_string(), FIRST_VICTORY_XP));
             }
             if tower_health >= INTACT_TOWER_HEALTH {
-                lines.push(("TORRE QUASE INTACTA".to_string(), INTACT_TOWER_REPUTATION));
+                lines.push(("TORRE QUASE INTACTA".to_string(), INTACT_TOWER_XP));
             }
             *wins += 1;
         }
-        let before = self.reputation;
-        self.reputation += lines.iter().map(|(_, value)| value).sum::<u32>();
-        self.battles += 1;
+        let before = progress.xp;
+        progress.xp += lines.iter().map(|(_, value)| value).sum::<u32>();
+        progress.battles += 1;
+        let after = progress.xp;
+        self.last_tower = tower;
         self.save();
         BattleReport {
+            tower,
             lines,
             before,
-            after: self.reputation,
+            after,
             shown: 0.0,
         }
     }
 }
 
 /// The per-user data folder on desktop; mobile and web keep no file.
-/// A file in the game's data folder, beside the clan profile. None where
+/// A file in the game's data folder, beside the profile. None where
 /// the game has no folder to write to.
 pub(super) fn data_file(name: &str) -> Option<PathBuf> {
     if cfg!(any(target_arch = "wasm32", target_os = "android", target_os = "ios")) {
@@ -273,49 +261,59 @@ mod tests {
     #[test]
     fn a_lost_battle_still_banks_its_kills() {
         let mut profile = Profile::default();
-        let report = profile.record_battle(false, Difficulty::Warrior, 12, 0.0);
-        assert_eq!(report.total(), 12 + BATTLE_REPUTATION);
-        assert_eq!(profile.reputation, 17);
-        assert_eq!(profile.victories, [0; 3]);
+        let report = profile.record_battle(TowerKind::Watchtower, false, Difficulty::Warrior, 12, 0.0);
+        assert_eq!(report.total(), 12 + BATTLE_XP);
+        assert_eq!(profile.tower(TowerKind::Watchtower).xp, 17);
+        assert_eq!(profile.tower(TowerKind::Watchtower).victories, [0; 3]);
+        assert_eq!(profile.last_tower, TowerKind::Watchtower);
     }
 
     #[test]
     fn the_first_victory_on_a_difficulty_pays_a_bonus_once() {
         let mut profile = Profile::default();
-        let first = profile.record_battle(true, Difficulty::Warlord, 30, 0.8);
+        let first = profile.record_battle(TowerKind::Fortress, true, Difficulty::Warlord, 30, 0.8);
         assert_eq!(first.total(), 30 + 5 + 70 + 50 + 15);
-        let second = profile.record_battle(true, Difficulty::Warlord, 30, 0.5);
+        assert!(first.leveled_up());
+        let second = profile.record_battle(TowerKind::Fortress, true, Difficulty::Warlord, 30, 0.5);
         assert_eq!(second.total(), 30 + 5 + 70);
-        assert_eq!(profile.victories, [0, 0, 2]);
-        assert_eq!(profile.battles, 2);
+        assert_eq!(profile.tower(TowerKind::Fortress).victories, [0, 0, 2]);
+        assert_eq!(profile.tower(TowerKind::Fortress).battles, 2);
     }
 
     #[test]
-    fn ranks_unlock_bonuses_in_order() {
+    fn each_tower_levels_on_its_own() {
         let mut profile = Profile::default();
-        assert_eq!(profile.bonus_coins(), 0.0);
-        assert_eq!(profile.recruit_interval(), RECRUIT_INTERVAL);
-        profile.reputation = 160;
-        assert_eq!(profile.rank(), 2);
-        assert_eq!(profile.bonus_coins(), 30.0);
-        assert!(profile.recruit_interval() < RECRUIT_INTERVAL);
-        assert_eq!(profile.hero_health(), HERO_MAX_HEALTH);
-        profile.reputation = 5_000;
-        assert_eq!(profile.rank(), RANKS.len() - 1);
-        assert_eq!(rank_progress(5_000.0), 1.0);
-        assert!((rank_progress(110.0) - 0.5).abs() < 1e-6);
+        profile.record_battle(TowerKind::Bastion, true, Difficulty::Warlord, 40, 1.0);
+        assert_eq!(profile.tower_level(TowerKind::Bastion).level, 2);
+        assert_eq!(profile.tower_level(TowerKind::Fortress).level, 1);
+        assert_eq!(*profile.tower(TowerKind::Sanctuary), TowerProgress::default());
+        // Another tower's first victory still pays its bonus.
+        let other = profile.record_battle(TowerKind::Sanctuary, true, Difficulty::Warlord, 0, 0.0);
+        assert_eq!(other.total(), 5 + 70 + 50);
     }
 
     #[test]
     fn a_saved_profile_reads_back() {
         let mut profile = Profile::default();
-        profile.record_battle(true, Difficulty::Scout, 9, 1.0);
+        profile.record_battle(TowerKind::Watchtower, true, Difficulty::Scout, 9, 1.0);
+        profile.record_battle(TowerKind::Bastion, false, Difficulty::Warlord, 3, 0.0);
+        profile.towers[TowerKind::Sanctuary.index()].skills = [[3, 2, 1], [0, 0, 0], [1, 0, 0]];
         let read = Profile::parse(&profile.serialize());
         assert_eq!(read, profile);
+        assert_eq!(read.last_tower, TowerKind::Bastion);
         assert_eq!(
-            Profile::parse("lixo\nreputation=abc\nbattles=3"),
+            Profile::parse("lixo\nreputation=300\ntorre=nenhuma\nbastiao.xp=abc\nbastiao.battles=3"),
             Profile {
-                battles: 3,
+                towers: [
+                    TowerProgress::default(),
+                    TowerProgress {
+                        battles: 3,
+                        ..TowerProgress::default()
+                    },
+                    TowerProgress::default(),
+                    TowerProgress::default(),
+                    TowerProgress::default(),
+                ],
                 ..Profile::default()
             }
         );
@@ -329,11 +327,11 @@ mod tests {
             path: Some(path.clone()),
             ..Profile::default()
         };
-        profile.record_battle(true, Difficulty::Warrior, 7, 0.2);
+        profile.record_battle(TowerKind::Fortress, true, Difficulty::Warrior, 7, 0.2);
         let mut read = Profile::parse(&std::fs::read_to_string(&path).unwrap());
         read.path = Some(path);
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(read, profile);
-        assert_eq!(read.reputation, 7 + 5 + 40 + 50);
+        assert_eq!(read.tower(TowerKind::Fortress).xp, 7 + 5 + 40 + 50);
     }
 }

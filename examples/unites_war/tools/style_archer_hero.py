@@ -1,6 +1,6 @@
 """Build the forest archer costume on the saved, animated Unites War hero.
 
-blender -b assets/arqueiro_heroi/source.blend -P tools/style_archer_hero.py
+blender -b fontes/arqueiro_heroi/source.blend -P tools/style_archer_hero.py
 """
 
 import math

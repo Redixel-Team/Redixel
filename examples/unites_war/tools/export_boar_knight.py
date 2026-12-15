@@ -1,4 +1,10 @@
-"""Export the saved boar knight to a four-clip GLB and transparent, ground-anchored sprites."""
+"""Export the saved boar knight to a four-clip GLB and transparent, ground-anchored sprites.
+
+blender -b fontes/cavaleiro_javali/cavaleiro_javali.blend --python-exit-code 1 --python tools/export_boar_knight.py
+
+The GLB stays beside the .blend; the frames go to assets/unidades/cavaleiro_javali, the
+fall in its queda/ folder. Then run tools/import_boar_knight.py for the Rust tables.
+"""
 import hashlib
 import json
 from pathlib import Path
@@ -8,9 +14,10 @@ import numpy as np
 from mathutils import Vector as V
 
 CLIPS = ('Idle', 'Run', 'Attack', 'Death')
+GAME = Path(__file__).resolve().parents[1] / 'assets/unidades/cavaleiro_javali'
 
 
-def export(scene, rig, out):
+def export(scene, rig, source_dir, out):
     meshes=[o for o in rig.children_recursive if o.type=='MESH']
     bpy.ops.object.select_all(action='DESELECT')
     for obj in [rig,*meshes]: obj.select_set(True)
@@ -21,7 +28,7 @@ def export(scene, rig, out):
         track.strips[0].frame_start=1
         track.strips[0].frame_end=bpy.data.actions[track.name].frame_range.y
     scene.frame_set(1)
-    dest=out/'cavaleiro_javali.glb'
+    dest=source_dir/'cavaleiro_javali.glb'
     bpy.ops.export_scene.gltf(filepath=str(dest),use_selection=True,export_cameras=False,export_lights=False,
                               export_animation_mode='NLA_TRACKS',export_force_sampling=True,export_frame_range=False,
                               export_extras=True,export_all_influences=True)
@@ -90,10 +97,12 @@ def export(scene, rig, out):
         if 'Impacto' in markers: frames.add(markers['Impacto'])
         frames=sorted(frames)
         files=[]
+        folder=out/'queda' if clip=='Death' else out
+        folder.mkdir(parents=True,exist_ok=True)
         for i,f in enumerate(frames):
             filename=f'{clip.lower()}_{i:02}.png'
             scene.frame_set(f)
-            scene.render.filepath=str(out/filename)
+            scene.render.filepath=str(folder/filename)
             bpy.ops.render.render(write_still=True)
             files.append(filename)
         metadata={'seconds':(end-1)/30,'loop':loop,'source_frames':frames,'files':files,
@@ -108,4 +117,4 @@ def export(scene, rig, out):
 
 
 if __name__=='__main__':
-    export(bpy.context.scene,bpy.data.objects['Cavaleiro e javali'],Path(bpy.data.filepath).parent)
+    export(bpy.context.scene,bpy.data.objects['Cavaleiro e javali'],Path(bpy.data.filepath).parent,GAME)

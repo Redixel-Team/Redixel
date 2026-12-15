@@ -13,7 +13,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [x] **Time Management:** Delta Time calculation and FPS Counter.
 - [x] **Game Loop & User API:** Implement `Game` trait (`on_update`, `on_render`) and `Context`.
 - [x] **Basic Window Control:** Clean exit on window close, fullscreen as a startup setting, and cleanup.
-- [ ] **Runtime Window Control:** Toggle fullscreen while running, and an engine-level exit binding (ESC is bound by each example today).
+- [x] **Runtime Window Control:** Toggle fullscreen while running, an engine-level exit key, and FPS in the window title as an option.
 - [x] **Logging:** Standardize logs across the engine (`log` crate).
 - [x] **Testing Infrastructure:** Establish unit testing patterns and ensure core logic (Time, Config) is covered by `cargo test`.
 - [x] **Engine Configuration:** Startup settings struct (Window title, Resolution, VSync, Backend).

@@ -1,22 +1,35 @@
-use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+use std::{sync::Arc, time::Duration};
 
 use redixel_core::RedixelError;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use winit::dpi::LogicalSize;
 use winit::{
     dpi::PhysicalSize,
     event_loop::ActiveEventLoop,
+    monitor::Fullscreen,
     window::{Window, WindowAttributes},
 };
 
+/// How long a fullscreen request is taken at its word before the window is
+/// asked again: platforms answer one a few frames later, and a browser that
+/// refuses it never does.
+const FULLSCREEN_ANSWER: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Clone)]
 pub struct WindowConfig {
-    pub title:      String,
-    pub width:      u32,
-    pub height:     u32,
-    pub fullscreen: bool,
+    pub title:       String,
+    pub width:       u32,
+    pub height:      u32,
+    pub fullscreen:  bool,
+    /// Whether the title bar shows the frame rate, and the network RTT when
+    /// connected, after the title.
+    pub title_stats: bool,
 }
 
 /// Owns the OS window and exposes a minimal surface for the rest of the engine.
@@ -29,6 +42,7 @@ pub struct WindowManager {
     // The browser tab's title belongs to the host page, so the web build never reads this.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     title:  String,
+    asked:  Option<(bool, Instant)>,
 }
 
 impl WindowManager {
@@ -38,6 +52,7 @@ impl WindowManager {
         Ok(Self {
             window: Arc::from(event_loop.create_window(attrs)?),
             title:  config.title.clone(),
+            asked:  None,
         })
     }
 
@@ -52,6 +67,22 @@ impl WindowManager {
 
     pub fn request_redraw(&self) {
         self.window.request_redraw();
+    }
+
+    /// Asks for fullscreen, borderless on the current monitor, or for a window.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.window.set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+        self.asked = Some((on, Instant::now()));
+    }
+
+    /// Whether the window is fullscreen, or what was last asked while the
+    /// platform may still be answering it.
+    pub fn fullscreen(&self) -> bool {
+        let now: bool = self.window.fullscreen().is_some();
+        match self.asked {
+            Some((on, at)) if on != now && at.elapsed() < FULLSCREEN_ANSWER => on,
+            _ => now,
+        }
     }
 
     /// Updates the title bar with the configured title followed by the current

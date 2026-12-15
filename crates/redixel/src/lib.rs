@@ -43,10 +43,11 @@ pub fn build_config() -> RuntimeConfig {
 
     RuntimeConfig::windowed(
         WindowConfig {
-            width:      settings.get_path("window.width", 1280),
-            height:     settings.get_path("window.height", 720),
-            fullscreen: settings.get_path("window.fullscreen", false),
-            title:      settings.get_path("app.name", String::from("Redixel")),
+            width:       settings.get_path("window.width", 1280),
+            height:      settings.get_path("window.height", 720),
+            fullscreen:  settings.get_path("window.fullscreen", false),
+            title_stats: settings.get_path("window.title_stats", false),
+            title:       settings.get_path("app.name", String::from("Redixel")),
         },
         RendererConfig {
             backends:            settings.get_path("renderer.backend", RawBackend(0)).into(),

@@ -81,7 +81,6 @@ pub enum Action {
     Right,
     Shoot,
     Dash,
-    Exit,
 }
 
 /// The render transform from fixed arena space to the (possibly differently
@@ -753,7 +752,7 @@ impl Game for Client {
         ctx.input_mut().bind(Action::Left, KeyCode::KeyA.into());
         ctx.input_mut().bind(Action::Right, KeyCode::KeyD.into());
         ctx.input_mut().bind(Action::Dash, KeyCode::Space.into());
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         ctx.input_mut().bind(Action::Shoot, MouseButton::Left.into());
         log::info!("Client started. Connecting to server...");
     }
@@ -812,9 +811,6 @@ impl Game for Client {
             }
         }
 
-        if ctx.input().held(Action::Exit) {
-            ctx.exit();
-        }
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Action>) {

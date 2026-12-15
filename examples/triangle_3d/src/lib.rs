@@ -1,10 +1,5 @@
 use redixel::prelude::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Action {
-    Exit,
-}
-
 const CAMERA_DISTANCE: f32 = 3.0;
 
 struct Triangle3d {
@@ -31,18 +26,15 @@ impl Triangle3d {
 }
 
 impl Game for Triangle3d {
-    type Action = Action;
+    type Action = ();
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         ctx.set_camera_3d(Camera3d::looking_at(Vec3::new(0.0, 0.0, -CAMERA_DISTANCE), Vec3::ZERO));
         log::info!("triangle_3d::on_start");
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        if ctx.input().just_pressed(Action::Exit) {
-            ctx.exit();
-        }
 
         self.rotation += (ctx.delta_time() as f32) * 1.5;
         self.rotation %= std::f32::consts::TAU;

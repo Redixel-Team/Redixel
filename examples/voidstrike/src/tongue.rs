@@ -28,7 +28,7 @@ const HOOK_REACH: (f32, f32) = (270.0, 180.0);
 const HOOK_SPEED: f32 = 1600.0;
 const HOOK_DAMAGE: f32 = 100.0;
 const HOOK_HOLD: f32 = 0.08;
-const HOOK_REEL: f32 = 0.28;
+pub const HOOK_REEL: f32 = 0.28;
 const HOOK_BACK: f32 = 0.18;
 /// How hard a hooked foe too strong to swallow is dragged in, and how hard the
 /// ship kicks back when it swallows one.
@@ -329,7 +329,12 @@ impl World {
         let Some(index) = self.enemies.iter().position(|e: &Enemy| e.id == id) else {
             return;
         };
-        let size: f32 = self.enemies[index].kind.stats().size;
+        let (size, kind, from): (f32, EnemyKind, Vec2) = {
+            let foe: &Enemy = &self.enemies[index];
+            (foe.kind.stats().size, foe.kind, foe.pos)
+        };
+        let mouth: Vec2 = self.mouth(pilot);
+        self.fx.spawn_swallow(kind, from, mouth);
         let foe: &mut Enemy = &mut self.enemies[index];
         foe.devoured = true;
         foe.health = 0.0;
@@ -350,7 +355,6 @@ impl World {
         if self.players[pilot].loadout.has(Upgrade::Gorged) {
             self.players[pilot].gorged = crate::device::GORGED_TIME;
         }
-        let mouth: Vec2 = self.mouth(pilot);
         let color = self.ship_color(pilot);
         self.fx.spawn_ring(mouth, 26.0, color);
         self.fx.add_shake(4.0);

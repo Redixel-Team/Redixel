@@ -25,7 +25,7 @@ use crate::{
     relic::Relic,
     sector::Rule,
     ship::Ship,
-    tongue::{Lash, Reach},
+    tongue::{HOOK_REEL, Lash, Reach},
     upgrade::Upgrade,
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
@@ -182,7 +182,7 @@ pub fn draw_world(
             canvas.image(&art.drone, pos, 1.0, Color::WHITE);
         }
     }
-    draw_maws(world, canvas);
+    draw_maws(world, canvas, art);
     draw_tongues(world, canvas, art);
     for pilot in 0..world.players.len() {
         draw_player(world, canvas, art, pilot);
@@ -873,19 +873,43 @@ fn pull_progress(elapsed: f32, lead: f32) -> f32 {
     slow * elapsed + (fast - slow) * ramped
 }
 
-/// Draws a dome, a shell of light with facets running round it, flickering as it
-/// ends.
+/// Draws a dome: springing up past its size and settling as it rises, a shell
+/// of light with facets running round it and a honeycomb inside, a wave of light
+/// running out across its cells, flickering as it ends.
 fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
     const FACETS: usize = 12;
+    const CELL: f32 = 18.0;
 
     let time: f32 = world.time;
     let ending: bool = dome.timer < 0.8 && (time * 16.0).fract() < 0.5;
     let strength: f32 = if ending { 0.35 } else { 1.0 };
     let color: Color = opaque(world.ship_color(dome.owner));
-    let at = |angle: f32, away: f32| -> Vec2 { dome.pos + from_angle(angle) * (dome.reach * away) };
-    canvas.disc(dome.pos, dome.reach, color.with_alpha(0.03 * strength));
-    canvas.ring(dome.pos, dome.reach, color.with_alpha(0.8 * strength));
-    canvas.ring(dome.pos, dome.reach * 0.93, color.with_alpha(0.25 * strength));
+    let risen: f32 = (dome.held / DOME_SPRING).min(1.0);
+    let reach: f32 = dome.reach * (1.0 + 2.2 * (risen - 1.0).powi(3) + 1.2 * (risen - 1.0).powi(2));
+    let at = |angle: f32, away: f32| -> Vec2 { dome.pos + from_angle(angle) * (reach * away) };
+    canvas.disc(dome.pos, reach, color.with_alpha(0.03 * strength));
+
+    let (cols, rows): (i32, i32) = ((reach / (CELL * 1.5)) as i32 + 1, (reach / (CELL * 1.732)) as i32 + 1);
+    for i in -cols..=cols {
+        for j in -rows..=rows {
+            let shift: f32 = if i % 2 != 0 { 0.5 } else { 0.0 };
+            let middle: Vec2 = dome.pos + Vec2::new(i as f32 * CELL * 1.5, (j as f32 + shift) * CELL * 1.732);
+            let away: f32 = (middle - dome.pos).length();
+            if away > reach - CELL {
+                continue;
+            }
+            let wave: f32 = (away * 0.045 - time * 3.0).sin().max(0.0).powi(3);
+            let tone: Color = color.with_alpha((0.06 + 0.3 * wave) * strength * risen);
+            for k in 0..6 {
+                let (a, b): (f32, f32) = (TAU * k as f32 / 6.0, TAU * (k + 1) as f32 / 6.0);
+                let corner = |angle: f32| -> Vec2 { middle + from_angle(angle) * (CELL * 0.9) };
+                canvas.line(corner(a), corner(b), PIXEL, tone);
+            }
+        }
+    }
+
+    canvas.ring(dome.pos, reach, color.with_alpha(0.8 * strength));
+    canvas.ring(dome.pos, reach * 0.93, color.with_alpha(0.25 * strength));
     for i in 0..FACETS {
         let angle: f32 = TAU * i as f32 / FACETS as f32 + time * 0.25;
         let wave: f32 = 0.5 + 0.5 * (angle * 3.0 + time * 4.0).sin();
@@ -893,6 +917,9 @@ fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
         canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
     }
 }
+
+/// How long a dome takes to spring up.
+const DOME_SPRING: f32 = 0.3;
 
 /// Draws the lights under the ships: warnings, explosions and auras.
 fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks), me: usize) {
@@ -1549,12 +1576,17 @@ fn draw_tongues(world: &World, canvas: &mut Canvas, art: &Art) {
     }
 }
 
-/// Draws the open maws of lampreys: a pink whirl of what they suck in, and the
-/// mouth itself gaping and ringed with teeth; and the lump of what a lamprey
-/// just swallowed going down.
-fn draw_maws(world: &World, canvas: &mut Canvas) {
+/// Draws the maws of lampreys: while one is held open, rings closing in on it
+/// and arms of a pink whirl sucking everything into its mouth; the mouth itself,
+/// a round lamprey's mouth ringed with teeth turning, gaping as the maw opens or
+/// a hooked foe is reeled in and snapping shut on what it swallows; those foes
+/// going down it, and the lump of them going down the ship.
+fn draw_maws(world: &World, canvas: &mut Canvas, art: &Art) {
     const MOTES: usize = 40;
+    const ARMS: usize = 3;
+    const ARM_DOTS: usize = 14;
     let flesh: Color = Color::rgb(1.0, 0.43, 0.63);
+    world.fx.draw_swallowed(canvas, art);
     for pilot in (0..world.players.len()).filter(|&p: &usize| world.players[p].alive()) {
         let player: &Player = &world.players[pilot];
         let mouth: Vec2 = world.mouth(pilot);
@@ -1563,27 +1595,96 @@ fn draw_maws(world: &World, canvas: &mut Canvas) {
             let lump: Vec2 = mouth - facing * ((1.0 - player.gulp) * 22.0);
             canvas.disc(lump, 3.0 * PIXEL * player.gulp + PIXEL, flesh.lerp(Color::BLACK, 0.3));
         }
-        if player.maw <= 0.0 {
-            continue;
-        }
-        let reach: f32 = world.maw_reach(pilot);
         let opening: f32 = player.maw;
+        if opening > 0.0 {
+            let reach: f32 = world.maw_reach(pilot);
+            canvas.blend(Blend::Additive);
+            for k in 0..3 {
+                let fall: f32 = (world.time * 1.1 + k as f32 / 3.0).fract();
+                let radius: f32 = 10.0 + reach * (1.0 - fall).powf(1.3);
+                canvas.ring(player.pos, radius, flesh.with_alpha(0.3 * fall * opening));
+            }
+            for arm in 0..ARMS {
+                for j in 0..ARM_DOTS {
+                    let inward: f32 = j as f32 / ARM_DOTS as f32;
+                    let far: f32 = 8.0 + reach * (1.0 - inward).powf(1.2);
+                    let turn: f32 = world.time * 3.2 + arm as f32 * TAU / ARMS as f32 + inward * 4.5;
+                    let tone: Color = flesh.lerp(Color::WHITE, inward * 0.5);
+                    canvas.square(
+                        player.pos + from_angle(turn) * far,
+                        PIXEL * (1.0 + 2.0 * inward),
+                        tone.with_alpha((0.25 + 0.6 * inward) * opening),
+                    );
+                }
+            }
+            for i in 0..MOTES {
+                let fall: f32 = (world.time * 1.4 + i as f32 * 0.137).fract();
+                let far: f32 = 14.0 + reach * (1.0 - fall).powf(1.5);
+                let turn: f32 = i as f32 * 2.399 + fall * 3.0 + world.time * 1.5;
+                let from: Vec2 = player.pos + from_angle(turn) * far;
+                let to: Vec2 = player.pos + from_angle(turn + 0.25) * (far * 0.82);
+                canvas.line(from, to, PIXEL * (1.0 + fall), flesh.with_alpha(0.7 * fall * opening));
+            }
+            canvas.blend(Blend::Alpha);
+        }
+        let (gape, clash): (f32, f32) = jaw(world, pilot);
+        if gape > 0.02 || clash > 0.0 {
+            draw_mouth(canvas, mouth, player.facing, (gape, clash, world.time));
+        }
+    }
+}
+
+/// How wide the mouth of the lamprey `pilot` gapes, from 0 to 1, as its maw is
+/// open or a foe is reeled in on its hook, snapping shut as it swallows; and how
+/// brightly its teeth flash as they clash.
+fn jaw(world: &World, pilot: usize) -> (f32, f32) {
+    let player: &Player = &world.players[pilot];
+    let reeling: f32 = world
+        .lashes
+        .iter()
+        .filter(|l: &&Lash| l.owner == pilot && l.held.is_some())
+        .map(|l: &Lash| match l.phase {
+            Reach::Stuck(_) => 0.35,
+            Reach::Reel(spent) => 0.35 + 0.65 * (spent / HOOK_REEL).min(1.0),
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max);
+    let open: f32 = player.maw.max(reeling);
+    if player.gulp <= 0.6 {
+        return (open, 0.0);
+    }
+    let bitten: f32 = (1.0 - player.gulp) / 0.4;
+    let gape: f32 = open.max(1.0 - bitten) * (1.0 - 0.9 * (PI * bitten).sin());
+    let clash: f32 = if (0.35..0.75).contains(&bitten) {
+        1.0 - (bitten - 0.35) / 0.4
+    } else {
+        0.0
+    };
+    (gape, clash)
+}
+
+/// Draws a lamprey's mouth at `mouth`, turned along `facing`, gaping that much:
+/// a fleshy lip round a dark throat, ringed by two rows of teeth turning against
+/// each other, flashing white as they clash.
+fn draw_mouth(canvas: &mut Canvas, mouth: Vec2, facing: f32, (gape, clash, time): (f32, f32, f32)) {
+    let flesh: Color = Color::rgb(1.0, 0.43, 0.63);
+    let gap: f32 = 12.0 * gape;
+    canvas.disc(mouth, gap + 2.0 * PIXEL, flesh.lerp(Color::BLACK, 0.35));
+    canvas.disc(mouth, gap + PIXEL, flesh);
+    canvas.disc(mouth, gap, Color::rgba(0.15, 0.0, 0.05, 0.97));
+    for (ring, count, spin) in [(0.9, 12, 0.6), (0.55, 8, -1.1)] {
+        for k in 0..count {
+            let angle: f32 = facing + TAU * k as f32 / count as f32 + time * spin;
+            let out: Vec2 = from_angle(angle);
+            canvas.square(mouth + out * (gap * ring), PIXEL * 1.5, Color::WHITE);
+            canvas.square(mouth + out * (gap * ring - PIXEL * 1.5), PIXEL, Color::rgb(1.0, 0.85, 0.9));
+        }
+    }
+    if clash > 0.0 {
         canvas.blend(Blend::Additive);
-        for i in 0..MOTES {
-            let fall: f32 = (world.time * 1.4 + i as f32 * 0.137).fract();
-            let far: f32 = 14.0 + reach * (1.0 - fall).powf(1.5);
-            let turn: f32 = i as f32 * 2.399 + fall * 3.0 + world.time * 1.5;
-            let from: Vec2 = player.pos + from_angle(turn) * far;
-            let to: Vec2 = player.pos + from_angle(turn + 0.25) * (far * 0.82);
-            canvas.line(from, to, PIXEL * (1.0 + fall), flesh.with_alpha(0.7 * fall * opening));
-        }
+        canvas.ring(mouth, 6.0 + 10.0 * (1.0 - clash), Color::WHITE.with_alpha(clash));
+        canvas.disc(mouth, 4.0 * PIXEL * clash, Color::WHITE.with_alpha(0.8 * clash));
         canvas.blend(Blend::Alpha);
-        let gape: f32 = 9.0 * opening;
-        canvas.disc(mouth, gape, Color::rgba(0.15, 0.0, 0.05, 0.95));
-        for k in 0..8 {
-            let around: Vec2 = from_angle(player.facing + std::f32::consts::TAU * k as f32 / 8.0);
-            canvas.square(mouth + around * gape, PIXEL * 1.5, Color::WHITE);
-        }
     }
 }
 

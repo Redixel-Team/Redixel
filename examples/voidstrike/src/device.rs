@@ -432,6 +432,7 @@ impl World {
     }
 
     fn step_dome(&mut self, dome: &mut Device, dt: f32) {
+        dome.held += dt;
         let owner: &Player = &self.players[dome.owner];
         let holds = |relic: Relic| -> bool { owner.loadout.holds(relic) };
         let (returns, burns): (bool, bool) = (holds(Relic::Bramble), holds(Relic::Hearth));
@@ -680,6 +681,9 @@ impl World {
                 .then_some((device.reach, FIELD_BLAST * (FIELD_LEAST + (1.0 - FIELD_LEAST) * ripe))),
             DeviceKind::Debt => return,
         };
+        if device.kind == DeviceKind::Dome {
+            self.fx.spawn_shatter(device.pos, device.reach, color);
+        }
         if device.kind == DeviceKind::Field {
             for k in 0..40 {
                 let angle: f32 = std::f32::consts::TAU * k as f32 / 40.0;

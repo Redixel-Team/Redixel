@@ -8,6 +8,7 @@ use redixel::prelude::{Color, Vec2};
 use crate::{
     art::{Art, Sprite},
     common::{PIXEL, Rgb, from_angle, opaque},
+    enemy::EnemyKind,
     font::Style,
     pace::Paces,
     ship::Ship,
@@ -280,6 +281,11 @@ pub enum Fx {
         cost:  f32,
         color: Rgb,
     },
+    Swallow {
+        kind: EnemyKind,
+        from: [f32; 2],
+        to:   [f32; 2],
+    },
     Scar {
         from:  [f32; 2],
         to:    [f32; 2],
@@ -326,6 +332,20 @@ const OURS: f32 = 48.0;
 const PARRY_LIFE: f32 = 0.45;
 const MOST_PARRIES: usize = 60;
 const PARRY_FULL: f32 = 1.0;
+
+/// How long a foe takes to go down a lamprey's mouth, and how many go down at
+/// once at most.
+const SWALLOW_LIFE: f32 = 0.16;
+const MOST_SWALLOWS: usize = 30;
+
+/// A foe going down a lamprey's mouth: what it is, where it was and where the
+/// mouth is, and how much longer it takes.
+struct Swallow {
+    kind: EnemyKind,
+    from: Vec2,
+    to:   Vec2,
+    life: f32,
+}
 
 /// Where a dome was struck: its middle, how far it reaches, which way the blow
 /// came from, how hard it was, from 0 to 1, and how much longer it glows.
@@ -491,6 +511,7 @@ pub struct Effects {
     strikes:          Vec<SkyBolt>,
     scars:            Vec<Scar>,
     parries:          Vec<Parry>,
+    swallows:         Vec<Swallow>,
     waves:            Vec<Wave>,
     popups:           Vec<Popup>,
     numbers:          Vec<Number>,
@@ -565,6 +586,7 @@ impl Effects {
                     cost,
                     color,
                 } => self.spawn_parry(at(pos), reach, angle, cost, color),
+                Fx::Swallow { kind, from, to } => self.spawn_swallow(kind, at(from), at(to)),
                 Fx::Scar { from, to, width } => self.spawn_scar(at(from), at(to), width),
                 Fx::Ripple { pos, along, color } => self.spawn_ripple(at(pos), at(along), color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
@@ -889,6 +911,22 @@ impl Effects {
             let speed: f32 = 140.0 + 160.0 * wobble(seed, i as f32 + 5.0);
             self.spawn_spark(to, from_angle(angle) * speed, lighter(color), 0.18, 3.0);
         }
+    }
+
+    /// Has a foe of that `kind` at `from` go down the mouth at `to`, shrinking into
+    /// it.
+    pub fn spawn_swallow(&mut self, kind: EnemyKind, from: Vec2, to: Vec2) {
+        self.note(Fx::Swallow {
+            kind,
+            from: [from.x, from.y],
+            to: [to.x, to.y],
+        });
+        self.swallows.push(Swallow {
+            kind,
+            from,
+            to,
+            life: SWALLOW_LIFE,
+        });
     }
 
     /// Lights up the rim of the dome at `pos`, `reach` across, where a blow came at
@@ -1226,6 +1264,12 @@ impl Effects {
         self.parries.retain(|p: &Parry| p.life > 0.0);
         cap(&mut self.parries, MOST_PARRIES);
 
+        for swallow in &mut self.swallows {
+            swallow.life -= dt;
+        }
+        self.swallows.retain(|s: &Swallow| s.life > 0.0);
+        cap(&mut self.swallows, MOST_SWALLOWS);
+
         for scar in &mut self.scars {
             let dt: f32 = slowed(scar.keeps, scar.from.lerp(scar.to, 0.5));
             scar.life -= dt;
@@ -1354,6 +1398,17 @@ impl Effects {
             for pair in points.windows(2) {
                 canvas.line(pair[0], pair[1], 6.0, Color::WHITE.with_alpha(strength));
             }
+        }
+    }
+
+    /// Draws the foes going down lampreys' mouths, pulled in faster and faster,
+    /// shrinking and flushing pink.
+    pub fn draw_swallowed(&self, canvas: &mut Canvas, art: &Art) {
+        for swallow in &self.swallows {
+            let gone: f32 = 1.0 - swallow.life / SWALLOW_LIFE;
+            let pos: Vec2 = swallow.from.lerp(swallow.to, gone * gone);
+            let tint: Color = Color::WHITE.lerp(Color::rgb(1.0, 0.43, 0.63), gone);
+            canvas.image(art.enemy(swallow.kind, false), pos, 1.0 - 0.85 * gone, tint);
         }
     }
 

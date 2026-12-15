@@ -29,7 +29,7 @@ use crate::{
     sector::{Mutation, Rule, Sector, Voyage},
     ship::Ship,
     stop::{REPAIR_SHARE, Stop, Ware},
-    tongue::Lash,
+    tongue::{Lash, Leech},
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
 };
@@ -421,6 +421,7 @@ pub enum Cue {
 ///   can warp again for free.
 /// - `mirror`: how much longer a sentinel holds its mirror up, and
 ///   `mirror_size` how big it is.
+/// - `leech`: the boss a lamprey is latched onto, if any.
 /// - `stats`: what it has done so far in the run.
 pub struct Player {
     pub pos:            Vec2,
@@ -467,6 +468,7 @@ pub struct Player {
     pub gulp:           f32,
     pub mirror:         f32,
     pub mirror_size:    f32,
+    pub leech:          Option<Leech>,
     pub deja:           Option<(f32, f32)>,
     pub scorched:       f32,
     pub sight:          f32,
@@ -541,6 +543,7 @@ impl Player {
             gulp:           0.0,
             mirror:         0.0,
             mirror_size:    0.0,
+            leech:          None,
             deja:           None,
             scorched:       0.0,
             sight:          0.0,
@@ -3121,7 +3124,12 @@ impl World {
         let ships: Vec<(Vec2, bool)> = self
             .players
             .iter()
-            .map(|p: &Player| (p.pos, p.alive() && !(p.loadout.ship == Ship::Bulwark && p.boosting)))
+            .map(|p: &Player| {
+                (
+                    p.pos,
+                    p.alive() && p.leech.is_none() && !(p.loadout.ship == Ship::Bulwark && p.boosting),
+                )
+            })
             .collect();
         let flying: Vec<bool> = self.players.iter().map(Player::alive).collect();
         let maws: Vec<(Vec2, f32)> = (0..self.players.len())

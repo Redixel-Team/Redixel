@@ -297,6 +297,8 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_second_bite"),
     png!("icon_numbing"),
     png!("icon_gorged"),
+    png!("icon_forked_tongue"),
+    png!("icon_hydra_hook"),
     png!("icon_long_hour"),
     png!("icon_wide_hour"),
     png!("icon_borrowed_time"),

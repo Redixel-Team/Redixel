@@ -49,6 +49,21 @@ const MAW_DRAIN: f32 = 80.0;
 const MAW_BOSS_DRAIN: f32 = 0.4;
 const MAW_GULP_GUARD: f32 = 0.3;
 const MAW_MEND: f32 = 0.15;
+/// How far apart the three lashes of a forked tongue go, and how much of a
+/// lash each does.
+const FORK: f32 = 0.38;
+const FORK_SHARE: f32 = 0.7;
+/// How many foes a hydra hook seizes at most.
+const HYDRA_HEADS: usize = 5;
+/// How long a lamprey stays latched onto a boss before it is shaken off, how
+/// much it drains a second and how often it bites, how much of that it heals,
+/// how big a blow in one step shakes it off, and how hard it is flung off.
+const LEECH_TIME: f32 = 3.5;
+const LEECH_DRAIN: f32 = 70.0;
+const LEECH_BITE: f32 = 0.25;
+const LEECH_MEND: f32 = 0.3;
+const LEECH_SHAKE: f32 = 12.0;
+const LEECH_FLING: f32 = 520.0;
 /// How much venom a barbed tongue leaves in what it hits, and how far around
 /// what a hook sticks in its venom splashes, if barbed, and foes are dragged in
 /// along with it, if hooked.
@@ -81,6 +96,18 @@ pub struct Lash {
     pub phase:  Reach,
     pub held:   Option<u32>,
     pub struck: Vec<u32>,
+}
+
+/// A lamprey latched onto a boss: which boss, where on it relative to its
+/// middle, how much longer until it is shaken off, how long until it bites
+/// again, and the ship's health a step ago.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leech {
+    pub boss:   u32,
+    pub offset: Vec2,
+    pub left:   f32,
+    pub bite:   f32,
+    pub health: f32,
 }
 
 impl Lash {
@@ -118,26 +145,60 @@ impl World {
     }
 
     /// Has the ship `pilot` lash out with its tongue, or throw it as a hook with
-    /// so much `charge`.
+    /// so much `charge`: a forked tongue lashes three ways, and a hydra hook goes
+    /// for every foe around at once instead of where the ship aims.
     pub(crate) fn lash(&mut self, pilot: usize, hook: Option<f32>) {
-        let angle: f32 = self.players[pilot].facing;
+        let facing: f32 = self.players[pilot].facing;
+        let has = |upgrade: Upgrade| -> bool { self.players[pilot].loadout.has(upgrade) };
+        let angles: Vec<f32> = match hook {
+            Some(charge) if has(Upgrade::HydraHook) => {
+                let heads: Vec<f32> = self.hydra_heads(pilot, HOOK_REACH.0 + HOOK_REACH.1 * charge);
+                if heads.is_empty() { vec![facing] } else { heads }
+            }
+            None if has(Upgrade::ForkedTongue) => vec![facing - FORK, facing, facing + FORK],
+            _ => vec![facing],
+        };
         let reach: f32 = match hook {
             Some(charge) => HOOK_REACH.0 + HOOK_REACH.1 * charge,
             None => LASH_REACH,
         };
         self.lashes.retain(|l: &Lash| l.owner != pilot);
-        self.lashes.push(Lash {
-            owner: pilot,
-            angle,
-            reach,
-            hook,
-            age: 0.0,
-            tip: 0.0,
-            turned: 0.0,
-            phase: Reach::Out,
-            held: None,
-            struck: Vec::new(),
+        for angle in angles {
+            self.lashes.push(Lash {
+                owner: pilot,
+                angle,
+                reach,
+                hook,
+                age: 0.0,
+                tip: 0.0,
+                turned: 0.0,
+                phase: Reach::Out,
+                held: None,
+                struck: Vec::new(),
+            });
+        }
+    }
+
+    /// Which ways a hydra hook of the ship `pilot` reaching that far goes: to the
+    /// foes around it, those weak enough to swallow first, then the nearest, but
+    /// never a boss.
+    fn hydra_heads(&self, pilot: usize, reach: f32) -> Vec<f32> {
+        let mouth: Vec2 = self.mouth(pilot);
+        let mut foes: Vec<&Enemy> = self
+            .enemies
+            .iter()
+            .filter(|e: &&Enemy| !e.kind.is_boss() && !e.illusion && !e.barrier && !e.airborne())
+            .filter(|e: &&Enemy| (e.pos - mouth).length() < reach)
+            .filter(|e: &&Enemy| self.arena.clear_path(mouth, e.pos, TONGUE_WIDTH))
+            .collect();
+        foes.sort_by(|a: &&Enemy, b: &&Enemy| {
+            let key = |e: &Enemy| -> (bool, f32) { (!World::edible(e), (e.pos - mouth).length()) };
+            key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
         });
+        foes.iter()
+            .take(HYDRA_HEADS)
+            .map(|e: &&Enemy| crate::common::angle_to(mouth, e.pos))
+            .collect()
     }
 
     /// Moves every tongue on along its lash or hook, hitting, holding, reeling and
@@ -183,17 +244,29 @@ impl World {
                     let pull: f32 = (spent / HOOK_REEL).min(1.0);
                     lash.tip = lash.turned * (1.0 - pull * pull * pull);
                     let end: Vec2 = lash.end(mouth);
-                    if let Some(foe) = lash
+                    let boss: Option<(u32, Vec2, f32)> = lash
                         .held
-                        .and_then(|id: u32| self.enemies.iter_mut().find(|e: &&mut Enemy| e.id == id))
-                    {
-                        foe.pos = self.arena.slide(foe.pos, foe.kind.stats().size, end - foe.pos).pos;
-                        foe.vel = Vec2::ZERO;
-                        foe.stun = foe.stun.max(0.1);
+                        .and_then(|id: u32| self.enemies.iter().find(|e: &&Enemy| e.id == id))
+                        .filter(|e: &&Enemy| e.kind.is_boss())
+                        .map(|e: &Enemy| (e.id, e.pos, e.kind.stats().size));
+                    match boss {
+                        Some((_, at, size)) => self.ride_in(lash.owner, (at, size), lash.angle, (spent, dt)),
+                        None => {
+                            if let Some(foe) = lash
+                                .held
+                                .and_then(|id: u32| self.enemies.iter_mut().find(|e: &&mut Enemy| e.id == id))
+                            {
+                                foe.pos = self.arena.slide(foe.pos, foe.kind.stats().size, end - foe.pos).pos;
+                                foe.vel = Vec2::ZERO;
+                                foe.stun = foe.stun.max(0.1);
+                            }
+                        }
                     }
                     if pull >= 1.0 {
-                        if let Some(id) = lash.held.take() {
-                            self.gulp(lash.owner, id, false);
+                        match (lash.held.take(), boss) {
+                            (Some(id), Some((_, at, _))) => self.latch(lash.owner, id, at),
+                            (Some(id), None) => self.gulp(lash.owner, id, false),
+                            _ => {}
                         }
                         lash.phase = Reach::Back(HOOK_BACK);
                     }
@@ -228,7 +301,12 @@ impl World {
                     && distance_to_segment(foe.pos, mouth, end) < foe.kind.stats().size / 2.0 + TONGUE_WIDTH
             })
             .collect();
-        let damage: f32 = LASH_DAMAGE * self.damage_multiplier(pilot);
+        let forked: f32 = if self.players[pilot].loadout.has(Upgrade::ForkedTongue) {
+            FORK_SHARE
+        } else {
+            1.0
+        };
+        let damage: f32 = LASH_DAMAGE * forked * self.damage_multiplier(pilot);
         for index in hits {
             lash.struck.push(self.enemies[index].id);
             self.lick(pilot, index, damage, mouth);
@@ -295,7 +373,7 @@ impl World {
         };
         let pilot: usize = lash.owner;
         match self.enemies.iter_mut().find(|e: &&mut Enemy| e.id == id) {
-            Some(foe) if World::edible(foe) => lash.phase = Reach::Reel(0.0),
+            Some(foe) if World::edible(foe) || foe.kind.is_boss() => lash.phase = Reach::Reel(0.0),
             Some(foe) => {
                 if self.players[pilot].loadout.has(Upgrade::Hooked) && !foe.kind.is_boss() {
                     let toward: Vec2 = (self.players[pilot].pos - foe.pos).normalise();
@@ -309,6 +387,94 @@ impl World {
                 lash.phase = Reach::Back(0.0);
             }
         }
+    }
+
+    /// Pulls the ship `pilot` in along its tongue towards a boss at `at`, `size`
+    /// across, which its hook stuck in along `angle`, `spent` of the reel in, to
+    /// sit against its side by the end of it.
+    fn ride_in(&mut self, pilot: usize, (at, size): (Vec2, f32), angle: f32, (spent, dt): (f32, f32)) {
+        let seat: Vec2 = at - from_angle(angle) * (size / 2.0 + PLAYER_SIZE * 0.4);
+        let ship: Vec2 = self.players[pilot].pos;
+        let share: f32 = (dt / (HOOK_REEL - spent + dt).max(dt)).min(1.0);
+        self.players[pilot].pos = self.arena.slide(ship, PLAYER_SIZE, (seat - ship) * share).pos;
+        self.players[pilot].vel = Vec2::ZERO;
+    }
+
+    /// Latches the ship `pilot` onto the boss `boss` at `at`, where it was pulled
+    /// in to.
+    fn latch(&mut self, pilot: usize, boss: u32, at: Vec2) {
+        let player = &mut self.players[pilot];
+        player.leech = Some(Leech {
+            boss,
+            offset: player.pos - at,
+            left: LEECH_TIME,
+            bite: LEECH_BITE,
+            health: player.health,
+        });
+        let color = self.ship_color(pilot);
+        self.fx.spawn_ring(self.mouth(pilot), 30.0, color);
+        self.fx.add_shake(5.0);
+        self.cue(Cue::Gulp);
+    }
+
+    /// Carries each lamprey latched onto a boss along with it, draining it and
+    /// healing, until the boss shakes it off: in time, with a heavy enough blow,
+    /// leaping or diving, or falling.
+    pub(crate) fn step_leeches(&mut self, dt: f32) {
+        for pilot in 0..self.players.len() {
+            let Some(mut leech) = self.players[pilot].leech else {
+                continue;
+            };
+            let boss: Option<(usize, Vec2, bool)> = self
+                .enemies
+                .iter()
+                .position(|e: &Enemy| e.id == leech.boss)
+                .map(|i: usize| (i, self.enemies[i].pos, self.enemies[i].airborne()));
+            let health: f32 = self.players[pilot].health;
+            leech.left -= dt;
+            let shaken: bool = leech.left <= 0.0 || leech.health - health >= LEECH_SHAKE;
+            match boss {
+                Some((index, at, false)) if !shaken && self.players[pilot].alive() => {
+                    let ship: Vec2 = self.players[pilot].pos;
+                    let seat: Vec2 = at + leech.offset;
+                    self.players[pilot].pos = self.arena.slide(ship, PLAYER_SIZE, seat - ship).pos;
+                    self.players[pilot].vel = Vec2::ZERO;
+                    leech.health = health;
+                    leech.bite -= dt;
+                    if leech.bite <= 0.0 {
+                        leech.bite += LEECH_BITE;
+                        self.leech_bite(pilot, index);
+                    }
+                    self.players[pilot].leech = Some(leech);
+                }
+                Some((_, at, _)) => self.shake_off(pilot, at),
+                None => self.players[pilot].leech = None,
+            }
+        }
+    }
+
+    /// Has the lamprey `pilot` latched onto the boss at `index` drain it for one
+    /// bite, healing for some of it.
+    fn leech_bite(&mut self, pilot: usize, index: usize) {
+        let at: Vec2 = self.enemies[index].pos;
+        let before: f32 = self.enemies[index].health.max(0.0);
+        let damage: f32 = LEECH_DRAIN * LEECH_BITE * self.damage_multiplier(pilot);
+        self.damage_enemy((pilot, Some(WeaponType::Tongue)), index, damage, at, Vec2::ZERO);
+        let dealt: f32 = before - self.enemies[index].health.max(0.0);
+        self.heal(pilot, dealt * LEECH_MEND);
+    }
+
+    /// Has the boss at `at` shake off the lamprey `pilot` latched onto it, which
+    /// is flung away from it.
+    fn shake_off(&mut self, pilot: usize, at: Vec2) {
+        let player = &mut self.players[pilot];
+        player.leech = None;
+        let away: Vec2 = (player.pos - at).normalise();
+        player.vel = away * LEECH_FLING;
+        player.invulnerable = player.invulnerable.max(0.3);
+        let pos: Vec2 = player.pos;
+        let color = self.ship_color(pilot);
+        self.burst(pos, color, 12, 220.0, 0.35, 5.0);
     }
 
     /// Hurts the foe at `index` with the tongue of the ship `pilot`, poisoning it
@@ -564,6 +730,63 @@ mod tests {
         world.lash(0, Some(1.0));
         settle(&mut world, 1.0);
         assert!(world.enemies.is_empty() && world.players[0].health > 40.0);
+    }
+
+    #[test]
+    fn a_forked_tongue_lashes_three_ways_and_a_hydra_hook_seizes_every_foe_around() {
+        let spots: [Vec2; 3] = [-0.38f32, 0.0, 0.38].map(|a: f32| Vec2::new(600.0, 600.0) + from_angle(a) * 140.0);
+        let mut world: World = feeding(&spots.map(|at: Vec2| (EnemyKind::Behemoth, at, 1.0)));
+        world.players[0].loadout.grant(Upgrade::ForkedTongue);
+        world.lash(0, None);
+        settle(&mut world, 0.4);
+        assert!(world.enemies.iter().all(|e: &Enemy| e.health < e.max_health));
+
+        let mut world: World = feeding(&[
+            (EnemyKind::Behemoth, Vec2::new(800.0, 600.0), 0.2),
+            (EnemyKind::Behemoth, Vec2::new(420.0, 600.0), 0.2),
+            (EnemyKind::Behemoth, Vec2::new(600.0, 780.0), 0.2),
+            (EnemyKind::Behemoth, Vec2::new(600.0, 420.0), 1.0),
+        ]);
+        world.players[0].loadout.grant(Upgrade::HydraHook);
+        world.players[0].health = 40.0;
+        let strong: u32 = world.enemies[3].id;
+        world.lash(0, Some(1.0));
+        settle(&mut world, 1.2);
+        assert_eq!(world.enemies.len(), 1);
+        assert!(world.enemies[0].id == strong && world.enemies[0].health < world.enemies[0].max_health);
+        assert!(world.players[0].health > 40.0);
+    }
+
+    #[test]
+    fn a_hook_in_a_boss_latches_the_ship_on_to_drain_it_until_it_is_shaken_off() {
+        let mut world: World = feeding(&[(EnemyKind::Overlord, Vec2::new(850.0, 600.0), 1.0)]);
+        (world.enemies[0].guard, world.enemies[0].wards) = (None, 0);
+        world.enemies[0].attacks.clear();
+        world.players[0].health = 40.0;
+        world.lash(0, Some(1.0));
+        let mut latched: f32 = 0.0;
+        for _ in 0..(5.0 / DT) as usize {
+            world.enemies[0].pos = Vec2::new(850.0, 600.0);
+            world.step_combat(DT, false);
+            if world.players[0].leech.is_some() {
+                latched += DT;
+                let gap: f32 = (world.players[0].pos - world.enemies[0].pos).length();
+                assert!(gap < world.enemies[0].kind.stats().size);
+            }
+        }
+        assert!((LEECH_TIME - 0.1..LEECH_TIME + 0.1).contains(&latched), "{latched}");
+        assert!(world.players[0].leech.is_none() && world.players[0].health > 40.0);
+        assert!(world.enemies[0].health < world.enemies[0].max_health);
+
+        let mut world: World = feeding(&[(EnemyKind::Overlord, Vec2::new(850.0, 600.0), 1.0)]);
+        world.enemies[0].attacks.clear();
+        world.lash(0, Some(1.0));
+        while world.players[0].leech.is_none() {
+            world.step_combat(DT, false);
+        }
+        world.players[0].health -= LEECH_SHAKE;
+        world.step_combat(DT, false);
+        assert!(world.players[0].leech.is_none());
     }
 
     #[test]

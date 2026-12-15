@@ -1574,6 +1574,26 @@ fn draw_tongues(world: &World, canvas: &mut Canvas, art: &Art) {
             draw_glow(canvas, art, last, 0.4, flesh.with_alpha(0.5));
         }
     }
+    for pilot in 0..world.players.len() {
+        let Some(leech) = world.players[pilot].leech else {
+            continue;
+        };
+        let Some(boss) = world.enemies.iter().find(|e: &&Enemy| e.id == leech.boss) else {
+            continue;
+        };
+        let mouth: Vec2 = world.mouth(pilot);
+        let gap: Vec2 = boss.pos - mouth;
+        let bite: Vec2 = mouth + gap.normalise() * (gap.length() - boss.kind.stats().size * 0.3).max(0.0);
+        let throb: f32 = 1.0 + 0.3 * (world.time * 14.0).sin();
+        canvas.line(mouth, bite, 5.0 * PIXEL * throb, dark);
+        canvas.line(mouth, bite, 3.5 * PIXEL * throb, flesh);
+        canvas.disc(bite, 4.0 * PIXEL, dark);
+        for k in 0..3 {
+            let along: f32 = (world.time * 2.5 + k as f32 / 3.0).fract();
+            let drop: Vec2 = bite.lerp(mouth, along);
+            canvas.square(drop, 2.0 * PIXEL, Color::rgb(0.75, 0.05, 0.2));
+        }
+    }
 }
 
 /// Draws the maws of lampreys: while one is held open, rings closing in on it
@@ -1649,7 +1669,8 @@ fn jaw(world: &World, pilot: usize) -> (f32, f32) {
             _ => 0.0,
         })
         .fold(0.0, f32::max);
-    let open: f32 = player.maw.max(reeling);
+    let latched: f32 = if player.leech.is_some() { 0.7 } else { 0.0 };
+    let open: f32 = player.maw.max(reeling).max(latched);
     if player.gulp <= 0.6 {
         return (open, 0.0);
     }

@@ -177,6 +177,8 @@ pub enum Upgrade {
     SecondBite,
     Numbing,
     Gorged,
+    ForkedTongue,
+    HydraHook,
     LongHour,
     WideHour,
     BorrowedTime,
@@ -190,7 +192,7 @@ pub enum Upgrade {
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 92] = [
+    pub const ALL: [Upgrade; 94] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -274,6 +276,8 @@ impl Upgrade {
         Upgrade::SecondBite,
         Upgrade::Numbing,
         Upgrade::Gorged,
+        Upgrade::ForkedTongue,
+        Upgrade::HydraHook,
         Upgrade::LongHour,
         Upgrade::WideHour,
         Upgrade::BorrowedTime,
@@ -648,6 +652,15 @@ impl Upgrade {
                 Info::new("NUMBING", "THE MAW STUNS WHAT IT SUCKS IN", 1, Group::Ability(Ship::Lamprey))
             }
             Upgrade::Gorged => Info::new("GORGED", "HIT 25% HARDER AFTER A GULP", 1, Group::Ability(Ship::Lamprey)),
+            Upgrade::ForkedTongue => {
+                Info::new("FORKED TONGUE", "THE LASH SPLITS INTO THREE", 1, Group::Ability(Ship::Lamprey))
+            }
+            Upgrade::HydraHook => Info::new(
+                "HYDRA HOOK",
+                "THE HOOK SEIZES EVERY FOE AROUND, SWALLOWING THE WEAK",
+                1,
+                Group::Ability(Ship::Lamprey),
+            ),
             Upgrade::LongHour => {
                 Info::new("LONG HOUR", "THE FIELD LASTS LONGER", 3, Group::Ship(Ship::Chrono)).gaining("TIME", 25, "%")
             }

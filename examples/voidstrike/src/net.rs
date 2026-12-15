@@ -262,6 +262,7 @@ pub struct ShipState {
     pub maw:            f32,
     pub mirror:         f32,
     pub mirror_size:    f32,
+    pub leech:          Option<u32>,
 }
 
 /// What there is to see of an enemy.
@@ -452,6 +453,7 @@ impl World {
                     maw:            p.maw,
                     mirror:         p.mirror,
                     mirror_size:    p.mirror_size,
+                    leech:          p.leech.map(|l: crate::tongue::Leech| l.boss),
                 })
                 .collect(),
             enemies:     self.enemies.iter().map(enemy_state).collect(),
@@ -612,6 +614,13 @@ impl World {
             player.maw = ship.maw;
             player.mirror = ship.mirror;
             player.mirror_size = ship.mirror_size;
+            player.leech = ship.leech.map(|boss: u32| crate::tongue::Leech {
+                boss,
+                offset: Vec2::ZERO,
+                left: 1.0,
+                bite: 1.0,
+                health: player.health,
+            });
         }
 
         let wave: u32 = self.wave;

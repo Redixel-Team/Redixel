@@ -733,6 +733,7 @@ impl World {
 
         self.step_wells(dt);
         self.step_lashes(dt);
+        self.step_leeches(dt);
         self.step_mirrors(dt);
         for step in 0..steps {
             self.step_bullets(dt / steps as f32, trail_due && step == 0);

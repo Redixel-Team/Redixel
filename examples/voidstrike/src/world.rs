@@ -335,13 +335,13 @@ const VOLATILE_FUSE: f32 = 0.7;
 /// The most of a mutation there is to feel.
 const MUTATION_LIMIT: u32 = 3;
 
-/// What the player wants to do this step. `aim` is an arena position. `swap` is
-/// only set on the step it is asked for.
 /// The color of the points a kill is worth, rising over it, and how far above
 /// it they start, clear of the damage done to it.
-const SCORE_COLOR: Rgb = (150, 255, 170);
+const SCORE_COLOR: Rgb = (120, 190, 255);
 const SCORE_LIFT: f32 = 28.0;
 
+/// What the player wants to do this step. `aim` is an arena position. `swap` is
+/// only set on the step it is asked for.
 #[derive(Default)]
 pub struct PlayerInput {
     pub direction: Vec2,

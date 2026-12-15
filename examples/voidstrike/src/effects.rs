@@ -1,4 +1,7 @@
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::{
+    collections::VecDeque,
+    f32::consts::{FRAC_PI_2, TAU},
+};
 
 use redixel::prelude::{Color, Vec2};
 
@@ -265,6 +268,7 @@ pub enum Fx {
         color: Rgb,
     },
     Number {
+        id:     u32,
         pos:    [f32; 2],
         amount: f32,
         crit:   bool,
@@ -386,8 +390,25 @@ pub const CRIT_COLOR: Rgb = (255, 220, 90);
 /// How long a number of damage done shows, how fast it rises, and how many
 /// show at most.
 const NUMBER_LIFE: f32 = 0.8;
-const NUMBER_RISE: f32 = 40.0;
+const NUMBER_RISE: f32 = 75.0;
 const MOST_NUMBERS: usize = 120;
+
+/// How far apart the numbers rising over the same thing are, how many may wait
+/// their turn before the line hurries up twice as fast, and how many before the
+/// last one waiting takes on the rest.
+const NUMBER_GAP: f32 = 18.0;
+const NUMBER_HURRY: usize = 4;
+const NUMBER_LINE: usize = 12;
+
+/// The numbers of damage done to one thing waiting their turn to rise over it,
+/// one after the other, with room between them to be read: which thing it is,
+/// where the numbers set off from, and how long until the next one does.
+struct Line {
+    id:      u32,
+    pos:     Vec2,
+    waiting: VecDeque<(f32, bool)>,
+    rest:    f32,
+}
 
 /// Damage done, shown over what took it.
 struct Number {
@@ -418,6 +439,7 @@ pub struct Effects {
     waves:            Vec<Wave>,
     popups:           Vec<Popup>,
     numbers:          Vec<Number>,
+    lines:            Vec<Line>,
     /// Whether the damage done shows in numbers over what took it.
     pub show_numbers: bool,
     shake:            f32,
@@ -480,7 +502,7 @@ impl Effects {
                 } => self.spawn_wave(at(pos), radius, life, color),
                 Fx::Wisp { from, to, color } => self.spawn_wisp(at(from), at(to), color),
                 Fx::Popup { pos, text, color } => self.spawn_popup(at(pos), text, color),
-                Fx::Number { pos, amount, crit } => self.spawn_number(at(pos), amount, crit),
+                Fx::Number { id, pos, amount, crit } => self.spawn_number(id, at(pos), amount, crit),
                 Fx::Scar { from, to, width } => self.spawn_scar(at(from), at(to), width),
                 Fx::Ripple { pos, along, color } => self.spawn_ripple(at(pos), at(along), color),
                 Fx::Warp { from, to, facing } => self.spawn_warp(at(from), at(to), facing),
@@ -940,21 +962,57 @@ impl Effects {
         });
     }
 
-    /// Shows the damage `amount` a hit did to what is at `pos`, in the color of a
-    /// critical hit, and with a bang, if it was one.
-    pub fn spawn_number(&mut self, pos: Vec2, amount: f32, crit: bool) {
+    /// Shows the damage `amount` a hit did to the thing `id` at `pos`, in the color
+    /// of a critical hit, and with a bang, if it was one. It waits its turn after
+    /// those of the hits on the same thing before it, and rises the same way.
+    pub fn spawn_number(&mut self, id: u32, pos: Vec2, amount: f32, crit: bool) {
         self.note(Fx::Number {
+            id,
             pos: [pos.x, pos.y],
             amount,
             crit,
         });
-        let drift: f32 = (wobble(pos.x + pos.y, amount) - 0.5) * 24.0;
-        self.numbers.push(Number {
-            pos: pos + Vec2::new(drift, -12.0),
-            amount,
-            crit,
-            life: NUMBER_LIFE,
-        });
+        let index: usize = match self.lines.iter().position(|l: &Line| l.id == id) {
+            Some(index) => index,
+            None => {
+                self.lines.push(Line {
+                    id,
+                    pos,
+                    waiting: VecDeque::new(),
+                    rest: 0.0,
+                });
+                self.lines.len() - 1
+            }
+        };
+        let line: &mut Line = &mut self.lines[index];
+        line.pos = pos;
+        let full: bool = line.waiting.len() >= NUMBER_LINE;
+        match line.waiting.back_mut().filter(|_| full) {
+            Some(last) => *last = (last.0 + amount, last.1 || crit),
+            None => line.waiting.push_back((amount, crit)),
+        }
+        self.let_numbers_rise(0.0);
+    }
+
+    /// Has each line of numbers waiting let the next one rise once there is room.
+    fn let_numbers_rise(&mut self, dt: f32) {
+        for line in &mut self.lines {
+            line.rest -= dt;
+            while line.rest <= 0.0 {
+                let Some((amount, crit)) = line.waiting.pop_front() else {
+                    break;
+                };
+                self.numbers.push(Number {
+                    pos: line.pos - Vec2::Y * 12.0,
+                    amount,
+                    crit,
+                    life: NUMBER_LIFE,
+                });
+                let hurry: f32 = if line.waiting.len() >= NUMBER_HURRY { 2.0 } else { 1.0 };
+                line.rest = line.rest.max(0.0) + NUMBER_GAP / NUMBER_RISE / hurry;
+            }
+        }
+        self.lines.retain(|l: &Line| !l.waiting.is_empty() || l.rest > 0.0);
     }
 
     /// Raises the current screen-shake magnitude to at least `amount`, without
@@ -1082,6 +1140,7 @@ impl Effects {
             number.pos.y -= NUMBER_RISE * dt;
             number.life -= dt;
         }
+        self.let_numbers_rise(dt);
         self.numbers.retain(|n: &Number| n.life > 0.0);
         cap(&mut self.numbers, MOST_NUMBERS);
     }
@@ -1378,6 +1437,43 @@ impl Effects {
 mod tests {
     use super::*;
     use crate::device::{Device, DeviceKind};
+
+    #[test]
+    fn numbers_of_quick_hits_rise_one_after_another_in_a_column_without_covering_each_other() {
+        let mut fx: Effects = Effects::new();
+        let mut shown: f32 = 0.0;
+        for k in 0..8 {
+            fx.spawn_number(7, Vec2::new(300.0, 300.0), 10.0 + k as f32, k == 3);
+        }
+        fx.spawn_number(8, Vec2::new(600.0, 300.0), 5.0, false);
+        let mut seen: usize = 0;
+        for _ in 0..240 {
+            let heights: Vec<f32> = fx
+                .numbers
+                .iter()
+                .filter(|n: &&Number| (n.pos.x - 300.0).abs() < 1e-3)
+                .map(|n: &Number| n.pos.y)
+                .collect();
+            for (k, a) in heights.iter().enumerate() {
+                assert!(
+                    heights[k + 1..]
+                        .iter()
+                        .all(|b: &f32| (a - b).abs() >= NUMBER_GAP / 2.0 - 1e-3)
+                );
+            }
+            assert!(fx.numbers.iter().all(|n: &Number| [300.0, 600.0].contains(&n.pos.x)));
+            seen = seen.max(fx.numbers.len());
+            shown += fx
+                .numbers
+                .iter()
+                .filter(|n: &&Number| n.life == NUMBER_LIFE)
+                .map(|n: &Number| n.amount)
+                .sum::<f32>();
+            fx.update(1.0 / 60.0, &Paces::default());
+        }
+        assert!(seen >= 3);
+        assert!((shown - (8.0 * 10.0 + 28.0 + 5.0)).abs() < 1e-3);
+    }
 
     #[test]
     fn what_a_ship_makes_keeps_time_with_it_in_a_field_and_the_rest_slows() {

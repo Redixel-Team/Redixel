@@ -335,6 +335,11 @@ const MUTATION_LIMIT: u32 = 3;
 
 /// What the player wants to do this step. `aim` is an arena position. `swap` is
 /// only set on the step it is asked for.
+/// The color of the points a kill is worth, rising over it, and how far above
+/// it they start, clear of the damage done to it.
+const SCORE_COLOR: Rgb = (150, 255, 170);
+const SCORE_LIFT: f32 = 28.0;
+
 #[derive(Default)]
 pub struct PlayerInput {
     pub direction: Vec2,
@@ -3916,7 +3921,8 @@ impl World {
         self.combo_timer = COMBO_WINDOW;
         let worth: u32 = stats.score * if enemy.elite { ELITE_SCORE } else { 1 } * self.multiplier();
         self.score += worth;
-        self.fx.spawn_popup(enemy.pos, format!("{worth}"), (255, 255, 255));
+        self.fx
+            .spawn_popup(enemy.pos - Vec2::Y * SCORE_LIFT, format!("+{worth}"), SCORE_COLOR);
         if self.players[slayer].alive() && self.players[slayer].loadout.has(Upgrade::Salvage) {
             self.heal(slayer, self.players[slayer].loadout.health_per_kill());
             self.fx.spawn_wisp(enemy.pos, self.players[slayer].pos, HEAL_COLOR);
@@ -4018,6 +4024,30 @@ pub mod tests {
     };
 
     pub const DT: f32 = 1.0 / 60.0;
+
+    #[test]
+    fn the_points_a_kill_is_worth_rise_above_it_in_their_own_color() {
+        use crate::effects::Fx;
+
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Skitter, center() + Vec2::new(300.0, 0.0));
+        let pos: Vec2 = world.enemies[0].pos;
+        world.enemies[0].health = -1.0;
+        world.fx.record();
+        world.step(DT, &PlayerInput::default());
+        let points: Vec<([f32; 2], String, Rgb)> = world
+            .fx
+            .take_recorded()
+            .into_iter()
+            .filter_map(|f: Fx| match f {
+                Fx::Popup { pos, text, color } if text.starts_with('+') => Some((pos, text, color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].2, SCORE_COLOR);
+        assert!(points[0].0[1] < pos.y - SCORE_LIFT / 2.0);
+    }
 
     pub fn empty_world() -> World {
         world_with(Ship::Vanguard)

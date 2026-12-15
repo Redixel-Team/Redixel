@@ -989,7 +989,7 @@ impl World {
             enemy.vel += push;
         }
         let dealt: f32 = before - enemy.health.max(0.0);
-        self.fx.spawn_number(pos, dealt, critical);
+        self.fx.spawn_number(id, pos, dealt, critical);
         self.credit(pilot, weapon, dealt);
         if self.players[pilot].loadout.holds(Relic::Hemophage) {
             self.heal(pilot, (dealt * HEMOPHAGE.0).min(HEMOPHAGE.1));
@@ -1012,7 +1012,7 @@ impl World {
                 enemy.flash = 0.08;
                 enemy.slayer = pilot;
                 let dealt: f32 = before - enemy.health.max(0.0);
-                self.fx.spawn_number(enemy.pos, dealt, false);
+                self.fx.spawn_number(enemy.id, enemy.pos, dealt, false);
                 spread += dealt;
             }
         }

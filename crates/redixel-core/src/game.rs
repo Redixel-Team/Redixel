@@ -173,6 +173,25 @@ pub trait GameContext<A: InputAction> {
     /// up to the player.
     fn set_keep_screen_on(&mut self, on: bool);
 
+    /// Switches the window between fullscreen and a window while the game
+    /// runs. It starts as `window.fullscreen` says.
+    ///
+    /// A browser lets a page go fullscreen only right after the player clicks,
+    /// taps or presses a key, so ask in answer to one: a request made at any
+    /// other time is refused, and [`fullscreen`](Self::fullscreen) soon says
+    /// so. Does nothing where the game always fills the screen, as on phones.
+    fn set_fullscreen(&mut self, on: bool);
+
+    /// Whether the window is fullscreen. While the platform is still answering
+    /// a request it says what was asked; then it says what the window really
+    /// is, which also follows the player leaving fullscreen some other way,
+    /// such as the browser's own key.
+    fn fullscreen(&self) -> bool;
+
+    /// Makes pressing `key` close the game, with no binding of the game's own
+    /// needed. `None`, the default, leaves every key to the game.
+    fn set_exit_key(&mut self, key: Option<KeyCode>);
+
     /// Width of the rendering surface in pixels.
     fn surface_width(&self) -> u32;
 

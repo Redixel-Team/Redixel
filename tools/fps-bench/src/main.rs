@@ -274,10 +274,11 @@ mod bench {
 
         let config: RuntimeConfig = RuntimeConfig::windowed(
             WindowConfig {
-                title:      String::from("redixel-fps-bench"),
-                width:      1280,
-                height:     720,
-                fullscreen: false,
+                title:       String::from("redixel-fps-bench"),
+                width:       1280,
+                height:      720,
+                fullscreen:  false,
+                title_stats: true,
             },
             RendererConfig {
                 backends: Backends::all(),

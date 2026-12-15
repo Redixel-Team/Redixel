@@ -5,7 +5,7 @@ use redixel_core::{
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
-    input::InputAction,
+    input::{InputAction, KeyCode},
     net::{NetworkManager, NoOpNetwork},
 };
 use redixel_math::{Color, Vec2, Vec3};
@@ -119,6 +119,9 @@ pub struct Context<A: InputAction> {
     pub(crate) internal_resolution: Option<InternalResolution>,
     pub(crate) bloom: Option<Bloom>,
     pub(crate) keep_screen_on: bool,
+    pub(crate) fullscreen: bool,
+    pub(crate) fullscreen_request: Option<bool>,
+    exit_key: Option<KeyCode>,
     pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
@@ -156,6 +159,9 @@ impl<A: InputAction> Context<A> {
             internal_resolution: None,
             bloom: None,
             keep_screen_on: false,
+            fullscreen: false,
+            fullscreen_request: None,
+            exit_key: None,
             camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
@@ -273,6 +279,12 @@ impl<A: InputAction> Context<A> {
     /// before OS events are processed.
     pub(crate) fn tick_input(&mut self) {
         self.input.tick();
+        if self
+            .exit_key
+            .is_some_and(|key: KeyCode| self.input.key_just_pressed(key))
+        {
+            self.should_exit = true;
+        }
     }
 
     /// Feeds a raw OS event into the input manager.
@@ -376,6 +388,19 @@ impl<A: InputAction> GameContext<A> for Context<A> {
 
     fn set_keep_screen_on(&mut self, on: bool) {
         self.keep_screen_on = on;
+    }
+
+    fn set_fullscreen(&mut self, on: bool) {
+        self.fullscreen = on;
+        self.fullscreen_request = Some(on);
+    }
+
+    fn fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    fn set_exit_key(&mut self, key: Option<KeyCode>) {
+        self.exit_key = key;
     }
 
     fn surface_width(&self) -> u32 {

@@ -1014,10 +1014,11 @@ impl Loadout {
     }
 
     pub fn energy_drain(&self) -> f32 {
-        let drain: f32 = if self.ship == Ship::Chrono {
-            FIELD_DRAIN
-        } else {
-            BOOST_DRAIN
+        let drain: f32 = match self.ship {
+            Ship::Chrono => FIELD_DRAIN,
+            Ship::Lamprey if self.has(Upgrade::SecondBite) => MAW_DRAIN * SECOND_BITE,
+            Ship::Lamprey => MAW_DRAIN,
+            _ => BOOST_DRAIN,
         };
         drain / (self.scaled(Upgrade::FuelCell, 0.25) * self.scaled(Upgrade::LongHour, 0.25))
     }
@@ -1078,8 +1079,12 @@ const HYPERCYCLE_RATE: f32 = 1.6;
 
 const WARP_COST: f32 = 0.5;
 
-/// How much of the energy bar holding a chrono's field up takes in a second.
+/// How much of the energy bar holding a chrono's field up takes in a second, and
+/// holding a lamprey's maw open, and how much of that a lamprey that bites twice
+/// spends.
 const FIELD_DRAIN: f32 = 0.33;
+const MAW_DRAIN: f32 = 0.4;
+const SECOND_BITE: f32 = 0.65;
 
 /// What each tuning adds to a weapon's damage, ammo, or rate of fire, in percent.
 pub const TUNED_DAMAGE: u32 = 25;

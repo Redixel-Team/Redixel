@@ -93,7 +93,6 @@ impl Device {
 /// How much of the energy bar each of the newer abilities takes.
 const DOME_COST: f32 = 0.6;
 const TURRET_COST: f32 = 0.65;
-const MAW_COST: f32 = 0.5;
 
 /// How far a dome reaches and how long it stands, how quickly one that follows
 /// its ship does, how much harder a shot it sends back hits, and how much it
@@ -178,8 +177,7 @@ impl World {
         let cost: f32 = match ship {
             Ship::Sentinel => DOME_COST,
             Ship::Engineer => TURRET_COST,
-            Ship::Lamprey => MAW_COST,
-            Ship::Vanguard | Ship::Bulwark | Ship::Phantom | Ship::Chrono => return,
+            Ship::Vanguard | Ship::Bulwark | Ship::Phantom | Ship::Chrono | Ship::Lamprey => return,
         };
         let player: &mut Player = &mut self.players[pilot];
         if player.energy < cost {
@@ -189,7 +187,6 @@ impl World {
         player.energy_delay = BOOST_DELAY;
 
         match ship {
-            Ship::Lamprey => self.open_maw(pilot),
             Ship::Engineer => self.set_up(pilot, DeviceKind::Turret, (TURRET_REACH, TURRET_TIME)),
             _ => self.set_up(pilot, DeviceKind::Dome, (DOME_REACH, DOME_TIME)),
         }
@@ -825,7 +822,6 @@ mod tests {
         for (ship, kind) in [
             (Ship::Sentinel, Some(DeviceKind::Dome)),
             (Ship::Engineer, Some(DeviceKind::Turret)),
-            (Ship::Lamprey, None),
         ] {
             let mut world: World = aboard(ship, &[], None);
             press(&mut world);

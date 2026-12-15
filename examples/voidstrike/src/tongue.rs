@@ -38,18 +38,17 @@ const GULP_KICK: f32 = 260.0;
 pub const EDIBLE: f32 = 0.25;
 /// How much a swallowed foe heals, for nothing and for each pixel across.
 const GULP_MEND: (f32, f32) = (6.0, 0.25);
-/// How long a maw stays open, how far it sucks, how hard, how much it drains
-/// a second and how much less of a boss, how long each foe swallowed keeps the
-/// ship from harm, and how much it heals of what it drains.
-pub const MAW_TIME: f32 = 1.4;
+/// How quickly a maw opens and closes, how far it sucks, how fast it pulls foes
+/// in at its edge and at its mouth, how much it drains a second and how much
+/// less of a boss, how long each foe swallowed keeps the ship from harm, and how
+/// much it heals of what it drains.
+const MAW_OPENING: f32 = 6.0;
 const MAW_REACH: f32 = 260.0;
-const MAW_SUCK: f32 = 1500.0;
+const MAW_SUCK: (f32, f32) = (240.0, 620.0);
 const MAW_DRAIN: f32 = 80.0;
 const MAW_BOSS_DRAIN: f32 = 0.4;
 const MAW_GULP_GUARD: f32 = 0.3;
 const MAW_MEND: f32 = 0.15;
-/// How much longer a maw stays open for a ship that bites twice.
-const SECOND_BITE: f32 = 0.7;
 /// How much venom a barbed tongue leaves in what it hits, and how far around
 /// what a hook sticks in its venom splashes, if barbed, and foes are dragged in
 /// along with it, if hooked.
@@ -150,7 +149,8 @@ impl World {
             let mouth: Vec2 = self.mouth(lash.owner);
             match (lash.phase, lash.hook) {
                 (Reach::Out, None) => {
-                    lash.tip = lash.reach * lashing(lash.age / LASH_TIME);
+                    let wall: f32 = self.wall_ahead(lash, mouth);
+                    lash.tip = (lash.reach * lashing(lash.age / LASH_TIME)).min(wall);
                     self.whip(lash, mouth);
                     if lash.age >= LASH_TIME {
                         lash.phase = Reach::Back(0.0);
@@ -158,8 +158,14 @@ impl World {
                     }
                 }
                 (Reach::Out, Some(_)) => {
-                    lash.tip = (lash.tip + HOOK_SPEED * dt).min(lash.reach);
-                    if self.snag(lash, mouth).is_none() && lash.tip >= lash.reach {
+                    let wall: f32 = self.wall_ahead(lash, mouth);
+                    lash.tip = (lash.tip + HOOK_SPEED * dt).min(lash.reach).min(wall);
+                    if self.snag(lash, mouth).is_none() && lash.tip >= lash.reach.min(wall) {
+                        if wall < lash.reach {
+                            let end: Vec2 = lash.end(mouth);
+                            let color = self.ship_color(lash.owner);
+                            self.burst(end, color, 6, 160.0, 0.25, 4.0);
+                        }
                         lash.turned = lash.tip;
                         lash.phase = Reach::Back(0.0);
                     }
@@ -201,6 +207,11 @@ impl World {
         }
         lashes.retain(|l: &Lash| !matches!(l.phase, Reach::Back(spent) if spent >= HOOK_BACK));
         self.lashes.append(&mut lashes);
+    }
+
+    /// How far out from `mouth` a tongue can go before a wall stops it.
+    fn wall_ahead(&self, lash: &Lash, mouth: Vec2) -> f32 {
+        (self.arena.raycast(mouth, from_angle(lash.angle), lash.reach) - mouth).length()
     }
 
     /// Hits every foe along a lash from `mouth` out to its tip it did not hit yet.
@@ -250,6 +261,10 @@ impl World {
         lash.phase = Reach::Stuck(HOOK_HOLD);
         let at: Vec2 = self.enemies[index].pos;
         self.lick(lash.owner, index, damage, mouth);
+        let foe: &mut Enemy = &mut self.enemies[index];
+        if foe.health <= 0.0 && !foe.kind.is_boss() && !foe.barrier && !foe.illusion {
+            foe.health = 1.0;
+        }
         let loadout: &crate::upgrade::Loadout = &self.players[lash.owner].loadout;
         let (barbed, hooked): (bool, bool) = (loadout.has(Upgrade::Barbed), loadout.has(Upgrade::Hooked));
         let ship: Vec2 = self.players[lash.owner].pos;
@@ -342,15 +357,17 @@ impl World {
         self.cue(Cue::Gulp);
     }
 
-    /// Opens the maw of the ship `pilot` for a while.
+    /// Starts the maw of the ship `pilot` opening, as its ability is held down.
     pub(crate) fn open_maw(&mut self, pilot: usize) {
-        let longer: f32 = if self.players[pilot].loadout.has(Upgrade::SecondBite) {
-            SECOND_BITE
-        } else {
-            0.0
-        };
-        self.players[pilot].maw = MAW_TIME + longer;
+        let color = self.ship_color(pilot);
+        self.fx.spawn_ring(self.mouth(pilot), 40.0, color);
         self.cue(Cue::Suck);
+    }
+
+    /// Whether the maw of the ship `pilot` is open to suck foes in.
+    pub fn maw_open(&self, pilot: usize) -> bool {
+        let player = &self.players[pilot];
+        player.loadout.ship == crate::ship::Ship::Lamprey && player.boosting && player.alive()
     }
 
     /// How far the maw of the ship `pilot` sucks.
@@ -358,15 +375,18 @@ impl World {
         MAW_REACH * (1.0 + 0.15 * self.players[pilot].loadout.rank(Upgrade::WideMaw) as f32)
     }
 
-    /// Has every open maw suck foes in, swallow the weak ones reaching it, drain
-    /// the rest, and close in time.
+    /// Opens or closes every maw as its ability is held or let go, and has those
+    /// open suck foes into their mouths, swallow the weak ones reaching them and
+    /// drain the rest.
     pub(crate) fn step_maws(&mut self, dt: f32) {
         for pilot in 0..self.players.len() {
-            if self.players[pilot].maw <= 0.0 || !self.players[pilot].alive() {
-                self.players[pilot].maw = 0.0;
+            let open: bool = self.maw_open(pilot);
+            let opening: f32 = if open { MAW_OPENING } else { -MAW_OPENING };
+            let player = &mut self.players[pilot];
+            player.maw = (player.maw + opening * dt).clamp(0.0, 1.0);
+            if !open {
                 continue;
             }
-            self.players[pilot].maw -= dt;
             self.players[pilot].invulnerable = self.players[pilot].invulnerable.max(dt * 2.0);
             let (ship, mouth, reach): (Vec2, Vec2, f32) =
                 (self.players[pilot].pos, self.mouth(pilot), self.maw_reach(pilot));
@@ -391,13 +411,22 @@ impl World {
                 if far > reach + foe.kind.stats().size / 2.0 {
                     continue;
                 }
+                let size: f32 = foe.kind.stats().size;
+                let lips: f32 = size / 2.0 + PLAYER_SIZE * 0.6;
                 if !foe.kind.is_boss() {
-                    foe.vel += gap.normalise() * (MAW_SUCK * (1.0 - far / (reach * 1.2)).max(0.2) * dt);
+                    let to_mouth: Vec2 = mouth - foe.pos;
+                    let near: f32 = (1.0 - far / reach).clamp(0.0, 1.0);
+                    let speed: f32 = MAW_SUCK.0 + (MAW_SUCK.1 - MAW_SUCK.0) * near;
+                    let swirl: Vec2 = Vec2::new(-to_mouth.y, to_mouth.x).normalise() * 0.3;
+                    let step: f32 = (speed * dt).min((to_mouth.length() - lips * 0.8).max(0.0));
+                    let way: Vec2 = (to_mouth.normalise() + swirl * (1.0 - near)).normalise();
+                    foe.pos = self.arena.slide(foe.pos, size, way * step).pos;
+                    foe.vel = Vec2::ZERO;
                     if numbs {
                         foe.stun = foe.stun.max(0.1);
                     }
                 }
-                let touching: bool = (foe.pos - mouth).length() < foe.kind.stats().size / 2.0 + PLAYER_SIZE * 0.6;
+                let touching: bool = (foe.pos - mouth).length() < lips;
                 if !touching {
                     continue;
                 }
@@ -515,6 +544,25 @@ mod tests {
     }
 
     #[test]
+    fn a_tongue_stops_at_a_wall_and_a_foe_a_hook_would_kill_is_still_swallowed_whole() {
+        let wall: usize = (700.0 / crate::arena::CELL) as usize;
+        let row: usize = (600.0 / crate::arena::CELL) as usize;
+        for hook in [None, Some(1.0)] {
+            let mut world: World = feeding(&[(EnemyKind::Behemoth, Vec2::new(780.0, 600.0), 1.0)]);
+            world.arena = crate::arena::Arena::with_walls(&[(wall, row - 1), (wall, row), (wall, row + 1)]);
+            world.lash(0, hook);
+            settle(&mut world, 0.6);
+            assert_eq!(world.enemies[0].health, world.enemies[0].max_health, "{hook:?}");
+        }
+
+        let mut world: World = feeding(&[(EnemyKind::Behemoth, Vec2::new(800.0, 600.0), 0.05)]);
+        world.players[0].health = 40.0;
+        world.lash(0, Some(1.0));
+        settle(&mut world, 1.0);
+        assert!(world.enemies.is_empty() && world.players[0].health > 40.0);
+    }
+
+    #[test]
     fn a_burster_is_always_swallowed_and_neither_it_nor_an_amoeba_leaves_anything_behind() {
         for kind in [EnemyKind::Burster, EnemyKind::Amoeba] {
             let share: f32 = if kind == EnemyKind::Burster { 1.0 } else { 0.2 };
@@ -527,7 +575,7 @@ mod tests {
     }
 
     #[test]
-    fn a_maw_sucks_foes_in_swallows_the_weak_drains_the_rest_and_spares_the_ship_their_touch() {
+    fn a_maw_held_open_sucks_foes_to_its_mouth_swallows_the_weak_drains_the_rest_and_spares_the_ship() {
         let mut world: World = feeding(&[
             (EnemyKind::Behemoth, Vec2::new(760.0, 600.0), 0.2),
             (EnemyKind::Behemoth, Vec2::new(600.0, 760.0), 1.0),
@@ -537,18 +585,23 @@ mod tests {
         }
         let tough: u32 = world.enemies[1].id;
         world.players[0].health = world.players[0].loadout.max_health();
-        world.open_maw(0);
         let (mut guarded, mut spared): (bool, bool) = (false, true);
-        for _ in 0..(MAW_TIME / DT) as usize + 2 {
+        for k in 0..(1.6 / DT) as usize {
             world.players[0].pos = Vec2::new(600.0, 600.0);
-            world.step(DT, &PlayerInput::default());
+            let held: PlayerInput = PlayerInput {
+                ability: k < (1.4 / DT) as usize,
+                ..PlayerInput::default()
+            };
+            world.step(DT, &held);
             let open: bool = world.players[0].maw > 0.0;
             guarded |= world.players[0].invulnerable > 0.0;
             spared &= !open || world.players[0].health == world.players[0].loadout.max_health();
         }
         assert!(world.enemies.iter().all(|e: &Enemy| e.id == tough));
         assert!(world.enemies[0].health < world.enemies[0].max_health);
+        let size: f32 = world.enemies[0].kind.stats().size;
+        assert!((world.enemies[0].pos - world.mouth(0)).length() < size);
         assert!(guarded && spared);
-        assert!(world.players[0].maw <= 0.0);
+        assert!(world.players[0].maw <= 0.0 && world.players[0].energy < 0.6);
     }
 }

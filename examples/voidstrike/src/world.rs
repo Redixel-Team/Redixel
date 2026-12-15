@@ -2287,7 +2287,7 @@ impl World {
 
         let faster: f32 = match self.players[pilot].loadout.ship {
             _ if !self.players[pilot].boosting => 1.0,
-            Ship::Chrono => 1.0,
+            Ship::Chrono | Ship::Lamprey => 1.0,
             Ship::Bulwark => GUARD_SPEED,
             _ => BOOST_SPEED,
         };
@@ -2627,7 +2627,7 @@ impl World {
     fn exhaust(&mut self, pilot: usize, dir: Vec2) {
         let player: &Player = &self.players[pilot];
         let jitter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
-        let dashing: bool = player.boosting && player.loadout.ship != Ship::Chrono;
+        let dashing: bool = player.boosting && !matches!(player.loadout.ship, Ship::Chrono | Ship::Lamprey);
         let (color, speed): (Rgb, f32) = if dashing {
             (self.players[pilot].loadout.ship.stats().color, 320.0)
         } else {
@@ -2661,9 +2661,9 @@ impl World {
                     self.warp(pilot, dir);
                 }
             }
-            Ship::Chrono => self.hold_ability(pilot, dt, held, dir),
-            Ship::Sentinel | Ship::Engineer | Ship::Lamprey if pressed => self.invoke(pilot),
-            Ship::Sentinel | Ship::Engineer | Ship::Lamprey => {}
+            Ship::Chrono | Ship::Lamprey => self.hold_ability(pilot, dt, held, dir),
+            Ship::Sentinel | Ship::Engineer if pressed => self.invoke(pilot),
+            Ship::Sentinel | Ship::Engineer => {}
         }
 
         if self
@@ -2687,6 +2687,7 @@ impl World {
             match self.players[pilot].loadout.ship {
                 Ship::Vanguard => self.start_boost(pilot, dir),
                 Ship::Chrono => self.open_field(pilot),
+                Ship::Lamprey => self.open_maw(pilot),
                 _ => {
                     self.fx
                         .spawn_ring(self.players[pilot].pos, GUARD_RADIUS * 1.5, self.ship_color(pilot));

@@ -1561,7 +1561,7 @@ fn draw_maws(world: &World, canvas: &mut Canvas) {
             continue;
         }
         let reach: f32 = world.maw_reach(pilot);
-        let opening: f32 = (player.maw * 6.0).min(1.0);
+        let opening: f32 = player.maw;
         canvas.blend(Blend::Additive);
         for i in 0..MOTES {
             let fall: f32 = (world.time * 1.4 + i as f32 * 0.137).fract();

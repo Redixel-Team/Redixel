@@ -1022,11 +1022,15 @@ impl Voidstrike {
                     set_small_interface(!small_interface());
                 }
                 5 => {
+                    let on: bool = ctx.fullscreen();
+                    ctx.set_fullscreen(!on);
+                }
+                6 => {
                     let on: bool = ctx.vsync();
                     ctx.set_vsync(!on);
                 }
-                6 if !ctx.vsync() => self.fps_limit = menu::turn_limit(self.fps_limit, pick.step),
-                6 => {}
+                7 if !ctx.vsync() => self.fps_limit = menu::turn_limit(self.fps_limit, pick.step),
+                7 => {}
                 _ if pick.pressed => return *under,
                 _ => {}
             }
@@ -1309,6 +1313,7 @@ impl Game for Voidstrike {
                 shake:     self.shake,
                 scanlines: self.scanlines,
                 small:     small_interface(),
+                full:      ctx.fullscreen(),
                 vsync:     ctx.vsync(),
                 limit:     self.fps_limit,
             },

@@ -488,7 +488,7 @@ pub fn draw_paused(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, voyage: Opt
     }
 }
 
-pub const OPTIONS_COUNT: usize = 8;
+pub const OPTIONS_COUNT: usize = 9;
 pub const OPTIONS_TOP: f32 = 270.0;
 
 /// The frame rates the options menu limits the game to, besides no limit at all.
@@ -516,6 +516,7 @@ pub struct OptionsView {
     pub shake:     bool,
     pub scanlines: bool,
     pub small:     bool,
+    pub full:      bool,
     pub vsync:     bool,
     pub limit:     Option<u32>,
 }
@@ -529,6 +530,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
         switch("SCREEN SHAKE", options.shake),
         switch("SCANLINES", options.scanlines),
         format!("HUD SIZE: {}", if options.small { "SMALL" } else { "NORMAL" }),
+        switch("FULLSCREEN", options.full),
         switch("VSYNC", options.vsync),
         match options.limit {
             _ if options.vsync => "FPS LIMIT: SCREEN".into(),
@@ -542,7 +544,7 @@ pub fn draw_options(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, options: &
     Headline::new("OPTIONS", 186.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
     let labels: [&str; OPTIONS_COUNT] = std::array::from_fn(|i: usize| items[i].as_str());
     draw_list(canvas, &labels, OPTIONS_TOP, menu.selected);
-    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 609.0, Style::Fine, DIM);
+    canvas.text_centered("A AND D, OR CLICK, TO CHANGE", MID, 636.0, Style::Fine, DIM);
 }
 
 /// Draws the ships to choose from around a carousel, the chosen one at the front

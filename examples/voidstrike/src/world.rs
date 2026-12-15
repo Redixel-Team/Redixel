@@ -1276,13 +1276,12 @@ impl World {
         self.cue(Cue::Heal);
     }
 
-    /// The map of a wave, in known space or in the sector of `voyage`, whose maps
-    /// all end at the same outline.
+    /// The map of a wave, in known space or in the sector of `voyage`.
     pub(crate) fn lay_arena(voyage: Option<&Voyage>, rng: &mut Rng) -> Arena {
         match voyage {
             Some(voyage) => {
-                let Sector { shape, seed, .. } = voyage.sector;
-                Arena::shaped(shape, Outline::random(shape, &mut Rng::new(seed)), rng)
+                let Sector { shape, .. } = voyage.sector;
+                Arena::shaped(shape, Outline::Full, rng)
             }
             None => Arena::random(rng),
         }

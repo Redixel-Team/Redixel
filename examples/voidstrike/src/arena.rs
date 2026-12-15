@@ -191,13 +191,11 @@ impl Arena {
     /// Makes up a map like those of known space.
     pub fn random(rng: &mut Rng) -> Self {
         let shape: Shape = Shape::ALL[rng.index(Shape::KNOWN)];
-        let outline: Outline = Outline::random(shape, rng);
-        Self::shaped(shape, outline, rng)
+        Self::shaped(shape, Outline::Full, rng)
     }
 
     /// Makes up a map of a certain shape that ends at `outline`. Every open cell
-    /// can be reached from every other, and none is at the end of a way one cell
-    /// wide that leads nowhere.
+    /// can be reached from every other.
     pub fn shaped(shape: Shape, outline: Outline, rng: &mut Rng) -> Self {
         let mut solid: Vec<bool> = vec![false; COLS * ROWS];
 
@@ -238,30 +236,7 @@ impl Arena {
             void:   Vec::new(),
         };
         let reach: FlowField = FlowField::new(&sketch, center());
-        let mut solid: Vec<bool> = reach.distance.iter().map(|d: &u32| *d == u32::MAX).collect();
-        Self::fill_dead_ends(&mut solid);
-        Self::from_cells(solid, void)
-    }
-
-    /// Fills in every way one cell wide that leads nowhere, from its far end back,
-    /// so nothing gets cornered at the end of one.
-    fn fill_dead_ends(solid: &mut [bool]) {
-        let mut ends: Vec<usize> = (0..COLS * ROWS).collect();
-        while let Some(cell) = ends.pop() {
-            if solid[cell] || Self::open_around(solid, cell).count() > 1 {
-                continue;
-            }
-            solid[cell] = true;
-            ends.extend(Self::open_around(solid, cell));
-        }
-    }
-
-    /// The open cells next to `cell`, across its sides.
-    fn open_around(solid: &[bool], cell: usize) -> impl Iterator<Item = usize> + '_ {
-        FlowField::neighbours((cell % COLS) as i32, (cell / COLS) as i32)
-            .into_iter()
-            .filter_map(|(col, row): (i32, i32)| Self::cell_index(col, row))
-            .filter(|next: &usize| !solid[*next])
+        Self::from_cells(reach.distance.iter().map(|d: &u32| *d == u32::MAX).collect(), void)
     }
 
     /// A map with exactly these walls, by column and row.
@@ -870,7 +845,7 @@ mod tests {
     }
 
     #[test]
-    fn every_shape_of_map_can_be_crossed_has_no_dead_end_and_is_unlike_the_others() {
+    fn every_shape_of_map_can_be_crossed_and_is_unlike_the_others() {
         for shape in Shape::ALL {
             let mut most: usize = 0;
             for seed in 0..200 {
@@ -882,10 +857,6 @@ mod tests {
                 for cell in arena.cells(false) {
                     let (col, row): (i32, i32) = Arena::cell_of(cell);
                     assert_ne!(flow.distance_at(col, row), u32::MAX, "{shape:?} {seed}");
-                }
-
-                for cell in (0..COLS * ROWS).filter(|cell: &usize| !arena.solid[*cell]) {
-                    assert!(Arena::open_around(&arena.solid, cell).count() > 1, "{shape:?} {seed} {cell}");
                 }
 
                 let walls: usize = rocky(&arena);

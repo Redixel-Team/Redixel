@@ -68,6 +68,9 @@ const KILL_MARK: f32 = 0.3;
 /// How far ahead of the ship a thumb on the right stick aims.
 const AIM_AHEAD: f32 = 300.0;
 
+/// How slow the music gets while time does, and how soon.
+const SLOW_MUSIC: (f32, f32) = (0.55, 0.3);
+
 /// How much a volume changes at a time.
 const VOLUME_STEP: f32 = 0.1;
 
@@ -267,6 +270,8 @@ pub struct Voidstrike {
     shake:      bool,
     scanlines:  bool,
     fps_limit:  Option<u32>,
+    slowed:     bool,
+    clocks:     render::Clocks,
     art:        Option<Art>,
     audio:      Option<Audio>,
     wheel_rest: f32,
@@ -293,6 +298,8 @@ impl Voidstrike {
             shake:      true,
             scanlines:  true,
             fps_limit:  None,
+            slowed:     false,
+            clocks:     render::Clocks::default(),
             art:        None,
             audio:      None,
             wheel_rest: 0.0,
@@ -401,6 +408,18 @@ impl Voidstrike {
             for cue in cues {
                 audio.play_cue(ctx, cue, variety);
             }
+        }
+    }
+
+    /// Drags the music down while this pilot's ship holds time back, and lets it
+    /// pick up again after.
+    fn bend_music(&mut self, ctx: &mut dyn GameContext<Action>) {
+        let player: &Player = &self.world.players[self.me];
+        let slowed: bool =
+            matches!(self.phase, Phase::Playing) && player.boosting && player.loadout.ship == Ship::Chrono;
+        if std::mem::replace(&mut self.slowed, slowed) != slowed {
+            let (speed, fade): (f32, f32) = if slowed { SLOW_MUSIC } else { (1.0, 0.5) };
+            ctx.set_music_speed(speed, fade);
         }
     }
 
@@ -1244,6 +1263,7 @@ impl Game for Voidstrike {
         self.kill_mark = (self.kill_mark - dt).max(0.0);
         self.world.players[self.me].charge_held &= ctx.input().held(Action::Charge) || matches!(phase, Phase::Playing);
         self.phase = self.advance(phase, ctx, dt);
+        self.bend_music(ctx);
         self.announce(before, ctx);
         if let Some(player) = self.world.players.get_mut(self.me) {
             let jolt: f32 = std::mem::take(&mut player.jolt);
@@ -1272,6 +1292,7 @@ impl Game for Voidstrike {
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
+        self.clocks.step(&self.world);
         let Some(art) = &self.art else { return };
 
         let world: &World = &self.world;
@@ -1303,7 +1324,7 @@ impl Game for Voidstrike {
         let aim: Option<Vec2> = self.read_input(ctx).aim;
         let on_target: bool = aim.is_some_and(|pos: Vec2| world.enemy_at(pos));
         let mut canvas: Canvas = Canvas::new(ctx, &art.font);
-        render::draw_world(world, &mut canvas, art, view, visible_size(surface), self.me);
+        render::draw_world(world, &mut canvas, (art, &self.clocks), view, visible_size(surface), self.me);
 
         hud::set_up_layers(&mut canvas, ui_camera(surface));
         hud::draw_hurt(&mut canvas, world, frame.bounds, self.me);

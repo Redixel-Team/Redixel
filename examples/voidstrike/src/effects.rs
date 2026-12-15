@@ -4,8 +4,9 @@ use redixel::prelude::{Color, Vec2};
 
 use crate::{
     art::{Art, Sprite},
-    common::{Rgb, from_angle, opaque},
+    common::{PIXEL, Rgb, from_angle, opaque},
     font::Style,
+    pace::Paces,
     ship::Ship,
     view::Canvas,
 };
@@ -31,6 +32,7 @@ struct Particle {
     color:    Color,
     size:     f32,
     fire:     bool,
+    keeps:    bool,
 }
 
 /// A chunk of whatever blew up, flying off and slowing down, with a short trail.
@@ -41,6 +43,7 @@ struct Debris {
     max_life: f32,
     color:    Color,
     size:     f32,
+    keeps:    bool,
 }
 
 /// A puff of smoke or dust, rising and spreading out as it thins, or, if it
@@ -54,6 +57,7 @@ struct Smoke {
     max_life: f32,
     color:    Color,
     glows:    bool,
+    keeps:    bool,
 }
 
 /// The light at the heart of an explosion, there and gone.
@@ -63,6 +67,7 @@ struct Flash {
     life:     f32,
     max_life: f32,
     color:    Color,
+    keeps:    bool,
 }
 
 /// A fading ghost of the ship left behind by boosting.
@@ -78,6 +83,7 @@ struct Ring {
     radius: f32,
     life:   f32,
     color:  Color,
+    keeps:  bool,
 }
 
 /// A flash of light between two points.
@@ -96,6 +102,7 @@ struct Wave {
     life:     f32,
     max_life: f32,
     color:    Rgb,
+    keeps:    bool,
 }
 
 /// Lightning come down from the sky onto `pos`, out of `top`, striking a few
@@ -150,6 +157,9 @@ const MOST_DEBRIS: usize = 160;
 const MOST_SMOKE: usize = 140;
 const MOST_WAVES: usize = 24;
 
+/// The color of the hour marks of a dial.
+const DIAL_GOLD: Rgb = (255, 206, 96);
+
 /// The colors fire goes through as it dies, from the hottest.
 const FIRE: [Rgb; 5] = [
     (255, 250, 220),
@@ -196,6 +206,19 @@ pub enum Burn {
     Meteor,
     Rift,
     Goo,
+}
+
+/// A piece of a dial blown apart, `length` long, tumbling away.
+struct Shard {
+    pos:      Vec2,
+    vel:      Vec2,
+    angle:    f32,
+    spin:     f32,
+    length:   f32,
+    life:     f32,
+    max_life: f32,
+    color:    Color,
+    keeps:    bool,
 }
 
 /// One of the bigger effects, as it crosses the network for another game to
@@ -255,6 +278,11 @@ pub enum Fx {
         color: Rgb,
         seed:  f32,
     },
+    Shatter {
+        pos:    [f32; 2],
+        radius: f32,
+        color:  Rgb,
+    },
     Spray {
         pos:   [f32; 2],
         back:  [f32; 2],
@@ -263,13 +291,20 @@ pub enum Fx {
     },
 }
 
+/// How close to a ship what is made keeps time with it.
+const OURS: f32 = 48.0;
+
 /// A self-contained cosmetic system — particles, after-images, shockwaves,
 /// beams, popups, and screen shake — with no knowledge of game logic. The game
 /// drives it. While `recorded`, it also notes down every [`Fx`] it is asked for.
 #[derive(Default)]
 pub struct Effects {
+    /// Where the ships are: what is made right by one keeps time with it in a
+    /// field, as the ships themselves do, and the rest slows down there.
+    pub ships:   Vec<Vec2>,
     particles:   Vec<Particle>,
     debris:      Vec<Debris>,
+    shards:      Vec<Shard>,
     smoke:       Vec<Smoke>,
     flashes:     Vec<Flash>,
     afterimages: Vec<Afterimage>,
@@ -348,6 +383,7 @@ impl Effects {
                     color,
                     seed,
                 } => self.spawn_explosion(at(pos), size, burn, color, seed),
+                Fx::Shatter { pos, radius, color } => self.spawn_shatter(at(pos), radius, color),
                 Fx::Spray { pos, back, color, seed } => self.spawn_spray(at(pos), at(back), color, seed),
             }
         }
@@ -375,6 +411,7 @@ impl Effects {
     /// Emits one particle.
     pub fn spawn_spark(&mut self, pos: Vec2, vel: Vec2, color: Rgb, life: f32, size: f32) {
         self.particles.push(Particle {
+            keeps: self.keeps_time(pos),
             pos,
             vel,
             life,
@@ -412,6 +449,7 @@ impl Effects {
             Burn::Goo => (lighter(color), darker(color), None),
         };
         self.flashes.push(Flash {
+            keeps: self.keeps_time(pos),
             pos,
             radius: 7.0 * scale,
             life: FLASH_LIFE * if size == Size::Huge { 2.0 } else { 1.0 },
@@ -429,6 +467,7 @@ impl Effects {
                 let life: f32 = 0.25 + 0.2 * roll();
                 let away: Vec2 = from_angle(roll() * TAU) * ((20.0 + 50.0 * roll()) * scale.sqrt());
                 self.smoke.push(Smoke {
+                    keeps: self.keeps_time(pos),
                     pos: pos + away * 0.25,
                     vel: away,
                     radius: (4.0 + 3.0 * roll()) * scale.powf(0.7),
@@ -449,6 +488,7 @@ impl Effects {
             let vel: Vec2 = from_angle(roll() * TAU) * ((reach + 110.0 * roll()) * scale.sqrt());
             let life: f32 = 0.35 + 0.25 * roll();
             self.particles.push(Particle {
+                keeps: self.keeps_time(pos),
                 pos,
                 vel,
                 life,
@@ -465,6 +505,7 @@ impl Effects {
         for _ in 0..size.pick([1, 3, 6, 12]) {
             let life: f32 = 0.5 + 0.4 * roll();
             self.debris.push(Debris {
+                keeps: self.keeps_time(pos),
                 pos,
                 vel: from_angle(roll() * TAU) * (160.0 + 140.0 * roll()) * scale.sqrt(),
                 life,
@@ -478,6 +519,7 @@ impl Effects {
                 let life: f32 = 0.8 + 0.6 * roll();
                 let away: Vec2 = from_angle(roll() * TAU) * (20.0 + 30.0 * roll()) * scale.sqrt();
                 self.smoke.push(Smoke {
+                    keeps: self.keeps_time(pos),
                     pos: pos + away * 0.2,
                     vel: away + Vec2::new(0.0, -18.0),
                     radius: (5.0 + 3.0 * roll()) * scale,
@@ -492,6 +534,59 @@ impl Effects {
         if size >= Size::Large {
             self.push_wave(pos, 40.0 * scale, 0.6, color);
         }
+    }
+
+    /// Blows a dial `radius` across at `pos` apart: its rim and its hour marks fly
+    /// off tumbling, its two hands whirl up, and light rushes out of every hour.
+    pub fn spawn_shatter(&mut self, pos: Vec2, radius: f32, color: Rgb) {
+        self.note(Fx::Shatter {
+            pos: [pos.x, pos.y],
+            radius,
+            color,
+        });
+        let seed: f32 = pos.x * 0.37 + pos.y * 0.71;
+        for k in 0..24 {
+            let angle: f32 = TAU * k as f32 / 24.0;
+            let (dir, own): (Vec2, f32) = (from_angle(angle), wobble(seed, k as f32));
+            let mark: bool = k % 2 == 0;
+            let life: f32 = 0.5 + 0.35 * own;
+            self.shards.push(Shard {
+                keeps: self.keeps_time(pos),
+                pos: pos + dir * (radius * if mark { 0.93 } else { 1.0 }),
+                vel: dir * (150.0 + 230.0 * own),
+                angle: if mark { angle } else { angle + FRAC_PI_2 },
+                spin: (own - 0.5) * 26.0,
+                length: radius * if mark { 0.12 } else { 0.24 },
+                life,
+                max_life: life,
+                color: if mark { opaque(DIAL_GOLD) } else { opaque(color) },
+            });
+            if mark {
+                self.spawn_spark(pos + dir * (radius * 0.2), dir * (radius * 4.4), DIAL_GOLD, 0.24, 6.0);
+            }
+        }
+        for (k, length) in [0.8, 0.5].into_iter().enumerate() {
+            self.shards.push(Shard {
+                keeps: self.keeps_time(pos),
+                pos,
+                vel: Vec2::new((wobble(seed, 50.0 + k as f32) - 0.5) * 160.0, -120.0),
+                angle: wobble(seed, 60.0 + k as f32) * TAU,
+                spin: if k == 0 { 19.0 } else { -14.0 },
+                length: radius * length,
+                life: 0.7,
+                max_life: 0.7,
+                color: Color::WHITE,
+            });
+        }
+        self.flashes.push(Flash {
+            keeps: self.keeps_time(pos),
+            pos,
+            radius: radius * 0.55,
+            life: 0.09,
+            max_life: 0.09,
+            color: opaque(lighter(color)),
+        });
+        self.glare = self.glare.max(0.05);
     }
 
     /// Has a shot that hit something solid at `pos` throw sparks and grit back
@@ -564,6 +659,7 @@ impl Effects {
             color,
         });
         self.rings.push(Ring {
+            keeps: self.keeps_time(pos),
             pos,
             radius,
             life: RING_LIFE,
@@ -585,6 +681,7 @@ impl Effects {
             color: opaque(color),
         });
         self.flashes.push(Flash {
+            keeps:    self.keeps_time(to),
             pos:      to,
             radius:   10.0,
             life:     FLASH_LIFE,
@@ -621,6 +718,7 @@ impl Effects {
             (radius, life)
         };
         self.waves.push(Wave {
+            keeps: self.keeps_time(pos),
             pos,
             radius,
             life,
@@ -636,6 +734,7 @@ impl Effects {
             let angle: f32 = (i as f32 + wobble(radius, i as f32)) / grit as f32 * TAU;
             let speed: f32 = radius * (2.4 + wobble(radius, i as f32 + 40.0)) / life.max(0.1) * 0.55;
             self.debris.push(Debris {
+                keeps: self.keeps_time(pos),
                 pos,
                 vel: from_angle(angle) * speed,
                 life: life * 0.9,
@@ -666,6 +765,7 @@ impl Effects {
         self.glare = self.glare.max(0.07);
         self.shake = self.shake.max(11.0);
         self.flashes.push(Flash {
+            keeps: self.keeps_time(pos),
             pos,
             radius: 20.0,
             life: 0.08,
@@ -719,11 +819,19 @@ impl Effects {
     }
 
     /// Advances and expires every effect, and decays screen shake, by `dt`.
-    pub fn update(&mut self, dt: f32) {
+    /// Whether what is made at `pos` keeps time with a ship, being made right by one.
+    fn keeps_time(&self, pos: Vec2) -> bool {
+        self.ships.iter().any(|ship: &Vec2| (*ship - pos).length() < OURS)
+    }
+
+    pub fn update(&mut self, dt: f32, paces: &Paces) {
         self.shake = (self.shake - dt * 25.0).max(0.0);
         self.glare = (self.glare - dt * 2.5).max(0.0);
+        let real: f32 = dt;
+        let slowed = |keeps: bool, pos: Vec2| -> f32 { if keeps { real } else { real * paces.at(pos) } };
 
         for p in &mut self.particles {
+            let dt: f32 = slowed(p.keeps, p.pos);
             p.pos += p.vel * dt;
             p.vel *= 1.0 - dt * 3.0;
             p.size *= 1.0 - dt * 2.0;
@@ -733,6 +841,7 @@ impl Effects {
         cap(&mut self.particles, MOST_PARTICLES);
 
         for d in &mut self.debris {
+            let dt: f32 = slowed(d.keeps, d.pos);
             d.pos += d.vel * dt;
             d.vel *= 1.0 - dt * 1.5;
             d.life -= dt;
@@ -740,7 +849,18 @@ impl Effects {
         self.debris.retain(|d: &Debris| d.life > 0.0);
         cap(&mut self.debris, MOST_DEBRIS);
 
+        for shard in &mut self.shards {
+            let dt: f32 = slowed(shard.keeps, shard.pos);
+            shard.pos += shard.vel * dt;
+            shard.vel *= 1.0 - dt * 3.0;
+            shard.angle += shard.spin * dt;
+            shard.life -= dt;
+        }
+        self.shards.retain(|s: &Shard| s.life > 0.0);
+        cap(&mut self.shards, MOST_DEBRIS);
+
         for puff in &mut self.smoke {
+            let dt: f32 = slowed(puff.keeps, puff.pos);
             puff.pos += puff.vel * dt;
             puff.vel *= 1.0 - dt * 1.2;
             puff.radius *= 1.0 + dt * puff.grow;
@@ -750,6 +870,7 @@ impl Effects {
         cap(&mut self.smoke, MOST_SMOKE);
 
         for flash in &mut self.flashes {
+            let dt: f32 = slowed(flash.keeps, flash.pos);
             flash.life -= dt;
         }
         self.flashes.retain(|f: &Flash| f.life > 0.0);
@@ -760,6 +881,7 @@ impl Effects {
         self.afterimages.retain(|a: &Afterimage| a.life > 0.0);
 
         for ring in &mut self.rings {
+            let dt: f32 = slowed(ring.keeps, ring.pos);
             ring.life -= dt;
         }
         self.rings.retain(|r: &Ring| r.life > 0.0);
@@ -770,6 +892,7 @@ impl Effects {
         self.beams.retain(|b: &Beam| b.life > 0.0);
 
         for wave in &mut self.waves {
+            let dt: f32 = slowed(wave.keeps, wave.pos);
             wave.life -= dt;
         }
         self.waves.retain(|w: &Wave| w.life > 0.0);
@@ -830,6 +953,12 @@ impl Effects {
             let alpha: f32 = (p.life / p.max_life).clamp(0.0, 1.0);
             let color: Color = if p.fire { cooled(alpha, p.color) } else { p.color };
             canvas.square(p.pos, p.size, color.with_alpha(alpha * 0.7));
+        }
+
+        for shard in &self.shards {
+            let left: f32 = (shard.life / shard.max_life * 1.6).min(1.0);
+            let half: Vec2 = from_angle(shard.angle) * (shard.length / 2.0);
+            canvas.line(shard.pos - half, shard.pos + half, 2.0 * PIXEL, shard.color.with_alpha(left));
         }
 
         for ring in &self.rings {
@@ -1052,13 +1181,29 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::{Device, DeviceKind};
+
+    #[test]
+    fn what_a_ship_makes_keeps_time_with_it_in_a_field_and_the_rest_slows() {
+        let mut fx: Effects = Effects::new();
+        fx.ships = vec![Vec2::ZERO];
+        fx.spawn_spark(Vec2::ZERO, Vec2::Y * 100.0, (255, 255, 255), 1.0, 4.0);
+        fx.spawn_spark(Vec2::X * 120.0, Vec2::Y * 100.0, (255, 255, 255), 1.0, 4.0);
+        fx.spawn_spark(Vec2::X * 900.0, Vec2::Y * 100.0, (255, 255, 255), 1.0, 4.0);
+        let field: Device = Device::new(DeviceKind::Field, (Vec2::ZERO, 0.0), (300.0, 3.0), 0);
+        fx.update(0.1, &Paces::of(&[field]));
+
+        let moved: Vec<f32> = fx.particles.iter().map(|p: &Particle| p.pos.y).collect();
+        assert_eq!(moved[0], moved[2]);
+        assert!(moved[1] < moved[0] * 0.5);
+    }
 
     #[test]
     fn explosions_never_pile_up_past_what_a_phone_can_draw() {
         let mut fx: Effects = Effects::new();
         for i in 0..400 {
             fx.spawn_explosion(Vec2::splat(i as f32), Size::Huge, Burn::Fire, (255, 0, 0), i as f32);
-            fx.update(0.001);
+            fx.update(0.001, &Paces::default());
         }
         assert!(fx.particle_count() <= MOST_PARTICLES);
         assert!(fx.debris.len() <= MOST_DEBRIS && fx.smoke.len() <= MOST_SMOKE);
@@ -1089,7 +1234,7 @@ mod tests {
 
         for _ in 0..200 {
             guest.spawn_wave(Vec2::ZERO, 900.0, 1.0, (255, 255, 255));
-            guest.update(0.001);
+            guest.update(0.001, &Paces::default());
         }
         assert!(guest.waves.len() <= MOST_WAVES && guest.debris.len() <= MOST_DEBRIS);
     }
@@ -1114,7 +1259,7 @@ mod tests {
         guest.replay(recorded);
         assert_eq!(guest.strikes.len(), 1);
         assert_eq!(guest.particle_count(), host.particle_count());
-        guest.update(SKY_LIFE);
+        guest.update(SKY_LIFE, &Paces::default());
         assert!(guest.strikes.is_empty());
     }
 }

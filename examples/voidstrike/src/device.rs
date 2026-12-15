@@ -10,7 +10,7 @@ use crate::{
     enemy::Enemy,
     relic::Relic,
     ship::Ship,
-    upgrade::Upgrade,
+    upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
     world::{Blast, Cue, Player, World},
 };
@@ -19,17 +19,25 @@ use crate::{
 ///
 /// - `Dome`: no enemy shot gets into it.
 /// - `Turret`: fires at whatever is nearest.
-/// - `Field`: goes with its ship, and slows down the enemies and the shots in it.
+/// - `Field`: goes with its ship for as long as that holds it up, and slows time
+///   down in it.
+/// - `Debt`: notes the harm done to the enemies in it, to do it over again at once
+///   as it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeviceKind {
     Dome,
     Turret,
     Field,
+    Debt,
 }
 
 /// Something an ability set up, how far it reaches, how much longer it lasts and
 /// for how long it does in all, and whose it is. A turret also has how long until
-/// it fires and zaps again, and how many shots it fired.
+/// it fires and zaps again, and how many shots it fired. A field `stops` time if it
+/// all but does, and `held` is how long it has been held up. A debt has what it
+/// does besides, what each enemy in it owes, with the health it had last, what
+/// those that died in it did, what it all adds up to, and whether it came due
+/// once.
 pub struct Device {
     pub kind:   DeviceKind,
     pub pos:    Vec2,
@@ -41,6 +49,13 @@ pub struct Device {
     cooldown:   f32,
     zap:        f32,
     shots:      u32,
+    pub stops:  bool,
+    pub held:   f32,
+    power:      f32,
+    debts:      Vec<(u32, f32, f32)>,
+    lost:       f32,
+    pub owed:   f32,
+    pub again:  bool,
 }
 
 impl Device {
@@ -57,6 +72,13 @@ impl Device {
             cooldown: 0.0,
             zap: ZAP_EVERY,
             shots: 0,
+            stops: false,
+            held: 0.0,
+            power: 0.0,
+            debts: Vec::new(),
+            lost: 0.0,
+            owed: 0.0,
+            again: false,
         }
     }
 
@@ -69,7 +91,6 @@ impl Device {
 const DOME_COST: f32 = 0.6;
 const TURRET_COST: f32 = 0.65;
 const PULSE_COST: f32 = 0.5;
-const FIELD_COST: f32 = 0.6;
 
 /// How far a dome reaches and how long it stands, how quickly one that follows
 /// its ship does, how much harder a shot it sends back hits, and how much it
@@ -118,20 +139,28 @@ const PULSE_AGAIN: f32 = 0.6;
 const GORGED_TIME: f32 = 3.0;
 const PULSE_VENOM: f32 = 12.0;
 
-/// How far a field reaches and how long it lasts, how much of their speed shots
-/// in it lose, or all but lose, and what it ends with.
+/// How far a field reaches, how long a full bar of energy holds it up, what it
+/// ends with if it was held up for as long, and what part of that it does at
+/// least.
 const FIELD_REACH: f32 = 235.0;
 const FIELD_TIME: f32 = 3.0;
-const FIELD_DRAG: f32 = 0.65;
-const FIELD_STOP: f32 = 0.93;
-const FIELD_BLAST: f32 = 90.0;
+const FIELD_BLAST: f32 = 110.0;
+const FIELD_LEAST: f32 = 0.35;
 
-/// How long enemies stay slow after leaving what slows them.
+/// How far a debt of time reaches from a tap and how much more from a full charge,
+/// how long it runs, what share of the harm done it does again, how much that is
+/// besides, and how soon and how much of it comes around again if it does.
+const DEBT_REACH: (f32, f32) = (80.0, 60.0);
+const DEBT_TIME: f32 = 2.0;
+const DEBT_SHARE: f32 = 0.6;
+const DEBT_AGAIN: (f32, f32) = (0.5, 0.5);
+
+/// How long enemies stay slow after leaving a field of tar.
 const SLOWED: f32 = 0.25;
 
 /// How much longer each kill keeps a turret or a field going.
 const SPARED: f32 = 0.6;
-const HOUR_SPARED: f32 = 0.3;
+const HOUR_SPARED: f32 = 0.08;
 
 impl World {
     /// Uses the ability of a ship whose key was just pressed, if it has the
@@ -142,8 +171,7 @@ impl World {
             Ship::Sentinel => DOME_COST,
             Ship::Engineer => TURRET_COST,
             Ship::Lamprey => PULSE_COST,
-            Ship::Chrono => FIELD_COST,
-            Ship::Vanguard | Ship::Bulwark | Ship::Phantom => return,
+            Ship::Vanguard | Ship::Bulwark | Ship::Phantom | Ship::Chrono => return,
         };
         let player: &mut Player = &mut self.players[pilot];
         if player.energy < cost {
@@ -160,15 +188,33 @@ impl World {
                 }
             }
             Ship::Engineer => self.set_up(pilot, DeviceKind::Turret, (TURRET_REACH, TURRET_TIME)),
-            Ship::Sentinel => self.set_up(pilot, DeviceKind::Dome, (DOME_REACH, DOME_TIME)),
-            _ => {
-                self.set_up(pilot, DeviceKind::Field, (FIELD_REACH, FIELD_TIME));
-                if self.players[pilot].loadout.has(Upgrade::Rewind) {
-                    let lost: f32 = std::mem::take(&mut self.players[pilot].wound.0);
-                    self.heal(pilot, lost);
-                }
-            }
+            _ => self.set_up(pilot, DeviceKind::Dome, (DOME_REACH, DOME_TIME)),
         }
+    }
+
+    /// Has a chrono slow time down around it, for as long as it holds that up.
+    pub(crate) fn open_field(&mut self, pilot: usize) {
+        self.set_up(pilot, DeviceKind::Field, (FIELD_REACH, FIELD_TIME));
+        let loadout: &Loadout = &self.players[pilot].loadout;
+        let (stops, rewinds): (bool, bool) = (loadout.has(Upgrade::FullStop), loadout.has(Upgrade::Rewind));
+        if let Some(field) = self.devices.last_mut() {
+            field.stops = stops;
+        }
+        if rewinds {
+            let lost: f32 = std::mem::take(&mut self.players[pilot].wound.0);
+            self.heal(pilot, lost);
+        }
+    }
+
+    /// Opens a debt of time at `pos` for the ship `pilot`, from a shot charged that
+    /// much that does `power` besides.
+    pub(crate) fn open_debt(&mut self, pilot: usize, pos: Vec2, (charge, power): (f32, f32)) {
+        let reach: f32 = DEBT_REACH.0 + DEBT_REACH.1 * charge;
+        let mut debt: Device = Device::new(DeviceKind::Debt, (pos, 0.0), (reach, DEBT_TIME), pilot);
+        debt.power = power;
+        self.devices.push(debt);
+        self.fx.spawn_ring(pos, reach, WeaponType::Echo.color());
+        self.cue(Cue::Guard);
     }
 
     /// Sets up what an ability does where the ship is, in place of the oldest of
@@ -295,13 +341,13 @@ impl World {
         let player: &Player = &self.players[pilot];
         let (parts, hours): (bool, bool) =
             (player.loadout.holds(Relic::SpareParts), player.loadout.holds(Relic::HourHand));
-        for device in self.devices.iter_mut().filter(|d: &&mut Device| d.owner == pilot) {
-            let more: f32 = match device.kind {
-                DeviceKind::Turret if parts => SPARED,
-                DeviceKind::Field if hours => HOUR_SPARED,
-                _ => 0.0,
-            };
-            device.timer = (device.timer + more).min(device.life);
+        if hours && player.boosting {
+            let player: &mut Player = &mut self.players[pilot];
+            player.energy = (player.energy + HOUR_SPARED).min(1.0);
+        }
+        let own = |d: &&mut Device| -> bool { d.owner == pilot && d.kind == DeviceKind::Turret };
+        for turret in self.devices.iter_mut().filter(own).filter(|_: &&mut Device| parts) {
+            turret.timer = (turret.timer + SPARED).min(turret.life);
         }
     }
 
@@ -318,9 +364,13 @@ impl World {
                 DeviceKind::Dome => self.step_dome(device, dt),
                 DeviceKind::Turret => self.step_turret(device, dt),
                 DeviceKind::Field => self.step_field(device, dt),
+                DeviceKind::Debt => self.step_debt(device),
             }
             if device.timer <= 0.0 {
                 self.take_down(device);
+                if device.kind == DeviceKind::Debt {
+                    self.collect_debt(device);
+                }
             }
         }
         devices.retain(|d: &Device| d.timer > 0.0);
@@ -450,27 +500,87 @@ impl World {
         self.bullets.push(shot);
     }
 
-    /// Has a field go with its ship and slow down what is in it, shots by taking
-    /// back most of the way they are about to go.
+    /// Has a field go with its ship until that lets go of it.
     fn step_field(&mut self, field: &mut Device, dt: f32) {
         let owner: &Player = &self.players[field.owner];
-        if !owner.alive() {
+        if !owner.alive() || !owner.boosting {
             field.timer = 0.0;
             return;
         }
         field.pos = owner.pos;
-        let drag: f32 = if owner.loadout.has(Upgrade::FullStop) {
-            FIELD_STOP
-        } else {
-            FIELD_DRAG
-        };
-        for bullet in self.bullets.iter_mut().filter(|b: &&mut Bullet| !b.friendly) {
-            if field.covers(bullet.pos) {
-                bullet.pos -= bullet.vel * (drag * dt);
+        field.held += dt;
+        field.timer = (owner.energy * field.life).max(dt);
+    }
+
+    /// Notes what has been done to the enemies in a debt since it last looked.
+    fn step_debt(&mut self, debt: &mut Device) {
+        let mut debts: Vec<(u32, f32, f32)> = Vec::new();
+        for enemy in self.enemies.iter().filter(|e: &&Enemy| !e.illusion && !e.barrier) {
+            let touching: bool = (enemy.pos - debt.pos).length() < debt.reach + enemy.kind.stats().size / 2.0;
+            let before: Option<(u32, f32, f32)> =
+                debt.debts.iter().find(|d: &&(u32, f32, f32)| d.0 == enemy.id).copied();
+            let Some((_, health, owed)) = before.or(touching.then_some((enemy.id, enemy.health, 0.0))) else {
+                continue;
+            };
+            let done: f32 = if touching {
+                (health - enemy.health).max(0.0)
+            } else {
+                0.0
+            };
+            debts.push((enemy.id, enemy.health, owed + done));
+        }
+        let gone = |d: &&(u32, f32, f32)| -> bool { !self.enemies.iter().any(|e: &Enemy| e.id == d.0) };
+        let left: f32 = debt
+            .debts
+            .iter()
+            .filter(gone)
+            .map(|d: &(u32, f32, f32)| d.1.max(0.0) + d.2)
+            .sum();
+        debt.power += left * DEBT_SHARE / debts.len().max(1) as f32;
+        debt.debts = debts;
+        debt.lost += left;
+        let running: f32 = debt.debts.iter().map(|d: &(u32, f32, f32)| d.2).sum();
+        debt.owed = debt.lost + running;
+    }
+
+    /// Does what was done to each enemy in a debt to it over again, all at once,
+    /// and once more soon after if its ship's shots reverberate.
+    fn collect_debt(&mut self, debt: &mut Device) {
+        let (pilot, color): (usize, Rgb) = (debt.owner, WeaponType::Echo.color());
+        let mut dealt: f32 = 0.0;
+        for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
+            if (enemy.pos - debt.pos).length() > debt.reach + enemy.kind.stats().size / 2.0 {
+                continue;
+            }
+            let owed: f32 = debt
+                .debts
+                .iter()
+                .find(|d: &&(u32, f32, f32)| d.0 == enemy.id)
+                .map_or(0.0, |d: &(u32, f32, f32)| d.2);
+            let before: f32 = enemy.health.max(0.0);
+            if enemy.hurt(debt.power + owed * DEBT_SHARE, debt.pos) {
+                enemy.flash = 0.15;
+                enemy.slayer = pilot;
+                dealt += before - enemy.health.max(0.0);
             }
         }
-        for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| field.covers(e.pos)) {
-            enemy.chill = enemy.chill.max(SLOWED);
+        self.credit(pilot, Some(WeaponType::Echo), dealt);
+        if dealt > 0.0 {
+            self.fx
+                .spawn_popup(debt.pos - Vec2::Y * 30.0, format!("{:.0}", dealt), color);
+        }
+        self.fx.spawn_wave(debt.pos, debt.reach * 1.3, 0.5, color);
+        self.fx.spawn_shatter(debt.pos, debt.reach, color);
+        self.fx.add_shake(6.0);
+        self.cue(Cue::Explosion);
+        if self.players[pilot].loadout.has(Upgrade::Reverb) && !debt.again {
+            debt.again = true;
+            debt.timer = DEBT_AGAIN.0;
+            debt.life = DEBT_AGAIN.0;
+            debt.power *= DEBT_AGAIN.1;
+            for owed in &mut debt.debts {
+                owed.2 *= DEBT_AGAIN.1;
+            }
         }
     }
 
@@ -478,6 +588,7 @@ impl World {
     fn take_down(&mut self, device: &Device) {
         let (pilot, color): (usize, Rgb) = (device.owner, self.ship_color(device.owner));
         let owner: &Player = &self.players[pilot];
+        let ripe: f32 = (device.held / FIELD_TIME).min(1.0);
         let last: Option<(f32, f32)> = match device.kind {
             DeviceKind::Dome => owner
                 .loadout
@@ -487,11 +598,18 @@ impl World {
             DeviceKind::Field => owner
                 .loadout
                 .holds(Relic::Pendulum)
-                .then_some((device.reach, FIELD_BLAST)),
+                .then_some((device.reach, FIELD_BLAST * (FIELD_LEAST + (1.0 - FIELD_LEAST) * ripe))),
+            DeviceKind::Debt => return,
         };
+        if device.kind == DeviceKind::Field {
+            for k in 0..40 {
+                let angle: f32 = std::f32::consts::TAU * k as f32 / 40.0;
+                self.fx.spawn_inflow(device.pos, device.reach, angle, color);
+            }
+        }
         if device.kind == DeviceKind::Field && owner.loadout.has(Upgrade::Stopwatch) && owner.alive() {
             self.players[pilot].charge_rest = 0.0;
-            self.top_up(pilot, 0.5);
+            self.top_up(pilot, 0.5 * ripe);
         }
         match last {
             Some((radius, damage)) => self.blasts.push(Blast {
@@ -586,7 +704,6 @@ mod tests {
             (Ship::Sentinel, Some(DeviceKind::Dome)),
             (Ship::Engineer, Some(DeviceKind::Turret)),
             (Ship::Lamprey, None),
-            (Ship::Chrono, Some(DeviceKind::Field)),
         ] {
             let mut world: World = aboard(ship, &[], None);
             press(&mut world);
@@ -788,33 +905,51 @@ mod tests {
         assert!(world.players[0].health > 40.1);
     }
 
-    #[test]
-    fn a_field_slows_shots_and_enemies_and_goes_with_its_ship() {
-        let travelled = |upgrades: &[Upgrade], field: bool| -> f32 {
-            let mut world: World = aboard(Ship::Chrono, upgrades, None);
-            if field {
-                press(&mut world);
-            }
-            shot_at(&mut world, Vec2::X * 180.0);
-            let from: f32 = world.bullets[0].pos.x;
-            for _ in 0..20 {
-                world.step(DT, &PlayerInput::default());
-            }
-            from - world.bullets[0].pos.x
+    /// Holds a chrono's field up for that long.
+    fn hold(world: &mut World, seconds: f32) {
+        let held: PlayerInput = PlayerInput {
+            ability: true,
+            ..PlayerInput::default()
         };
-        let free: f32 = travelled(&[], false);
-        let slowed: f32 = travelled(&[], true);
-        assert!(slowed < free * 0.45, "{slowed} of {free}");
-        assert!(travelled(&[Upgrade::FullStop], true) < slowed * 0.4);
+        for _ in 0..(seconds / DT).round() as usize {
+            world.step(DT, &held);
+        }
+    }
 
+    #[test]
+    fn a_field_lasts_as_long_as_it_is_held_up_and_the_energy_does() {
+        let mut world: World = aboard(Ship::Chrono, &[], None);
+        hold(&mut world, 0.5);
+        assert_eq!(world.devices.len(), 1);
+        wait(&mut world, DT * 2.5);
+        assert!(world.devices.is_empty());
+
+        let lasting = |upgrades: &[Upgrade]| -> f32 {
+            let mut world: World = aboard(Ship::Chrono, upgrades, None);
+            let mut held: f32 = 0.0;
+            hold(&mut world, DT);
+            while !world.devices.is_empty() {
+                hold(&mut world, DT);
+                held += DT;
+            }
+            held
+        };
+        let usual: f32 = lasting(&[]);
+        assert!((2.7..3.3).contains(&usual), "{usual}");
+        assert!(lasting(&[Upgrade::LongHour]) > usual * 1.2);
+        assert!(aboard(Ship::Chrono, &[], None).players[0].loadout.device_scale().1 < 1.01);
+    }
+
+    #[test]
+    fn a_field_goes_with_its_ship_and_marks_who_lags_behind_in_it() {
         let mut world: World = aboard(Ship::Chrono, &[Upgrade::BorrowedTime, Upgrade::Paradox], None);
-        press(&mut world);
+        hold(&mut world, 0.1);
         assert!(world.device_haste(0) > 1.1);
         world.players[0].pos += Vec2::Y * 120.0;
         dummy(&mut world, Vec2::X * 100.0);
-        world.step(DT, &PlayerInput::default());
+        hold(&mut world, DT * 2.0);
         assert_eq!(world.devices[0].pos, world.players[0].pos);
-        assert!(world.enemies[0].chill > 0.0);
+        assert!(world.enemies[0].lag > 0.0 && world.enemies[0].chill == 0.0);
     }
 
     #[test]
@@ -825,38 +960,77 @@ mod tests {
         let full: f32 = world.players[0].health;
         assert!(world.hurt_player(0, 12.0));
         assert!(world.players[0].health < full);
-        world.players[0].energy = 1.0;
-        world.invoke(0);
+        world.open_field(0);
         assert!((world.players[0].health - full).abs() < 0.01);
 
-        let mut world: World = aboard(Ship::Chrono, &[Upgrade::Stopwatch], None);
-        press(&mut world);
-        wait(&mut world, FIELD_TIME + 0.1);
-        assert!(world.players[0].charge >= 0.5);
+        let charged = |seconds: f32| -> f32 {
+            let mut world: World = aboard(Ship::Chrono, &[Upgrade::Stopwatch], None);
+            hold(&mut world, seconds);
+            wait(&mut world, 0.1);
+            world.players[0].charge
+        };
+        assert!(charged(2.4) > 0.35 && charged(0.2) < 0.1);
 
-        let mut world: World = aboard(Ship::Chrono, &[], Some(Relic::Pendulum));
-        press(&mut world);
-        dummy(&mut world, Vec2::X * 150.0);
-        wait(&mut world, FIELD_TIME + 0.2);
-        assert!(lost(&world) >= FIELD_BLAST);
+        let blown = |seconds: f32| -> f32 {
+            let mut world: World = aboard(Ship::Chrono, &[], Some(Relic::Pendulum));
+            hold(&mut world, DT);
+            dummy(&mut world, Vec2::X * 150.0);
+            hold(&mut world, seconds);
+            wait(&mut world, 0.3);
+            lost(&world)
+        };
+        assert!(blown(2.4) > blown(0.2) * 1.5 && blown(0.2) >= FIELD_BLAST * FIELD_LEAST);
 
         let mut world: World = aboard(Ship::Chrono, &[], Some(Relic::HourHand));
-        press(&mut world);
-        wait(&mut world, 1.0);
-        let left: f32 = world.devices[0].timer;
+        hold(&mut world, 1.0);
+        let left: f32 = world.players[0].energy;
         world.spare_devices(0);
-        assert!(world.devices[0].timer > left + 0.2);
+        assert!(world.players[0].energy > left);
 
         let mut world: World = aboard(Ship::Chrono, &[], Some(Relic::DejaVu));
         world.players[0].charge = 1.0;
         world.release_charge(0);
-        let fired = |w: &World| -> usize { w.bullets.iter().filter(|b: &&Bullet| b.charged).count() };
+        let debts = |w: &World| -> usize {
+            let due = |d: &&Device| -> bool { d.kind == DeviceKind::Debt };
+            w.devices.iter().filter(due).count() + w.bullets.iter().filter(|b: &&Bullet| b.charged).count()
+        };
         wait(&mut world, 0.5);
-        let before: usize = fired(&world);
-        wait(&mut world, 0.3);
-        assert!(fired(&world) > before);
-        wait(&mut world, 3.0);
-        assert!(world.bullets.is_empty() && world.players[0].deja.is_none());
+        assert_eq!(debts(&world), 1);
+        wait(&mut world, 0.4);
+        assert_eq!(debts(&world), 2);
+        wait(&mut world, 5.0);
+        assert!(debts(&world) == 0 && world.players[0].deja.is_none());
+    }
+
+    #[test]
+    fn a_debt_does_again_a_share_of_what_was_done_in_it_and_twice_if_it_reverberates() {
+        let collected = |upgrades: &[Upgrade], harm: f32| -> f32 {
+            let mut world: World = aboard(Ship::Chrono, upgrades, None);
+            dummy(&mut world, Vec2::X * 200.0);
+            let pos: Vec2 = world.enemies[0].pos;
+            world.open_debt(0, pos, (1.0, 50.0));
+            wait(&mut world, 1.0);
+            world.enemies[0].health -= harm;
+            wait(&mut world, 2.5);
+            lost(&world) - harm
+        };
+        assert!((collected(&[], 0.0) - 50.0).abs() < 1.0);
+        let once: f32 = collected(&[], 300.0);
+        assert!((once - 50.0 - 300.0 * DEBT_SHARE).abs() < 2.0, "{once}");
+        assert!(collected(&[Upgrade::Reverb], 300.0) > once * 1.4);
+
+        let mut world: World = aboard(Ship::Chrono, &[], None);
+        dummy(&mut world, Vec2::X * 200.0);
+        dummy(&mut world, Vec2::X * 230.0);
+        let pos: Vec2 = world.enemies[0].pos;
+        world.open_debt(0, pos, (1.0, 0.0));
+        wait(&mut world, 0.5);
+        world.enemies[1].health = 100.0;
+        wait(&mut world, 0.5);
+        world.enemies.remove(1);
+        wait(&mut world, 1.5);
+        let heired: f32 = (1e6 - 100.0 + 100.0) * DEBT_SHARE;
+        assert!((lost(&world) - heired).abs() < heired * 0.01, "{}", lost(&world));
     }
 
     #[test]

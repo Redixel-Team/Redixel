@@ -186,6 +186,12 @@ impl Rng {
     }
 }
 
+pub fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
+    let line: Vec2 = to - from;
+    let along: f32 = ((pos - from).dot(line) / line.length_sq().max(1e-6)).clamp(0.0, 1.0);
+    (pos - (from + line * along)).length()
+}
+
 /// Overlap test between two axis-aligned squares given their centers and sizes.
 pub fn squares_overlap(center_a: Vec2, size_a: f32, center_b: Vec2, size_b: f32) -> bool {
     let gap: Vec2 = (center_a - center_b).abs();

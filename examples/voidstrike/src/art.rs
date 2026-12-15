@@ -816,6 +816,18 @@ const ORB: [&str; 7] = [
     png!("orb_17"),
 ];
 
+/// The hourglass a debt of time is thrown in, tumbling.
+const HOURGLASS: [&str; 8] = [
+    png!("fx_hourglass_0"),
+    png!("fx_hourglass_1"),
+    png!("fx_hourglass_2"),
+    png!("fx_hourglass_3"),
+    png!("fx_hourglass_4"),
+    png!("fx_hourglass_5"),
+    png!("fx_hourglass_6"),
+    png!("fx_hourglass_7"),
+];
+
 /// An asteroid, tumbling.
 const ASTEROID: [&str; 4] = [
     png!("asteroid_0"),
@@ -904,6 +916,7 @@ const AILMENTS: [&str; Ailment::ALL.len()] = [
     png!("ailment_chill"),
     png!("ailment_stun"),
     png!("ailment_venom"),
+    png!("ailment_lag"),
 ];
 
 /// What stands for each [`Perk`].
@@ -1234,6 +1247,7 @@ pub struct Art {
     ailments:       Vec<Sprite>,
     perks:          Vec<Sprite>,
     asteroid:       Vec<Sprite>,
+    hourglass:      Vec<Sprite>,
     ships:          Vec<Vec<Sprite>>,
     turret:         Vec<Sprite>,
     mini_missile:   Vec<Sprite>,
@@ -1317,6 +1331,7 @@ impl Art {
             ailments: AILMENTS.map(&mut one).into(),
             perks: PERKS.map(&mut one).into(),
             asteroid: ASTEROID.map(&mut one).into(),
+            hourglass: HOURGLASS.map(&mut one).into(),
         }
     }
 
@@ -1477,6 +1492,11 @@ impl Art {
         &self.portal[(time.max(0.0) * 16.0) as usize % PORTAL.len()]
     }
 
+    /// An hourglass tumbling with `time`.
+    pub fn hourglass(&self, time: f32) -> &Sprite {
+        &self.hourglass[(time.max(0.0) * 18.0) as usize % HOURGLASS.len()]
+    }
+
     /// An asteroid tumbling with `time`.
     pub fn asteroid(&self, time: f32) -> &Sprite {
         &self.asteroid[(time.max(0.0) * 12.0) as usize % ASTEROID.len()]
@@ -1539,7 +1559,7 @@ mod tests {
         let flat =
             |rows: &[&[&'static str]]| -> Vec<&'static str> { rows.iter().flat_map(|r| r.iter().copied()).collect() };
         let mut names: Vec<&str> = Vec::new();
-        names.extend(TURRET);
+        names.extend(TURRET.into_iter().chain(HOURGLASS));
         names.extend(SHIPS.iter().flatten().copied().chain(ENEMIES.iter().flatten().copied()));
         names.extend(
             SERPENT_HEAD

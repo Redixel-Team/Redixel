@@ -318,7 +318,7 @@ impl WeaponType {
             WeaponType::Cutter => "SUNBEAM",
             WeaponType::Welder => "TESLA STORM",
             WeaponType::Barb => "GREAT HARPOON",
-            WeaponType::Echo => "LAST HOUR",
+            WeaponType::Echo => "TIME DEBT",
         }
     }
 }

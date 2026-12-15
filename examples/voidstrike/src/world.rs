@@ -6,15 +6,14 @@ use crate::{
     arena::{Arena, CELL, FlowField, Outline, Shape, Slide, center},
     boss::{self, Attack, CLOUD_HIT, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, SHELL_FLIGHT, Shell, ZONE_RADIUS},
     common::{
-        AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_LENGTH, BEAM_WIDTH,
-        BLAST_RADIUS, BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR,
-        BURN_DAMAGE, BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE, CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX,
-        COMBO_WINDOW, DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, ENEMY_BULLET_SIZE, FINAL_WAVE,
-        FIRST_WEAPON_PICKUP, GUARD_RADIUS, GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE,
-        HURT_INVULNERABILITY, MENDER_HEAL, MENDER_RANGE, NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE,
-        RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL, SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA,
-        WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY, WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, from_angle,
-        squares_overlap,
+        AMBUSH_TIME, ASTEROID_DAMAGE, ASTEROID_INTERVAL, ASTEROID_WARNING, BEAM_DAMAGE, BEAM_WIDTH, BLAST_RADIUS,
+        BOOST_DELAY, BOOST_KICK, BOOST_MINIMUM, BOOST_SPEED, BOOST_START, BOSS_EVERY, BOSS_REPAIR, BURN_DAMAGE,
+        BURSTER_ENEMY_DAMAGE, BURSTER_PLAYER_DAMAGE, CHARGE_MINIMUM, COMBO_KILLS_PER_STEP, COMBO_MAX, COMBO_WINDOW,
+        DECOY_DAMAGE, DECOY_FUSE, DODGE_MINIMUM, DODGE_TIME, ENEMY_BULLET_SIZE, FINAL_WAVE, FIRST_WEAPON_PICKUP,
+        GUARD_RADIUS, GUARD_SPEED, HEAL_AMOUNT, HEAL_DROP_CHANCE, HEAL_PICKUP_LIFE, HURT_INVULNERABILITY, MENDER_HEAL,
+        MENDER_RANGE, NOVA_DAMAGE, PHASE_SHIFT_TIME, PICKUP_SIZE, PLAYER_SIZE, RAM_DAMAGE, Rgb, Rng, SPAWN_INTERVAL,
+        SPAWN_MAX_DISTANCE, SPAWN_MIN_DISTANCE, SPAWN_WARNING, SWARM_EXTRA, WARP_DISTANCE, WARP_TIME, WAVE_CLEAR_DELAY,
+        WEAPON_PICKUP_INTERVAL, WEAPON_PICKUP_LIFE, WORST_HIT, distance_to_segment, from_angle, squares_overlap,
     },
     deck::{self, Card, Tier},
     device::Device,
@@ -23,6 +22,7 @@ use crate::{
         ELITE_SCORE, Enemy, EnemyKind, EnemyStats, Guard, Intent, MAX_EGGS, Mode, SEGMENT_SIZE, WaveEvent,
         elite_chance, ferocity, plan_wave, toughness,
     },
+    pace::{Late, OPENING, Paces},
     quirk::{Flaw, Quirk},
     relic::Relic,
     sector::{Mutation, Rule, Sector, Voyage},
@@ -217,12 +217,6 @@ fn boss_health(wild: bool, wave: u32, moves: usize) -> f32 {
     }
 }
 
-fn distance_to_segment(pos: Vec2, from: Vec2, to: Vec2) -> f32 {
-    let line: Vec2 = to - from;
-    let along: f32 = ((pos - from).dot(line) / line.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    (pos - (from + line * along)).length()
-}
-
 /// A boss's move that began or landed this step: the boss, where it was, where
 /// it aimed, and the move.
 type Move = (u32, Vec2, Vec2, Option<Attack>, Option<Attack>);
@@ -237,7 +231,7 @@ const AGONY: f32 = 3.0;
 const AGONY_BEAT: f32 = 0.11;
 
 /// The color of the dust a boss raises.
-const DUST: Rgb = (150, 147, 155);
+pub const DUST: Rgb = (150, 147, 155);
 
 /// How many sparks the shield over a safe spot throws off a wall of fire.
 const SHIELD_SPARKS: usize = 16;
@@ -445,6 +439,8 @@ pub struct Player {
     pub bite:           f32,
     pub gorged:         f32,
     pub deja:           Option<(f32, f32)>,
+    pub scorched:       f32,
+    pub sight:          f32,
     pub souls:          u32,
     pub stats:          Stats,
     passed:             (Vec<Card>, Vec<Relic>),
@@ -513,6 +509,8 @@ impl Player {
             bite:           0.0,
             gorged:         0.0,
             deja:           None,
+            scorched:       0.0,
+            sight:          0.0,
             souls:          0,
             stats:          Stats::default(),
             passed:         (Vec::new(), Vec::new()),
@@ -728,7 +726,8 @@ impl RunMode {
 /// blow, blowing up on their way out. `hurled` are the enemies a shield sent flying
 /// into the others: which, for how long yet, and by whose ship. `wings` are the
 /// copies that fly beside a ship for a while and fire along with it, `devices` what
-/// abilities set up, and `echoes` the shots about to fire again, and when.
+/// abilities set up, and `echoes` the shots about to fire again, and when. `late` is
+/// what blew up where time runs slow and has yet to open up, and when it will.
 pub struct World {
     pub arena:              Arena,
     pub players:            Vec<Player>,
@@ -742,6 +741,7 @@ pub struct World {
     pub wings:              Vec<Decoy>,
     pub devices:            Vec<Device>,
     pub(crate) echoes:      Vec<(f32, Bullet)>,
+    pub late:               Vec<(f32, Late)>,
     pub hazards:            Vec<Hazard>,
     pub mines:              Vec<Vec2>,
     pub hole:               Option<Vec2>,
@@ -842,6 +842,7 @@ impl World {
             wings: Vec::new(),
             devices: Vec::new(),
             echoes: Vec::new(),
+            late: Vec::new(),
             hazards: Vec::new(),
             mines: Vec::new(),
             hole: None,
@@ -1107,6 +1108,7 @@ impl World {
         self.wings.clear();
         self.devices.clear();
         self.echoes.clear();
+        self.late.clear();
         self.blasts.clear();
         self.hazards.clear();
         self.husks.clear();
@@ -1486,7 +1488,13 @@ impl World {
 
     /// Lets the visual effects play out without advancing the run.
     pub fn settle(&mut self, dt: f32) {
-        self.fx.update(dt);
+        self.fx.ships = self
+            .players
+            .iter()
+            .filter(|p: &&Player| p.alive())
+            .map(|p: &Player| p.pos)
+            .collect();
+        self.fx.update(dt, &self.paces());
         for player in &mut self.players {
             player.hurt = (player.hurt - dt * 2.5).max(0.0);
         }
@@ -1531,6 +1539,8 @@ impl World {
         self.step_wings(dt);
         self.step_echoes(dt);
         self.step_devices(dt);
+        self.step_late(dt);
+        self.step_bends(dt);
         self.step_rules(dt);
         self.step_hazards(dt);
         self.step_pickups(dt);
@@ -1715,8 +1725,9 @@ impl World {
             self.cue(Cue::Portal);
         }
 
+        let paces: Paces = self.paces();
         for portal in &mut self.portals {
-            portal.timer -= dt;
+            portal.timer -= dt * paces.at(portal.pos);
             if trail_due {
                 let angle: f32 = self.rng.unit() * TAU;
                 self.fx.spawn_inflow(portal.pos, 70.0, angle, portal.kind.stats().color);
@@ -1841,8 +1852,9 @@ impl World {
             });
         }
 
+        let paces: Paces = self.paces();
         for asteroid in &mut self.asteroids {
-            asteroid.timer -= dt;
+            asteroid.timer -= dt * paces.at(asteroid.pos);
             if trail_due {
                 let scatter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed());
                 let start: Vec2 = asteroid.in_flight() + Asteroid::TRAIL * 30.0 + scatter * 12.0;
@@ -1891,8 +1903,9 @@ impl World {
         };
         let inside = |pos: Vec2| -> bool { (pos - hole).length() < HOLE_CORE };
 
+        let paces: Paces = self.paces();
         for player in self.players.iter_mut().filter(|p: &&mut Player| p.alive()) {
-            let drawn: Vec2 = pull(player.pos) * dt;
+            let drawn: Vec2 = pull(player.pos) * (dt * paces.at_big(player.pos));
             player.pos = self.arena.slide(player.pos, PLAYER_SIZE, drawn).pos;
         }
         for enemy in &mut self.enemies {
@@ -1908,7 +1921,7 @@ impl World {
             } else {
                 (most / drawn.length().max(1.0)).min(1.0)
             };
-            enemy.shift(&self.arena, drawn * (eased * dt));
+            enemy.shift(&self.arena, drawn * (eased * dt * paces.at(enemy.pos)));
             if inside(enemy.pos) {
                 enemy.hurt(enemy.max_health * HOLE_GRIND * dt, hole);
             }
@@ -1919,7 +1932,7 @@ impl World {
         }
         for pilot in 0..self.players.len() {
             if inside(self.players[pilot].pos) {
-                self.hurt_player(pilot, HOLE_DAMAGE);
+                self.scorch(pilot, HOLE_DAMAGE, paces.at_big(self.players[pilot].pos));
             }
         }
     }
@@ -2007,8 +2020,9 @@ impl World {
     }
 
     fn step_hazards(&mut self, dt: f32) {
+        let paces: Paces = self.paces();
         for hazard in &mut self.hazards {
-            hazard.timer -= dt;
+            hazard.timer -= dt * paces.at(hazard.pos);
         }
 
         let due: Vec<Hazard> = self.hazards.extract_if(.., |h: &mut Hazard| h.timer <= 0.0).collect();
@@ -2207,6 +2221,7 @@ impl World {
         player.echo = (player.echo - dt).max(0.0);
         player.warped = (player.warped - dt).max(0.0);
         player.gorged = (player.gorged - dt).max(0.0);
+        player.scorched = (player.scorched - dt).max(0.0);
         player.wound.1 -= dt;
         if player.wound.1 <= 0.0 {
             player.wound.0 = 0.0;
@@ -2218,6 +2233,7 @@ impl World {
             && (aim - player.pos).length_sq() > 1.0
         {
             player.facing = (aim.y - player.pos.y).atan2(aim.x - player.pos.x);
+            player.sight = (aim - player.pos).length();
         }
 
         let dir: Vec2 = input.direction.normalise();
@@ -2229,6 +2245,7 @@ impl World {
 
         let faster: f32 = match self.players[pilot].loadout.ship {
             _ if !self.players[pilot].boosting => 1.0,
+            Ship::Chrono => 1.0,
             Ship::Bulwark => GUARD_SPEED,
             _ => BOOST_SPEED,
         };
@@ -2568,7 +2585,8 @@ impl World {
     fn exhaust(&mut self, pilot: usize, dir: Vec2) {
         let player: &Player = &self.players[pilot];
         let jitter: Vec2 = Vec2::new(self.rng.signed(), self.rng.signed()) * 50.0;
-        let (color, speed): (Rgb, f32) = if player.boosting {
+        let dashing: bool = player.boosting && player.loadout.ship != Ship::Chrono;
+        let (color, speed): (Rgb, f32) = if dashing {
             (self.players[pilot].loadout.ship.stats().color, 320.0)
         } else {
             (EXHAUST_COLOR, 160.0)
@@ -2576,7 +2594,7 @@ impl World {
         self.fx
             .spawn_spark(player.pos - dir * 18.0, -dir * speed + jitter, color, 0.3, 7.0);
 
-        if player.boosting {
+        if dashing {
             self.fx.spawn_afterimage(player.pos, player.facing);
         }
     }
@@ -2601,8 +2619,9 @@ impl World {
                     self.warp(pilot, dir);
                 }
             }
-            Ship::Sentinel | Ship::Engineer | Ship::Lamprey | Ship::Chrono if pressed => self.invoke(pilot),
-            Ship::Sentinel | Ship::Engineer | Ship::Lamprey | Ship::Chrono => {}
+            Ship::Chrono => self.hold_ability(pilot, dt, held, dir),
+            Ship::Sentinel | Ship::Engineer | Ship::Lamprey if pressed => self.invoke(pilot),
+            Ship::Sentinel | Ship::Engineer | Ship::Lamprey => {}
         }
 
         self.players[pilot].energy_delay -= dt;
@@ -2616,12 +2635,14 @@ impl World {
     fn hold_ability(&mut self, pilot: usize, dt: f32, wanted: bool, dir: Vec2) {
         if wanted && !self.players[pilot].boosting && self.players[pilot].energy >= BOOST_MINIMUM {
             self.players[pilot].boosting = true;
-            if self.players[pilot].loadout.ship == Ship::Vanguard {
-                self.start_boost(pilot, dir);
-            } else {
-                self.fx
-                    .spawn_ring(self.players[pilot].pos, GUARD_RADIUS * 1.5, self.ship_color(pilot));
-                self.cue(Cue::Guard);
+            match self.players[pilot].loadout.ship {
+                Ship::Vanguard => self.start_boost(pilot, dir),
+                Ship::Chrono => self.open_field(pilot),
+                _ => {
+                    self.fx
+                        .spawn_ring(self.players[pilot].pos, GUARD_RADIUS * 1.5, self.ship_color(pilot));
+                    self.cue(Cue::Guard);
+                }
             }
         }
 
@@ -3044,7 +3065,8 @@ impl World {
             .collect();
         let flying: Vec<bool> = self.players.iter().map(Player::alive).collect();
         let beacon: Option<Vec2> = self.beacon.as_ref().map(|b: &Beacon| b.pos);
-        let mut contact: Vec<f32> = vec![0.0; self.players.len()];
+        let mut contact: Vec<(f32, f32)> = vec![(0.0, 1.0); self.players.len()];
+        let paces: Paces = self.paces();
         let mut summons: Vec<EnemyKind> = Vec::new();
         let mut healers: Vec<Vec2> = Vec::new();
         let mut clutches: Vec<(Vec2, u32)> = Vec::new();
@@ -3068,7 +3090,9 @@ impl World {
                 .chain(beacon)
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
-            let intent: Intent = enemy.step(dt, target, &self.arena, &self.flow);
+            let pace: f32 = paces.around(enemy);
+            let intent: Intent = enemy.step(dt * pace, target, &self.arena, &self.flow);
+            enemy.linger(dt, &paces);
             summons.extend(intent.summons);
             sniped |= enemy.kind == EnemyKind::Gazer && !intent.shots.is_empty();
             shot |= !intent.shots.is_empty();
@@ -3145,10 +3169,10 @@ impl World {
                     .iter()
                     .any(|piece: &Vec2| squares_overlap(*piece, SEGMENT_SIZE, pos, PLAYER_SIZE));
                 if exposed && (body || squares_overlap(enemy.pos, stats.size, pos, PLAYER_SIZE)) {
-                    contact[pilot] = contact[pilot].max(stats.contact);
+                    contact[pilot] = worst(contact[pilot], (stats.contact, pace));
                 }
-                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos) {
-                    contact[pilot] = contact[pilot].max(BEAM_DAMAGE);
+                if flying[pilot] && enemy.beam_rest <= 0.0 && swept(enemy, pos, &paces) {
+                    contact[pilot] = worst(contact[pilot], (BEAM_DAMAGE, paces.at_big(pos)));
                 }
             }
         }
@@ -3192,8 +3216,8 @@ impl World {
         } else if shot {
             self.cue(Cue::EnemyShoot);
         }
-        for (pilot, damage) in contact.into_iter().enumerate() {
-            self.hurt_player(pilot, damage);
+        for (pilot, (damage, pace)) in contact.into_iter().enumerate() {
+            self.scorch(pilot, damage, pace);
         }
         for (pilot, dealt) in ailing {
             self.credit(pilot, None, dealt);
@@ -3281,7 +3305,11 @@ impl World {
     pub(crate) fn resolve_deaths(&mut self) {
         loop {
             while let Some(blast) = self.blasts.pop() {
-                self.explode(&blast);
+                if blast.player_damage > 0.0 && self.paces().at(blast.pos) < 1.0 {
+                    self.late.push((OPENING, Late::Blast(blast)));
+                } else {
+                    self.explode(&blast);
+                }
             }
 
             while let Some(index) = self.enemies.iter().position(|e: &Enemy| e.health <= 0.0) {
@@ -3347,7 +3375,7 @@ impl World {
     }
 
     /// Has a boss's move `attack` land, the boss `id` being at `pos`.
-    fn land_move(&mut self, id: u32, pos: Vec2, attack: Attack) {
+    pub(crate) fn land_move(&mut self, id: u32, pos: Vec2, attack: Attack) {
         match attack {
             Attack::Miasma => {
                 let phase: u32 = self
@@ -3444,19 +3472,28 @@ impl World {
                 }
             }
             Attack::Slam => {
-                for pilot in 0..self.players.len() {
-                    if (self.players[pilot].pos - pos).length() < SLAM_RADIUS {
-                        self.hurt_player(pilot, SLAM_DAMAGE);
-                    }
+                if self.paces().at(pos) < 1.0 {
+                    self.late.push((OPENING, Late::Slam(pos)));
+                } else {
+                    self.slam(pos);
                 }
-                let (reach, life): (f32, f32) = SLAM_WAVE;
-                self.fx.spawn_wave(pos, SLAM_RADIUS * reach, life, DUST);
-                self.blow_up(pos, Size::Large, Burn::Dust, DUST);
-                self.fx.add_shake(24.0);
-                self.cue(Cue::Crash);
             }
             _ => {}
         }
+    }
+
+    /// Has a boss come down at `pos`, on whatever ship is there.
+    pub(crate) fn slam(&mut self, pos: Vec2) {
+        for pilot in 0..self.players.len() {
+            if (self.players[pilot].pos - pos).length() < SLAM_RADIUS {
+                self.hurt_player(pilot, SLAM_DAMAGE);
+            }
+        }
+        let (reach, life): (f32, f32) = SLAM_WAVE;
+        self.fx.spawn_wave(pos, SLAM_RADIUS * reach, life, DUST);
+        self.blow_up(pos, Size::Large, Burn::Dust, DUST);
+        self.fx.add_shake(24.0);
+        self.cue(Cue::Crash);
     }
 
     /// Raises a pillar a boss called up at `pos`, for a while.
@@ -3502,18 +3539,21 @@ impl World {
             })
             .map(|e: &Enemy| e.pos)
             .collect();
+        let paces: Paces = self.paces();
         for boss in pulling {
             for player in self.players.iter_mut().filter(|p: &&mut Player| p.alive()) {
                 let gap: Vec2 = boss - player.pos;
                 if gap.length() < PULL_REACH {
-                    let drawn: Vec2 = gap.normalise() * (PULL_SPEED * dt).min(gap.length());
+                    let speed: f32 = PULL_SPEED * paces.at_big(player.pos);
+                    let drawn: Vec2 = gap.normalise() * (speed * dt).min(gap.length());
                     player.pos = self.arena.slide(player.pos, PLAYER_SIZE, drawn).pos;
                 }
             }
         }
 
         for shell in &mut self.shells {
-            shell.left -= dt;
+            let over: Vec2 = shell.from.lerp(shell.to, shell.progress());
+            shell.left -= dt * paces.at(over);
         }
         let landed: Vec<Shell> = self.shells.extract_if(.., |s: &mut Shell| s.left <= 0.0).collect();
         for shell in landed {
@@ -3536,29 +3576,21 @@ impl World {
         for pilot in 0..self.players.len() {
             let ship: Vec2 = self.players[pilot].pos;
             if self.clouds.iter().any(|c: &Cloud| (c.pos - ship).length() < c.radius) {
-                self.hurt_player(pilot, CLOUD_HIT);
+                self.scorch(pilot, CLOUD_HIT, paces.at_big(ship));
             }
         }
 
         self.step_sweeps(dt);
-        let jets: Vec<(Vec2, Vec2)> = self
+        let jets: Vec<Vec<Vec2>> = self
             .enemies
             .iter()
-            .flat_map(|e: &Enemy| {
-                let length: f32 = e.cast.map_or(0.0, |c: Cast| c.jet_length());
-                e.jets()
-                    .into_iter()
-                    .map(move |(from, angle): (Vec2, f32)| (from, from + from_angle(angle) * length))
-            })
-            .filter(|&(from, to): &(Vec2, Vec2)| from != to)
+            .flat_map(|e: &Enemy| e.jet_paths(&paces))
+            .filter(|path: &Vec<Vec2>| path[0] != path[path.len() - 1])
             .collect();
         for pilot in 0..self.players.len() {
             let ship: Vec2 = self.players[pilot].pos;
-            if jets
-                .iter()
-                .any(|&(from, to): &(Vec2, Vec2)| distance_to_segment(ship, from, to) < JET_WIDTH)
-            {
-                self.hurt_player(pilot, JET_HIT);
+            if jets.iter().any(|path: &Vec<Vec2>| near_path(ship, path, JET_WIDTH)) {
+                self.scorch(pilot, JET_HIT, paces.at_big(ship));
             }
         }
         let charging: bool = self
@@ -3574,9 +3606,10 @@ impl World {
     /// Drives the walls of fire from cataclysms out across the map, burning each
     /// ship they pass over but for those in a safe spot.
     fn step_sweeps(&mut self, dt: f32) {
+        let paces: Paces = self.paces();
         let mut sweeps: Vec<(Vec2, f32)> = std::mem::take(&mut self.sweeps);
         for (from, reach) in &mut sweeps {
-            let next: f32 = *reach + SWEEP_SPEED * dt;
+            let next: f32 = *reach + SWEEP_SPEED * dt * paces.ring(*from, *reach);
             for pilot in 0..self.players.len() {
                 let ship: Vec2 = self.players[pilot].pos;
                 let passing: bool = (*reach..next).contains(&(ship - *from).length());
@@ -3694,7 +3727,7 @@ impl World {
         }
     }
 
-    fn explode(&mut self, blast: &Blast) {
+    pub(crate) fn explode(&mut self, blast: &Blast) {
         let mut blasted: f32 = 0.0;
         for enemy in &mut self.enemies {
             let reach: f32 = blast.radius + enemy.kind.stats().size / 2.0;
@@ -3954,14 +3987,25 @@ impl World {
     }
 }
 
+/// Of two things touching a ship, each with how hard it hurts and how fast time
+/// runs for it, the one that hurts more.
+fn worst(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    if b.0 > a.0 { b } else { a }
+}
+
 /// Whether one of `enemy`'s beams is on `pos`.
-fn swept(enemy: &Enemy, pos: Vec2) -> bool {
-    let gap: Vec2 = pos - enemy.pos;
-    enemy.beams().iter().any(|beam: &f32| {
-        let dir: Vec2 = from_angle(enemy.turn + beam);
-        let (along, across): (f32, f32) = (gap.dot(dir), gap.dot(Vec2::new(-dir.y, dir.x)));
-        (0.0..BEAM_LENGTH).contains(&along) && across.abs() < (BEAM_WIDTH + PLAYER_SIZE) / 2.0
-    })
+fn swept(enemy: &Enemy, pos: Vec2, paces: &Paces) -> bool {
+    let reach: f32 = (BEAM_WIDTH + PLAYER_SIZE) / 2.0;
+    enemy
+        .beam_paths(paces, 0.0)
+        .iter()
+        .any(|path: &Vec<Vec2>| near_path(pos, path, reach))
+}
+
+/// Whether `pos` is closer than `reach` to any piece of `path`.
+fn near_path(pos: Vec2, path: &[Vec2], reach: f32) -> bool {
+    path.windows(2)
+        .any(|piece: &[Vec2]| distance_to_segment(pos, piece[0], piece[1]) < reach)
 }
 
 #[cfg(test)]
@@ -6008,8 +6052,8 @@ pub mod tests {
         add_enemy(&mut world, EnemyKind::Warden, Vec2::new(900.0, 700.0));
         let boss: &Enemy = &world.enemies[0];
         let at = |angle: f32| -> Vec2 { boss.pos + from_angle(boss.turn + angle) * 400.0 };
-        assert!(swept(boss, at(std::f32::consts::PI)));
-        assert!(!swept(boss, at(0.0)) && !swept(boss, at(1.5)));
+        assert!(swept(boss, at(std::f32::consts::PI), &Paces::default()));
+        assert!(!swept(boss, at(0.0), &Paces::default()) && !swept(boss, at(1.5), &Paces::default()));
     }
 
     #[test]

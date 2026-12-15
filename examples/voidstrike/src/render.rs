@@ -14,11 +14,13 @@ use crate::{
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
     device::{Device, DeviceKind},
+    dial,
     effects::CREST_STEP,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
     font::Style,
     genesis::Weather,
     hud::{BADGE_CORNER, GOLD, GREEN, RED, draw_badge},
+    pace::Paces,
     relic::Relic,
     sector::Rule,
     ship::Ship,
@@ -107,7 +109,14 @@ const STEP_TIME: f32 = 0.2;
 /// Draws the map and everything on it, as seen through a `view` that shows
 /// `visible` of it. Lights share one run of additive draws under the ships and
 /// another over them.
-pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d, visible: Vec2, me: usize) {
+pub fn draw_world(
+    world: &World,
+    canvas: &mut Canvas,
+    (art, clocks): (&Art, &Clocks),
+    view: Camera2d,
+    visible: Vec2,
+    me: usize,
+) {
     let place: &Place = art.place(world.wave);
     draw_backdrop(canvas, art, place, view, visible);
 
@@ -129,20 +138,20 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
 
     if let Some(hole) = world.hole {
-        draw_hole(canvas, art, hole, world.time);
+        draw_hole(canvas, art, hole, (world.time, clocks));
     }
     for mine in &world.mines {
-        let lit: bool = (world.time * 1.5 + mine.x * 0.013).fract() < 0.4;
+        let lit: bool = (clocks.at(*mine, world.time) * 1.5 + mine.x * 0.013).fract() < 0.4;
         canvas.image(art.mine(lit), *mine, 1.0, Color::WHITE);
     }
 
     let dark: bool = world.ruled_by(Rule::Darkness);
     if !dark {
-        draw_lights(world, canvas, art, me);
+        draw_lights(world, canvas, (art, clocks), me);
     }
 
     for enemy in &world.enemies {
-        draw_enemy(world, canvas, art, enemy);
+        draw_enemy(world, canvas, art, (enemy, clocks));
     }
     for enemy in &world.enemies {
         draw_ailments(canvas, art, enemy);
@@ -151,10 +160,10 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         draw_bounty(canvas, art, quarry, world.time);
     }
     for husk in &world.husks {
-        draw_enemy(world, canvas, art, husk);
+        draw_enemy(world, canvas, art, (husk, clocks));
     }
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, world.time, 1.0);
+        draw_cloud(canvas, cloud, clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), 1.0);
     }
     for shell in &world.shells {
         draw_shell(canvas, shell);
@@ -184,11 +193,16 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         );
     }
     for asteroid in &world.asteroids {
-        canvas.image(art.asteroid(world.time), asteroid.in_flight(), 1.0, Color::WHITE);
+        canvas.image(
+            art.asteroid(clocks.at(asteroid.pos, world.time)),
+            asteroid.in_flight(),
+            1.0,
+            Color::WHITE,
+        );
     }
     world.fx.draw_matter(canvas);
     for cloud in &world.clouds {
-        draw_cloud(canvas, cloud, world.time, SMOG_OVER);
+        draw_cloud(canvas, cloud, clocks.of(Clocks::cloud(cloud)).unwrap_or(world.time), SMOG_OVER);
     }
     let murk: f32 = smothered(world, world.players[me].pos);
     if murk > 0.0 {
@@ -198,10 +212,13 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
     }
     if dark {
         draw_darkness(canvas, art, world.players[me].pos, view, visible);
-        draw_lights(world, canvas, art, me);
+        draw_lights(world, canvas, (art, clocks), me);
         draw_eyes(world, canvas);
     }
 
+    for glass in world.bullets.iter().filter(|b: &&Bullet| is_debt(b)) {
+        canvas.image(art.hourglass(world.time), glass.pos, 1.0, Color::WHITE);
+    }
     for bullet in world.bullets.iter().filter(|b: &&Bullet| is_missile(b)) {
         let sprite: &Sprite = if bullet.size < WeaponType::Missiles.stats().size {
             art.mini_missile(heading(bullet))
@@ -211,6 +228,7 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
         canvas.image(sprite, bullet.pos, 1.0, Color::WHITE);
     }
 
+    let paces: Paces = world.paces();
     canvas.blend(Blend::Additive);
     for pilot in 0..world.players.len() {
         draw_muzzle(world, canvas, art, pilot);
@@ -222,11 +240,14 @@ pub fn draw_world(world: &World, canvas: &mut Canvas, art: &Art, view: Camera2d,
             let glow: Color = opaque(bullet.color()).with_alpha(0.08 * core);
             draw_glow(canvas, art, bullet.pos, 0.3 + 0.08 * core, glow);
         }
+        if !bullet.friendly && paces.at(bullet.pos) < 1.0 {
+            draw_lag(canvas, art, bullet);
+        }
         draw_bullet(canvas, art, bullet, world.time);
     }
     draw_sweeps(world, canvas, art, (view, visible));
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
-        draw_jets(canvas, art, boss, world.time);
+        draw_jets(canvas, art, boss, (&paces, clocks.enemy(boss, world.time)));
     }
     draw_weather(canvas, place.weather, view, visible, world.time);
     if world.fx.glare() > 0.0 {
@@ -277,7 +298,7 @@ fn draw_cataclysm(world: &World, canvas: &mut Canvas, view: Camera2d, visible: V
 /// Draws the jets of plasma a boss spins, as its beams are: the way each will
 /// go blinking while it gives warning, then each a bright beam with a glow at
 /// its nozzle and where it ends.
-fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
+fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, (paces, time): (&Paces, f32)) {
     let Some(cast) = boss
         .cast
         .filter(|c: &Cast| matches!(c.attack, Attack::Spiral | Attack::Breath))
@@ -285,21 +306,16 @@ fn draw_jets(canvas: &mut Canvas, art: &Art, boss: &Enemy, time: f32) {
         return;
     };
     let color: Color = opaque(boss.kind.stats().color);
-    let length: f32 = cast.jet_length();
-    for (nozzle, angle) in boss.jets() {
-        let dir: Vec2 = from_angle(angle);
+    for ((nozzle, angle), path) in boss.jets().into_iter().zip(boss.jet_paths(paces)) {
         if !cast.active {
             let blink: f32 = if (time * 14.0).fract() < 0.5 { 0.25 } else { 0.6 };
-            canvas.line(nozzle, nozzle + dir * JET_LENGTH, PIXEL, color.with_alpha(blink));
+            canvas.line(nozzle, nozzle + from_angle(angle) * JET_LENGTH, PIXEL, color.with_alpha(blink));
             continue;
         }
-        let tip: Vec2 = nozzle + dir * length;
         let throb: f32 = 1.0 + 0.15 * (time * 30.0).sin();
-        canvas.line(nozzle, tip, BEAM_WIDTH * 2.0 * throb, color.with_alpha(0.35));
-        canvas.line(nozzle, tip, BEAM_WIDTH * throb, color);
-        canvas.line(nozzle, tip, BEAM_WIDTH * 0.4, Color::WHITE);
+        dial::draw_beam(canvas, &path, (BEAM_WIDTH * throb, color));
         draw_glow(canvas, art, nozzle, 0.8, color.with_alpha(0.7));
-        draw_glow(canvas, art, tip, 0.6, color.with_alpha(0.6));
+        draw_glow(canvas, art, path[path.len() - 1], 0.6, color.with_alpha(0.6));
     }
 }
 
@@ -553,7 +569,7 @@ fn draw_shell(canvas: &mut Canvas, shell: &Shell) {
 /// faster, reddens as it nears the edge, and slides over it to be swallowed a
 /// little at a time. It falls slowly as the boss gives warning and picks up
 /// smoothly as it pulls.
-fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy) {
+fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy, clocks: &Clocks) {
     let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
         return;
     };
@@ -561,8 +577,7 @@ fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy) {
     let fallen: f32 = pull_progress(cast.since_start(), cast.attack.timing().0);
     let (horizon, reach): (f32, f32) = PULL_SPAN;
     let (short, long): (f32, f32) = PULL_STRETCH;
-    let along =
-        |radius: f32, turn: f32| -> Vec2 { boss.pos + from_angle(turn + PULL_SPIRAL * (reach / radius).ln()) * radius };
+    let along = |radius: f32, turn: f32| -> Vec2 { pull_spot(boss.pos, radius, turn) };
 
     canvas.blend(Blend::Alpha);
     canvas.sized(&art.glow, boss.pos, reach * grown, Color::rgba(0.0, 0.0, 0.0, 0.5 * grown));
@@ -572,12 +587,9 @@ fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy) {
     let red: Color = opaque((200, 40, 30));
     let strength: f32 = 0.35 + 0.65 * grown;
     canvas.band(boss.pos, (horizon - PIXEL, horizon + PIXEL), hot.with_alpha(0.6 * grown));
-    let sink: f32 = horizon - long;
+    let own: &[f32] = clocks.motes_of(boss).unwrap_or(&[]);
     for i in 0..PULL_MOTES {
-        let scatter = |k: f32| -> f32 { ((i as f32 * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs() };
-        let turn: f32 = (i as f32 + scatter(1.0)) / PULL_MOTES as f32 * TAU + fallen * PULL_TURN;
-        let phase: f32 = (scatter(2.0) + fallen).fract();
-        let head: f32 = sink + (reach - sink) * (1.0 - phase * phase);
+        let (head, turn, phase): (f32, f32, f32) = mote(i, own.get(i).copied().unwrap_or(fallen));
         let close: f32 = (1.0 - (head - horizon) / (reach - horizon)).clamp(0.0, 1.0);
         let tail: f32 = (head + short + (long - short) * close * close).min(reach);
         let end: f32 = head.max(horizon);
@@ -604,6 +616,175 @@ fn draw_pull(canvas: &mut Canvas, art: &Art, boss: &Enemy) {
     }
 }
 
+/// What a thing is to the clocks: an enemy, a cloud of gas hanging on one, or
+/// whatever stays put where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Key {
+    Enemy(u32),
+    Cloud(u32),
+    Spot(i32, i32),
+}
+
+impl Key {
+    fn spot(pos: Vec2) -> Self {
+        Self::Spot(pos.x.round() as i32, pos.y.round() as i32)
+    }
+}
+
+/// How far what is drawn has come along, each thing only as fast as time runs
+/// where it is: the time each enemy and each thing that stays put goes by, how
+/// far each grain of dust falling into a boss's pull has fallen, and each speck
+/// a black hole draws in.
+#[derive(Default)]
+pub struct Clocks {
+    last:   f32,
+    own:    Vec<(Key, f32)>,
+    motes:  Vec<(u32, f32, Vec<f32>)>,
+    specks: Vec<f32>,
+}
+
+impl Clocks {
+    /// Moves every clock on by as far as the run has gone since last time.
+    pub fn step(&mut self, world: &World) {
+        let paces: Paces = world.paces();
+        let dt: f32 = (world.time - self.last).clamp(0.0, 1.0);
+        self.last = world.time;
+
+        let mut keys: Vec<(Key, f32)> = world
+            .enemies
+            .iter()
+            .chain(&world.husks)
+            .map(|e: &Enemy| (Key::Enemy(e.id), paces.around(e)))
+            .collect();
+        keys.extend(
+            world
+                .clouds
+                .iter()
+                .map(|c: &Cloud| (Self::cloud(c), paces.at_big(c.pos))),
+        );
+        let spots = world
+            .asteroids
+            .iter()
+            .map(|a: &Asteroid| a.pos)
+            .chain(world.mines.iter().copied())
+            .chain(world.hole);
+        keys.extend(spots.map(|pos: Vec2| (Key::spot(pos), paces.at(pos))));
+        self.own = keys
+            .into_iter()
+            .map(|(key, pace): (Key, f32)| {
+                let was: f32 = self.of(key).unwrap_or(world.time - dt);
+                (key, was + dt * pace)
+            })
+            .collect();
+
+        self.step_motes(world, &paces);
+        self.step_specks(world, &paces, dt);
+    }
+
+    fn cloud(cloud: &Cloud) -> Key {
+        if cloud.anchor == u32::MAX {
+            Key::spot(cloud.pos)
+        } else {
+            Key::Cloud(cloud.anchor)
+        }
+    }
+
+    fn of(&self, key: Key) -> Option<f32> {
+        self.own
+            .iter()
+            .find(|k: &&(Key, f32)| k.0 == key)
+            .map(|k: &(Key, f32)| k.1)
+    }
+
+    /// The time gone by for `enemy`, or for the run if it has no clock yet.
+    fn enemy(&self, enemy: &Enemy, time: f32) -> f32 {
+        self.of(Key::Enemy(enemy.id)).unwrap_or(time)
+    }
+
+    /// The time gone by at `pos`, for what stays put there.
+    fn at(&self, pos: Vec2, time: f32) -> f32 {
+        self.of(Key::spot(pos)).unwrap_or(time)
+    }
+
+    /// Moves every grain falling into a pull on by as far as its pull has gone.
+    fn step_motes(&mut self, world: &World, paces: &Paces) {
+        let mut next: Vec<(u32, f32, Vec<f32>)> = Vec::new();
+        for boss in &world.enemies {
+            let Some(cast) = boss.cast.filter(|c: &Cast| c.attack == Attack::Pull) else {
+                continue;
+            };
+            let fallen: f32 = pull_progress(cast.since_start(), cast.attack.timing().0);
+            let (last, mut own): (f32, Vec<f32>) =
+                match self.motes.iter().position(|m: &(u32, f32, Vec<f32>)| m.0 == boss.id) {
+                    Some(k) if self.motes[k].1 <= fallen => {
+                        let (_, last, own): (u32, f32, Vec<f32>) = self.motes.swap_remove(k);
+                        (last, own)
+                    }
+                    _ => (fallen, vec![fallen; PULL_MOTES]),
+                };
+            for (i, own) in own.iter_mut().enumerate() {
+                let (head, turn, _): (f32, f32, f32) = mote(i, *own);
+                *own += (fallen - last) * paces.at(pull_spot(boss.pos, head.max(PULL_SPAN.0), turn));
+            }
+            next.push((boss.id, fallen, own));
+        }
+        self.motes = next;
+    }
+
+    /// Moves every speck a black hole draws in on by `dt`.
+    fn step_specks(&mut self, world: &World, paces: &Paces, dt: f32) {
+        let Some(hole) = world.hole else {
+            self.specks.clear();
+            return;
+        };
+        if self.specks.len() != HOLE_SPECKS {
+            self.specks = vec![world.time * HOLE_FALL; HOLE_SPECKS];
+        }
+        for (i, own) in self.specks.iter_mut().enumerate() {
+            *own += dt * HOLE_FALL * paces.at(hole + speck(i, *own).0);
+        }
+    }
+
+    /// How far each grain falling into `boss` has come, if it is pulling.
+    fn motes_of(&self, boss: &Enemy) -> Option<&[f32]> {
+        self.motes
+            .iter()
+            .find(|m: &&(u32, f32, Vec<f32>)| m.0 == boss.id)
+            .map(|m: &(u32, f32, Vec<f32>)| m.2.as_slice())
+    }
+}
+
+/// How many specks a black hole draws in, how far from it they start, and how
+/// many times a second each one falls in.
+const HOLE_SPECKS: usize = 60;
+const HOLE_REACH: f32 = 380.0;
+const HOLE_FALL: f32 = 0.3;
+
+/// Where speck `i` falling into a black hole is, from the hole, `fallen` falls
+/// in, and how far through its fall.
+fn speck(i: usize, fallen: f32) -> (Vec2, f32) {
+    let own: f32 = i as f32 * 0.618;
+    let fallen: f32 = (fallen + own).fract();
+    let away: f32 = HOLE_CORE + HOLE_REACH * (1.0 - fallen).powi(2);
+    (from_angle(own * TAU * 5.0 + fallen * 4.5) * away, fallen)
+}
+
+/// Where grain `i` of a pull's dust is once it has come `fallen` falls: how far
+/// from the boss its head is, which way, and how far through its fall.
+fn mote(i: usize, fallen: f32) -> (f32, f32, f32) {
+    let scatter = |k: f32| -> f32 { ((i as f32 * 12.9898 + k * 78.233).sin() * 43_758.547).fract().abs() };
+    let (horizon, reach): (f32, f32) = PULL_SPAN;
+    let sink: f32 = horizon - PULL_STRETCH.1;
+    let turn: f32 = (i as f32 + scatter(1.0)) / PULL_MOTES as f32 * TAU + fallen * PULL_TURN;
+    let phase: f32 = (scatter(2.0) + fallen).fract();
+    (sink + (reach - sink) * (1.0 - phase * phase), turn, phase)
+}
+
+/// The spot on a pull's spiral `radius` from its middle, turned by `turn`.
+fn pull_spot(middle: Vec2, radius: f32, turn: f32) -> Vec2 {
+    middle + from_angle(turn + PULL_SPIRAL * (PULL_SPAN.1 / radius).ln()) * radius
+}
+
 /// How far dust falling into a boss's pull has come, in falls, `elapsed` into
 /// it: slowly through the warning `lead`, then picking up smoothly.
 fn pull_progress(elapsed: f32, lead: f32) -> f32 {
@@ -617,62 +798,49 @@ fn pull_progress(elapsed: f32, lead: f32) -> f32 {
     slow * elapsed + (fast - slow) * ramped
 }
 
-/// Draws a dome, a shell of light with facets running round it, or a field, a
-/// clock face whose hands go round as it runs out. Either flickers at the end.
-fn draw_device(world: &World, canvas: &mut Canvas, device: &Device) {
+/// Draws a dome, a shell of light with facets running round it, flickering as it
+/// ends.
+fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
     const FACETS: usize = 12;
 
     let time: f32 = world.time;
-    let ending: bool = device.timer < 0.8 && (time * 16.0).fract() < 0.5;
+    let ending: bool = dome.timer < 0.8 && (time * 16.0).fract() < 0.5;
     let strength: f32 = if ending { 0.35 } else { 1.0 };
-    let color: Color = opaque(world.ship_color(device.owner));
-    let at = |angle: f32, away: f32| -> Vec2 { device.pos + from_angle(angle) * (device.reach * away) };
-    let haze: f32 = if device.kind == DeviceKind::Dome { 0.03 } else { 0.01 };
-    canvas.disc(device.pos, device.reach, color.with_alpha(haze * strength));
-    canvas.ring(device.pos, device.reach, color.with_alpha(0.8 * strength));
-
-    let ticks = (0..FACETS).map(|i: usize| TAU * i as f32 / FACETS as f32);
-    if device.kind == DeviceKind::Dome {
-        canvas.ring(device.pos, device.reach * 0.93, color.with_alpha(0.25 * strength));
-        for angle in ticks.map(|a: f32| a + time * 0.25) {
-            let wave: f32 = 0.5 + 0.5 * (angle * 3.0 + time * 4.0).sin();
-            canvas.line(at(angle, 0.93), at(angle, 1.0), PIXEL, color.with_alpha(0.7 * strength));
-            canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
-        }
-        return;
-    }
-    for (i, angle) in ticks.enumerate() {
-        let inner: f32 = if i % 3 == 0 { 0.86 } else { 0.93 };
-        canvas.line(at(angle, inner), at(angle, 1.0), PIXEL, color.with_alpha(0.6 * strength));
-    }
-    let spent: f32 = 1.0 - (device.timer / device.life).clamp(0.0, 1.0);
-    for (turns, long, width) in [(1.0, 0.8, PIXEL), (1.0 / 12.0, 0.5, 2.0 * PIXEL)] {
-        let angle: f32 = -PI / 2.0 + TAU * spent * turns;
-        canvas.line(at(angle, 0.16), at(angle, long), width, color.with_alpha(0.3 * strength));
+    let color: Color = opaque(world.ship_color(dome.owner));
+    let at = |angle: f32, away: f32| -> Vec2 { dome.pos + from_angle(angle) * (dome.reach * away) };
+    canvas.disc(dome.pos, dome.reach, color.with_alpha(0.03 * strength));
+    canvas.ring(dome.pos, dome.reach, color.with_alpha(0.8 * strength));
+    canvas.ring(dome.pos, dome.reach * 0.93, color.with_alpha(0.25 * strength));
+    for i in 0..FACETS {
+        let angle: f32 = TAU * i as f32 / FACETS as f32 + time * 0.25;
+        let wave: f32 = 0.5 + 0.5 * (angle * 3.0 + time * 4.0).sin();
+        canvas.line(at(angle, 0.93), at(angle, 1.0), PIXEL, color.with_alpha(0.7 * strength));
+        canvas.square(at(angle + 0.13, 0.965), 2.0 * PIXEL, color.with_alpha(wave * strength));
     }
 }
 
 /// Draws the lights under the ships: warnings, explosions and auras.
-fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
+fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks), me: usize) {
     let ship: Ship = world.players[me].loadout.ship;
 
     canvas.blend(Blend::Additive);
-    draw_warnings(world, canvas, art);
+    draw_warnings(world, canvas, (art, clocks));
     world.fx.draw_lights(canvas, art, ship);
     for decoy in &world.decoys {
         let tint: Color = opaque(world.ship_color(me)).with_alpha(0.7);
         canvas.image(art.ship(ship, decoy.facing), decoy.pos, 1.0, tint);
     }
-    for device in world.devices.iter().filter(|d: &&Device| d.kind != DeviceKind::Turret) {
-        draw_device(world, canvas, device);
+    for dome in world.devices.iter().filter(|d: &&Device| d.kind == DeviceKind::Dome) {
+        draw_dome(world, canvas, dome);
     }
+    dial::draw_bent(world, canvas);
     for wing in &world.wings {
         let tint: Color = opaque(Ship::Vanguard.stats().color).with_alpha(0.8);
         canvas.image(art.ship(Ship::Vanguard, wing.facing), wing.pos, 1.0, tint);
     }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
-        draw_pull(canvas, art, boss);
+        draw_pull(canvas, art, boss, clocks);
     }
     draw_twins(world, canvas);
     for &(pos, life, _) in &world.embers {
@@ -689,23 +857,19 @@ fn draw_lights(world: &World, canvas: &mut Canvas, art: &Art, me: usize) {
     }
     for enemy in world.enemies.iter().filter(|e: &&Enemy| e.kind.is_boss()) {
         draw_wards(world, canvas, enemy);
-        draw_armor(canvas, enemy, world.time);
+        draw_armor(canvas, enemy, (&world.paces(), clocks.enemy(enemy, world.time)));
     }
     canvas.blend(Blend::Alpha);
 }
 
 /// Draws a black hole, and what it draws in from all around.
-fn draw_hole(canvas: &mut Canvas, art: &Art, hole: Vec2, time: f32) {
-    const SPECKS: usize = 60;
-    const REACH: f32 = 380.0;
-
+fn draw_hole(canvas: &mut Canvas, art: &Art, hole: Vec2, (time, clocks): (f32, &Clocks)) {
+    let time: f32 = clocks.at(hole, time);
     canvas.blend(Blend::Additive);
     canvas.halo(&art.glow, hole, GLOW_SIZE * 2.8, Color::rgba(0.4, 0.1, 0.9, 0.45), (time, 0.0));
-    for i in 0..SPECKS {
-        let own: f32 = i as f32 * 0.618;
-        let fallen: f32 = (time * 0.3 + own).fract();
-        let away: f32 = HOLE_CORE + REACH * (1.0 - fallen).powi(2);
-        let spot: Vec2 = from_angle(own * TAU * 5.0 + fallen * 4.5) * away;
+    for i in 0..HOLE_SPECKS {
+        let own: f32 = clocks.specks.get(i).copied().unwrap_or(time * HOLE_FALL);
+        let (spot, fallen): (Vec2, f32) = speck(i, own);
         canvas.square(hole + spot, 2.0 * PIXEL, Color::rgba(0.6, 0.3, 1.0, fallen));
     }
     canvas.blend(Blend::Alpha);
@@ -931,7 +1095,7 @@ fn draw_beyond(world: &World, canvas: &mut Canvas, ship: Vec2, view: Camera2d, v
 
 /// Draws what is about to happen: enemies coming through portals, asteroids
 /// falling, and gazers and rammers taking aim.
-fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
+fn draw_warnings(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks)) {
     for portal in &world.portals {
         let progress: f32 = 1.0 - portal.timer / SPAWN_WARNING;
         let color: Color = opaque(portal.kind.stats().color);
@@ -945,7 +1109,7 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
         let reach: f32 = BLAST_RADIUS * 0.8;
         canvas.ring(asteroid.pos, reach, Color::rgba(1.0, 0.3, 0.1, 0.6));
         canvas.ring(asteroid.pos, reach * left, Color::rgba(1.0, 0.6, 0.2, 0.9));
-        draw_asteroid_trail(canvas, art, asteroid, world.time);
+        draw_asteroid_trail(canvas, art, asteroid, clocks.at(asteroid.pos, world.time));
     }
 
     for hazard in &world.hazards {
@@ -974,7 +1138,7 @@ fn draw_warnings(world: &World, canvas: &mut Canvas, art: &Art) {
         let blink: f32 = if locked {
             0.85
         } else {
-            0.35 + 0.35 * (world.time * 16.0).sin().abs()
+            0.35 + 0.35 * (clocks.enemy(enemy, world.time) * 16.0).sin().abs()
         };
         let color: Color = if locked { opaque(RED) } else { Color::WHITE };
         let left: f32 = 1.0 - (cast.charge() / SLAM_LOCK).min(1.0);
@@ -1078,7 +1242,7 @@ fn draw_wards(world: &World, canvas: &mut Canvas, boss: &Enemy) {
 }
 
 /// Draws a boss's armor, with its gap, and the beams it sweeps the map with.
-fn draw_armor(canvas: &mut Canvas, boss: &Enemy, time: f32) {
+fn draw_armor(canvas: &mut Canvas, boss: &Enemy, (paces, time): (&Paces, f32)) {
     const PLATES: usize = 56;
 
     if boss.mirrored() {
@@ -1109,14 +1273,12 @@ fn draw_armor(canvas: &mut Canvas, boss: &Enemy, time: f32) {
         canvas.square(boss.pos + dir * radius, 6.0 * PIXEL, Color::WHITE);
     }
 
-    for beam in boss.beams() {
+    for (beam, path) in boss.beams().iter().zip(boss.beam_paths(paces, radius)) {
         let dir: Vec2 = from_angle(boss.turn + beam);
         let (from, to): (Vec2, Vec2) = (boss.pos + dir * radius, boss.pos + dir * BEAM_LENGTH);
         if boss.beam_rest <= 0.0 {
             let throb: f32 = 1.0 + 0.2 * (time * 30.0).sin();
-            canvas.line(from, to, BEAM_WIDTH * 2.0 * throb, opaque(HOSTILE_COLOR).with_alpha(0.35));
-            canvas.line(from, to, BEAM_WIDTH * throb, opaque(HOSTILE_COLOR));
-            canvas.line(from, to, BEAM_WIDTH * 0.4, Color::WHITE);
+            dial::draw_beam(canvas, &path, (BEAM_WIDTH * throb, opaque(HOSTILE_COLOR)));
         } else if boss.beam_rest < BEAM_WARNING && (time * 12.0).fract() < 0.5 {
             canvas.line(from, to, PIXEL, opaque(HOSTILE_COLOR).with_alpha(0.7));
         }
@@ -1156,7 +1318,8 @@ fn draw_pickup(world: &World, canvas: &mut Canvas, art: &Art, pickup: &Pickup) {
     }
 }
 
-fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
+fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, (enemy, clocks): (&Enemy, &Clocks)) {
+    let time: f32 = clocks.enemy(enemy, world.time);
     let stats: EnemyStats = enemy.kind.stats();
     let fuse_blink: bool = enemy
         .fuse
@@ -1175,10 +1338,12 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
     let sprite: &Sprite = if enemy.flash > 0.0 || fuse_blink || shift_blink {
         art.enemy_hit(enemy.kind)
     } else {
-        let stepping: bool = ((world.time / STEP_TIME) as u32 + enemy.id).is_multiple_of(2);
+        let stepping: bool = ((time / STEP_TIME) as u32 + enemy.id).is_multiple_of(2);
         art.enemy(enemy.kind, stepping)
     };
-    let tint: Color = if enemy.stun > 0.0 || enemy.chill > 0.0 {
+    let tint: Color = if enemy.lag > 0.0 {
+        Color::rgb(0.72, 0.68, 1.0)
+    } else if enemy.stun > 0.0 || enemy.chill > 0.0 {
         Color::rgb(0.4, 0.75, 1.0)
     } else if enemy.burn > 0.0 {
         Color::rgb(1.0, 0.6, 0.35)
@@ -1188,18 +1353,25 @@ fn draw_enemy(world: &World, canvas: &mut Canvas, art: &Art, enemy: &Enemy) {
         Color::WHITE
     };
     if enemy.kind == EnemyKind::Leviathan {
-        draw_body(canvas, art, enemy, world.time);
-        draw_serpent(canvas, art, enemy, world.time);
+        draw_body(canvas, art, enemy, time);
+        draw_serpent(canvas, art, enemy, time);
         return;
     }
-    let fading: bool = enemy.flickering() && (world.time * 14.0).fract() < 0.5;
+    let fading: bool = enemy.flickering() && (time * 14.0).fract() < 0.5;
     let tint: Color = if enemy.phased() {
-        tint.with_alpha(0.25 + 0.1 * (world.time * 3.0).sin())
+        tint.with_alpha(0.25 + 0.1 * (time * 3.0).sin())
     } else if fading {
         tint.with_alpha(0.55)
     } else {
         tint
     };
+    if enemy.lag > 0.0 {
+        for k in [3.0, 2.0, 1.0] {
+            let apart: Vec2 = enemy.vel * (0.07 * k) + Vec2::X * ((time * 9.0 + k).sin() * PIXEL);
+            let ghost: Color = Color::rgb(0.45, 0.35, 1.0).with_alpha(0.34 - 0.08 * k);
+            canvas.image(sprite, enemy.pos - apart, 1.0, ghost);
+        }
+    }
     match enemy.cast.filter(|_: &Cast| leaping) {
         Some(cast) => draw_leap(canvas, enemy, (sprite, tint), cast),
         None => canvas.image(sprite, enemy.pos + shiver, 1.0, tint),
@@ -1345,8 +1517,25 @@ fn heading(bullet: &Bullet) -> f32 {
     bullet.vel.y.atan2(bullet.vel.x)
 }
 
+/// Whether it is the hourglass a debt of time is thrown in.
+fn is_debt(bullet: &Bullet) -> bool {
+    bullet.friendly && bullet.charged && bullet.weapon == WeaponType::Echo
+}
+
 fn is_missile(bullet: &Bullet) -> bool {
     bullet.friendly && bullet.weapon == WeaponType::Missiles
+}
+
+/// Draws where an enemy shot held back by a field was a moment ago, a dim smear
+/// behind it that never looks like another shot.
+fn draw_lag(canvas: &mut Canvas, art: &Art, bullet: &Bullet) {
+    let smear: Color = opaque(bullet.color()).lerp(Color::rgb(0.4, 0.2, 1.0), 0.75);
+    let back: Vec2 = bullet.vel.normalise();
+    for k in 1..4 {
+        let pos: Vec2 = bullet.pos - back * (k as f32 * 8.0);
+        let scale: f32 = bullet.size / ENEMY_BULLET_SIZE * (0.42 - 0.07 * k as f32);
+        draw_glow(canvas, art, pos, scale, smear.with_alpha(0.5 - 0.12 * k as f32));
+    }
 }
 
 /// Draws the light a bullet gives off, which for most is all there is to it.
@@ -1354,6 +1543,11 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     let color: Color = opaque(bullet.color());
     let speed: f32 = bullet.vel.length();
     let dir: Vec2 = bullet.vel.normalise();
+    let time: f32 = if bullet.friendly {
+        time
+    } else {
+        bullet.max_life - bullet.life
+    };
     let pulse: f32 = (time * 14.0 + bullet.pos.x * 0.05).sin();
 
     if !bullet.friendly {
@@ -1395,6 +1589,15 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
         }
         WeaponType::Hammer if bullet.charged => draw_shockwave(canvas, art, bullet),
         WeaponType::Needle if bullet.charged => draw_blade(canvas, art, bullet, time),
+        _ if is_debt(bullet) => {
+            draw_glow(canvas, art, bullet.pos, 0.9, color.with_alpha(0.4));
+            for k in 1..6 {
+                let back: Vec2 = bullet.pos - dir * (k as f32 * 13.0);
+                let swing: f32 = (time * 18.0 - k as f32).sin() * 5.0;
+                let grain: Vec2 = back + Vec2::new(-dir.y, dir.x) * swing;
+                canvas.square(grain, PIXEL * 1.6, opaque(GOLD).with_alpha(1.0 - k as f32 / 6.0));
+            }
+        }
         WeaponType::Cutter if bullet.charged => {
             canvas.bolt(bullet.pos, dir, 330.0, bullet.size, color);
             canvas.bolt(bullet.pos, dir, 300.0, bullet.size * 0.4, Color::WHITE);
@@ -1440,12 +1643,17 @@ fn draw_bullet(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
             }
         }
         WeaponType::Echo => {
-            let side: Vec2 = Vec2::new(-dir.y, dir.x);
-            draw_glow(canvas, art, bullet.pos, 0.45, color.with_alpha(0.35));
-            for (back, reach, alpha) in [(0.0, 10.0, 1.0), (9.0, 8.0, 0.55), (18.0, 6.0, 0.25)] {
-                let middle: Vec2 = bullet.pos - dir * back;
-                for out in [side, -side] {
-                    canvas.line(middle, middle + out * reach - dir * 6.0, 2.0 * PIXEL, color.with_alpha(alpha));
+            draw_glow(canvas, art, bullet.pos, 0.3, color.with_alpha(0.3));
+            for (back, bow, alpha) in [(0.0, 12.0, 1.0), (12.0, 8.0, 0.4)] {
+                for k in -3..=3 {
+                    let turn: f32 = k as f32 * 0.36;
+                    let spot: Vec2 = bullet.pos - dir * (back + bow) + from_angle(heading(bullet) + turn) * bow;
+                    let tone: Color = if back > 0.0 {
+                        color
+                    } else {
+                        color.lerp(Color::WHITE, 0.6)
+                    };
+                    canvas.square(spot, PIXEL, tone.with_alpha(alpha * (1.0 - turn.abs() * 0.5)));
                 }
             }
         }
@@ -1582,5 +1790,61 @@ fn draw_fireball(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
         let angle: f32 = time * 11.0 + PI / 2.0 * i as f32;
         let ember: Vec2 = from_angle(angle) * (bullet.size * 0.8);
         canvas.square(bullet.pos + ember, 2.0 * PIXEL, Color::rgb(1.0, 0.7, 0.2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        device::{Device, DeviceKind},
+        enemy::EnemyKind,
+        world::tests::{add_enemy, empty_world},
+    };
+
+    #[test]
+    fn dust_falling_into_a_pull_slows_where_time_does_from_the_moment_it_does() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Overlord, Vec2::new(900.0, 600.0));
+        world.enemies.retain(|e: &Enemy| e.kind == EnemyKind::Overlord);
+        let boss: &mut Enemy = &mut world.enemies[0];
+        let mut cast: Cast = Cast::new(Attack::Pull, 0.0);
+        cast.left = 0.2;
+        boss.cast = Some(cast);
+        let mut motes: Clocks = Clocks::default();
+        motes.step(&world);
+        let start: Vec<f32> = motes.motes[0].2.clone();
+
+        let field: Device = Device::new(DeviceKind::Field, (Vec2::new(900.0, 300.0), 0.0), (250.0, 3.0), 0);
+        world.devices.push(field);
+        world.enemies[0].cast.as_mut().unwrap().left = 0.0;
+        motes.step(&world);
+        let gone: f32 = motes.motes[0].1 - start[0];
+        let moved: Vec<f32> = motes.motes[0]
+            .2
+            .iter()
+            .zip(&start)
+            .map(|(now, then): (&f32, &f32)| now - then)
+            .collect();
+        assert!(gone > 0.0);
+        assert!(moved.iter().any(|m: &f32| (m - gone).abs() < 1e-5));
+        assert!(moved.iter().any(|m: &f32| *m < gone * 0.5));
+    }
+
+    #[test]
+    fn what_is_drawn_in_a_field_goes_by_slower_and_the_rest_keeps_time() {
+        let mut world: World = empty_world();
+        add_enemy(&mut world, EnemyKind::Skitter, Vec2::new(300.0, 300.0));
+        add_enemy(&mut world, EnemyKind::Skitter, Vec2::new(1500.0, 900.0));
+        let (inside, outside): (Enemy, Enemy) = (world.enemies[0].clone(), world.enemies[1].clone());
+        let field: Device = Device::new(DeviceKind::Field, (inside.pos, 0.0), (200.0, 3.0), 0);
+        world.devices.push(field);
+        let mut clocks: Clocks = Clocks::default();
+        clocks.step(&world);
+        let start: f32 = world.time;
+        world.time += 0.5;
+        clocks.step(&world);
+        assert!((clocks.enemy(&outside, 0.0) - world.time).abs() < 1e-4);
+        assert!(clocks.enemy(&inside, 0.0) - start < 0.5 * 0.5);
     }
 }

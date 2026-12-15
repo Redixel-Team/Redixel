@@ -6,9 +6,10 @@ use crate::{
     arena::{Arena, FlowField, Slide},
     boss::{ATTACK_REST, Attack, Cast, FIRST_ATTACK},
     common::{
-        BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE, PACE_GROWTH,
-        PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
+        BEAM_LENGTH, BOSS_EVERY, DAMAGE_GROWTH, ENEMY_FIRE_RANGE, FINAL_WAVE, HEALTH_GROWTH, LATE_EXTRA, MAX_ALIVE,
+        PACE_GROWTH, PACE_LIMIT, Rgb, Rng, STUN_REST, STUN_TIME, SWARM_EXTRA, from_angle,
     },
+    pace::{Paces, catch_up},
 };
 
 /// How close a burster gets before lighting its fuse, and how long the fuse burns.
@@ -91,8 +92,8 @@ pub const SEGMENT_SIZE: f32 = 54.0;
 
 /// Which way a leviathan breathing `cast` points its head and its breath, as it
 /// sweeps from side to side.
-fn breath_angle(cast: &Cast) -> f32 {
-    cast.facing + BREATH_SWEEP * (cast.elapsed() * BREATH_RATE).sin()
+fn breath_angle(cast: &Cast, late: f32) -> f32 {
+    cast.facing + BREATH_SWEEP * ((cast.elapsed() - late) * BREATH_RATE).sin()
 }
 
 /// How far a leviathan weaves to each side of its way, and how fast.
@@ -551,20 +552,33 @@ pub fn elite_chance(wave: u32) -> f32 {
     ((wave + 1).saturating_sub(ELITE_WAVE) as f32 * ELITE_CHANCE).min(ELITE_LIMIT)
 }
 
-/// What a weapon can leave an enemy suffering from.
+/// How long an enemy still shows that it lagged behind after time catches up.
+const LAG_TIME: f32 = 0.45;
+
+/// What a weapon can leave an enemy suffering from, or time running slow for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ailment {
     Burn,
     Chill,
     Stun,
     Venom,
+    Lag,
 }
 
 impl Ailment {
-    pub const ALL: [Ailment; 4] = [Ailment::Burn, Ailment::Chill, Ailment::Stun, Ailment::Venom];
+    pub const ALL: [Ailment; 5] = [
+        Ailment::Burn,
+        Ailment::Chill,
+        Ailment::Stun,
+        Ailment::Venom,
+        Ailment::Lag,
+    ];
 }
 
 /// - `venom`, `venom_time`: the damage venom does each second, and for how long.
+/// - `lag`: for how long it still shows that time runs slow for it.
+/// - `bends`: how long the light of each of its beams, then of its jets, is held
+///   back at each piece of the way, by fields it goes through or went through.
 /// - `phase`: how far into the fight a boss is, from 1, and `shifting` how much
 ///   longer it is untouchable for, having just moved on to another. `broke` is
 ///   set as it does.
@@ -596,6 +610,8 @@ pub struct Enemy {
     pub stun:              f32,
     pub venom:             f32,
     pub venom_time:        f32,
+    pub lag:               f32,
+    pub bends:             Vec<Vec<f32>>,
     pub fuse:              Option<f32>,
     pub elite:             bool,
     pub mode:              Mode,
@@ -610,7 +626,7 @@ pub struct Enemy {
     pub beam_rest:         f32,
     pub deflect_rest:      f32,
     pace:                  f32,
-    strafe:                f32,
+    pub strafe:            f32,
     fire_timer:            f32,
     special_timer:         f32,
     summon_timer:          f32,
@@ -656,6 +672,8 @@ impl Enemy {
             stun: 0.0,
             venom: 0.0,
             venom_time: 0.0,
+            lag: 0.0,
+            bends: Vec::new(),
             fuse: (kind == EnemyKind::Egg).then_some(HATCH_TIME),
             elite: false,
             slayer: 0,
@@ -893,20 +911,96 @@ impl Enemy {
     /// Where the jets of plasma of a boss spinning them come out and point:
     /// one more for each phase, from two up, turning together.
     pub fn jets(&self) -> Vec<(Vec2, f32)> {
-        if let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Breath) {
-            let sweep: f32 = breath_angle(&cast);
-            return vec![(self.pos + from_angle(sweep) * (self.kind.stats().size * 0.45), sweep)];
-        }
-        let Some(cast) = self.cast.filter(|c: &Cast| c.attack == Attack::Spiral) else {
-            return Vec::new();
-        };
-        let arms: u32 = 1 + self.phase.clamp(1, 3);
-        let spin: f32 = cast.facing + crate::boss::JET_SPIN * cast.elapsed();
-        (0..arms)
-            .map(|i: u32| {
-                let angle: f32 = spin + TAU * i as f32 / arms as f32;
+        (0..self.jet_count())
+            .map(|i: usize| {
+                let angle: f32 = self.jet_angle(i, 0.0);
                 (self.pos + from_angle(angle) * (self.kind.stats().size * 0.45), angle)
             })
+            .collect()
+    }
+
+    fn jet_count(&self) -> usize {
+        match self.cast.map(|c: Cast| c.attack) {
+            Some(Attack::Breath) => 1,
+            Some(Attack::Spiral) => 1 + self.phase.clamp(1, 3) as usize,
+            _ => 0,
+        }
+    }
+
+    /// Where its jet `i` pointed `late` seconds ago.
+    fn jet_angle(&self, i: usize, late: f32) -> f32 {
+        match self.cast {
+            Some(cast) if cast.attack == Attack::Breath => breath_angle(&cast, late),
+            Some(cast) => {
+                let spin: f32 = cast.facing + crate::boss::JET_SPIN * (cast.elapsed() - late);
+                spin + TAU * i as f32 / self.jet_count() as f32
+            }
+            None => 0.0,
+        }
+    }
+
+    /// The way each of its jets goes, bent where it goes through a field.
+    pub fn jet_paths(&self, paces: &Paces) -> Vec<Vec<Vec2>> {
+        let beams: usize = self.beams().len();
+        (0..self.jet_count())
+            .map(|i: usize| self.line_path(paces, beams + i, 0.0))
+            .collect()
+    }
+
+    /// Where its line `k`, of its beams and then its jets, comes out and how far
+    /// it reaches.
+    fn line(&self, k: usize) -> (Vec2, f32) {
+        let beams: usize = self.beams().len();
+        if k < beams {
+            return (self.pos, BEAM_LENGTH);
+        }
+        let length: f32 = self.cast.map_or(0.0, |c: Cast| c.jet_length());
+        (self.jets()[k - beams].0, length)
+    }
+
+    /// Where its line `k` pointed `late` seconds ago, time running at `pace` for it.
+    fn line_angle(&self, k: usize, late: f32, pace: f32) -> f32 {
+        let beams: &[f32] = self.beams();
+        match beams.get(k) {
+            Some(beam) => self.turn + beam - self.beam_spin() * pace * late,
+            None => self.jet_angle(k - beams.len(), late * pace),
+        }
+    }
+
+    /// The way its line `k` goes from `start` away out to its end.
+    fn line_path(&self, paces: &Paces, k: usize, start: f32) -> Vec<Vec2> {
+        let ((from, length), pace): ((Vec2, f32), f32) = (self.line(k), paces.around(self));
+        let kept: &[f32] = self.bends.get(k).map_or(&[], |b: &Vec<f32>| b.as_slice());
+        Paces::path(from, (start, length), |late: f32| self.line_angle(k, late, pace), kept)
+    }
+
+    /// Bends each of its beams and jets as far as the fields they go through hold
+    /// their light back, and lets them straighten out again no faster than it
+    /// catches up.
+    pub fn step_bends(&mut self, paces: &Paces, dt: f32) {
+        let (lines, pace): (usize, f32) = (self.beams().len() + self.jet_count(), paces.around(self));
+        self.bends.resize(lines, Vec::new());
+        for k in 0..lines {
+            let (from, length): (Vec2, f32) = self.line(k);
+            let now: Vec<f32> =
+                paces.lateness(from, length, |late: f32| self.line_angle(k, late, pace), &self.bends[k]);
+            catch_up(&mut self.bends[k], &now, dt);
+        }
+    }
+
+    /// How fast its beams turn, in radians a second.
+    pub fn beam_spin(&self) -> f32 {
+        if !self.armored() || self.stun > 0.0 || self.shifting > 0.0 || self.dizzy > 0.0 {
+            return 0.0;
+        }
+        self.strafe * ARMOR_SPIN * (0.75 + 0.25 * self.phase as f32)
+    }
+
+    /// The way each of its beams goes from `start` away out to its end, bent where
+    /// it goes through a field.
+    pub fn beam_paths(&self, paces: &Paces, start: f32) -> Vec<Vec<Vec2>> {
+        (0..self.beams().len())
+            .map(|k: usize| self.line_path(paces, k, start))
             .collect()
     }
 
@@ -930,7 +1024,7 @@ impl Enemy {
 
     /// What it is suffering from, and for how many more seconds.
     pub fn ailments(&self) -> impl Iterator<Item = (Ailment, f32)> {
-        [self.burn, self.chill, self.stun, self.venom_time]
+        [self.burn, self.chill, self.stun, self.venom_time, self.lag]
             .into_iter()
             .zip(Ailment::ALL)
             .filter(|(left, _): &(f32, Ailment)| *left > 0.0)
@@ -1011,9 +1105,7 @@ impl Enemy {
             self.vel = Vec2::ZERO;
             return intent;
         }
-        if self.armored() {
-            self.turn += self.strafe * ARMOR_SPIN * (0.75 + 0.25 * self.phase as f32) * dt;
-        }
+        self.turn += self.beam_spin() * dt;
         if self.mirrored() {
             let off: f32 = (toward.y.atan2(toward.x) - self.turn + PI).rem_euclid(TAU) - PI;
             self.turn += off.clamp(-MIRROR_TURN * dt, MIRROR_TURN * dt);
@@ -1088,6 +1180,20 @@ impl Enemy {
         }
         self.summon(dt, &mut intent);
         intent
+    }
+
+    /// Keeps what it suffers from going at the usual speed of time even where that
+    /// is slower for it, and marks it as lagging behind there.
+    pub fn linger(&mut self, dt: f32, paces: &Paces) {
+        self.lag = (self.lag - dt).max(0.0);
+        let pace: f32 = paces.around(self);
+        if pace < 1.0 {
+            self.lag = LAG_TIME;
+            let behind: f32 = dt * (1.0 - pace);
+            self.flash = (self.flash - behind).max(0.0);
+            self.burn = (self.burn - behind).max(0.0);
+            self.venom_time = (self.venom_time - behind).max(0.0);
+        }
     }
 
     /// Has a reaper that rams a rock, or the edge of the map, reel from it.
@@ -1249,7 +1355,7 @@ impl Enemy {
                     cast.facing = toward.y.atan2(toward.x);
                 }
                 let neck: Vec2 = self.trail.first().copied().unwrap_or(self.pos);
-                let goal: Vec2 = neck + from_angle(breath_angle(cast)) * SEGMENT_GAP;
+                let goal: Vec2 = neck + from_angle(breath_angle(cast, 0.0)) * SEGMENT_GAP;
                 self.pos += (goal - self.pos) * (dt * 10.0).min(1.0);
             }
             Attack::Dive if !cast.active => {

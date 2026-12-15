@@ -649,9 +649,13 @@ impl Upgrade {
                 Info::new("PARADOX", "SLOWED ENEMIES TAKE 30% MORE DAMAGE", 1, Group::Ship(Ship::Chrono))
                     .after(Upgrade::BorrowedTime)
             }
-            Upgrade::Reverb => {
-                Info::new("REVERB", "EVERY SHOT ECHOES TWICE", 1, Group::Arsenal(WeaponType::Echo)).or(Upgrade::Phased)
-            }
+            Upgrade::Reverb => Info::new(
+                "REVERB",
+                "SHOTS ECHO TWICE, DEBTS COME DUE TWICE",
+                1,
+                Group::Arsenal(WeaponType::Echo),
+            )
+            .or(Upgrade::Phased),
             Upgrade::Phased => Info::new(
                 "PHASED",
                 "SHOTS FLY THROUGH WALLS AND ONE MORE ENEMY",
@@ -667,13 +671,16 @@ impl Upgrade {
             ),
             Upgrade::FullStop => Info::new(
                 "FULL STOP",
-                "SHOTS ALL BUT STOP INSIDE THE FIELD",
+                "TIME ALL BUT STOPS INSIDE THE FIELD",
                 1,
                 Group::Ability(Ship::Chrono),
             ),
-            Upgrade::Stopwatch => {
-                Info::new("STOPWATCH", "HALF A CHARGE AS THE FIELD ENDS", 1, Group::Ability(Ship::Chrono))
-            }
+            Upgrade::Stopwatch => Info::new(
+                "STOPWATCH",
+                "HOLDING THE FIELD CHARGES YOUR SHOT",
+                1,
+                Group::Ability(Ship::Chrono),
+            ),
         }
     }
 
@@ -993,7 +1000,12 @@ impl Loadout {
     }
 
     pub fn energy_drain(&self) -> f32 {
-        BOOST_DRAIN / self.scaled(Upgrade::FuelCell, 0.25)
+        let drain: f32 = if self.ship == Ship::Chrono {
+            FIELD_DRAIN
+        } else {
+            BOOST_DRAIN
+        };
+        drain / (self.scaled(Upgrade::FuelCell, 0.25) * self.scaled(Upgrade::LongHour, 0.25))
     }
 
     pub fn energy_regen(&self) -> f32 {
@@ -1026,7 +1038,7 @@ impl Loadout {
     pub fn device_scale(&self) -> (f32, f32) {
         let lasting: f32 = self.scaled(Upgrade::LongWatch, 0.25) * self.scaled(Upgrade::Servos, 0.25);
         let reaching: f32 = self.scaled(Upgrade::WideDome, 0.15) * self.scaled(Upgrade::WideHour, 0.15);
-        (lasting * self.scaled(Upgrade::LongHour, 0.25), reaching)
+        (lasting, reaching)
     }
 
     pub fn tractor_range(&self) -> f32 {
@@ -1051,6 +1063,9 @@ const ASCENSION: f32 = 0.2;
 const HYPERCYCLE_RATE: f32 = 1.6;
 
 const WARP_COST: f32 = 0.5;
+
+/// How much of the energy bar holding a chrono's field up takes in a second.
+const FIELD_DRAIN: f32 = 0.33;
 
 /// What each tuning adds to a weapon's damage, ammo, or rate of fire, in percent.
 pub const TUNED_DAMAGE: u32 = 25;

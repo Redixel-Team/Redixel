@@ -8,6 +8,7 @@ use crate::{
     deck::Ascent,
     effects::{Burn, Effects},
     enemy::{Enemy, EnemyKind, SEGMENT_SIZE},
+    pace::Paces,
     quirk::{Flaw, Quirk},
     relic::Relic,
     upgrade::Upgrade,
@@ -93,11 +94,14 @@ const WELD_TARGETS: u32 = 7;
 /// How much wider a prism spreads a beam in three, and how hard each hits.
 const PRISM_FAN: f32 = 0.2;
 const PRISM_SHARE: f32 = 0.5;
-/// How long after a shot of an echo gun it fires again, and how hard, and how hard
-/// the echoes of its charged shot hit.
+/// The color of a shot fired again by itself.
+const ECHO_TINT: Rgb = (170, 140, 255);
+
+/// How long after a shot of an echo gun it fires again, and how hard, and how far
+/// off its charged shot opens, at least and at most.
 const ECHO_DELAY: f32 = 0.22;
 const ECHO_SHARE: f32 = 0.45;
-const ECHO_CHARGED: f32 = 0.6;
+const DEBT_RANGE: (f32, f32) = (90.0, 460.0);
 /// How much of the damage done a hemophage mends, and the most for a hit.
 const HEMOPHAGE: (f32, f32) = (0.01, 1.0);
 /// How long after a charged shot it fires again by itself.
@@ -416,6 +420,7 @@ impl World {
                 Bullet {
                     damage: shot.damage * share,
                     blast_damage: shot.blast_damage * share,
+                    tint: Some(ECHO_TINT),
                     ..shot.clone()
                 },
             ));
@@ -706,14 +711,18 @@ impl World {
                 ..plain
             }),
             WeaponType::Echo => {
-                let shot: Bullet = Bullet {
-                    size: 15.0 + 18.0 * charge,
-                    damage: 78.0 * power,
-                    pierce: plain.pierce + count(2),
+                let speed: f32 = 560.0;
+                let range: f32 = self.players[pilot].sight.clamp(DEBT_RANGE.0, DEBT_RANGE.1);
+                self.bullets.push(Bullet {
+                    vel: from_angle(facing) * speed,
+                    size: 15.0 + 9.0 * charge,
+                    damage: 24.0 * power,
+                    blast: charge,
+                    blast_damage: 45.0 * power,
+                    life: range / speed,
+                    max_life: range / speed,
                     ..plain
-                };
-                self.echo(&shot, ECHO_CHARGED, ECHO_DELAY * 1.5);
-                self.bullets.push(shot);
+                });
             }
         }
 
@@ -790,7 +799,9 @@ impl World {
         let on_map =
             |pos: Vec2| -> bool { (0.0..=ARENA_SIZE.x).contains(&pos.x) && (0.0..=ARENA_SIZE.y).contains(&pos.y) };
 
+        let paces: Paces = self.paces();
         for bullet in &mut self.bullets {
+            let dt: f32 = if bullet.friendly { dt } else { dt * paces.at(bullet.pos) };
             let halfway: bool = bullet.life < bullet.max_life / 2.0 || !on_map(bullet.pos + bullet.vel * dt);
             if bullet.returns && halfway {
                 bullet.returns = false;
@@ -942,7 +953,7 @@ impl World {
             damage
         };
         let enemy: &mut Enemy = &mut self.enemies[index];
-        let late: bool = enemy.chill > 0.0 && self.players[pilot].loadout.has(Upgrade::Paradox);
+        let late: bool = (enemy.chill > 0.0 || enemy.lag > 0.0) && self.players[pilot].loadout.has(Upgrade::Paradox);
         let damage: f32 = if late { damage * 1.3 } else { damage };
         let (id, pos, kind): (u32, Vec2, EnemyKind) = (enemy.id, enemy.pos, enemy.kind);
         let before: f32 = enemy.health.max(0.0);
@@ -1259,7 +1270,10 @@ impl World {
         let spent: Vec<Bullet> = self.bullets.extract_if(.., |b: &mut Bullet| b.destroyed).collect();
 
         for bullet in spent {
-            if bullet.friendly && bullet.blast > 0.0 {
+            let debt: bool = bullet.weapon == WeaponType::Echo && bullet.charged;
+            if debt {
+                self.open_debt(bullet.owner, bullet.pos, (bullet.blast, bullet.blast_damage));
+            } else if bullet.friendly && bullet.blast > 0.0 {
                 self.blasts.push(Blast {
                     pos:           bullet.pos,
                     radius:        bullet.blast,
@@ -1767,13 +1781,14 @@ mod tests {
                 world.players[0].base = weapon;
             }
             let mut seen: String = String::new();
-            for step in 0..140 {
-                if step % 70 == 0 {
+            for step in 0..420 {
+                if step % 210 == 0 {
                     world.players[0].facing = if step == 0 { 0.0 } else { -PI / 2.0 };
                     world.players[0].charge = 1.0;
                     world.release_charge(0);
                 }
                 fly(&mut world, 1);
+                world.step_devices(DT);
                 let health: f32 = world.enemies.iter().map(|e: &Enemy| e.health).sum();
                 let held: f32 = world
                     .enemies

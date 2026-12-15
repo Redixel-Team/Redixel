@@ -11,6 +11,7 @@ use crate::{
     device::{Device, DeviceKind},
     effects::Fx,
     enemy::{Enemy, EnemyKind, Guard, Mode},
+    pace::{Late, Paces},
     quirk::Quirk,
     sector::{Sector, Voyage},
     ship::Ship,
@@ -210,6 +211,7 @@ pub struct Snapshot {
     pub decoys:      Vec<(Point, f32)>,
     pub wings:       Vec<(Point, f32)>,
     pub devices:     Vec<DeviceState>,
+    pub late:        Vec<(Point, f32, Rgb, f32)>,
 }
 
 /// What there is to see of what an ability set up.
@@ -222,6 +224,10 @@ pub struct DeviceState {
     pub timer:  f32,
     pub life:   f32,
     pub owner:  u8,
+    pub stops:  bool,
+    pub held:   f32,
+    pub owed:   f32,
+    pub again:  bool,
 }
 
 /// What there is to see of a ship.
@@ -266,6 +272,7 @@ pub struct EnemyState {
     pub stun:       f32,
     pub venom:      f32,
     pub venom_time: f32,
+    pub lag:        f32,
     pub elite:      bool,
     pub mode:       Mode,
     pub aim:        Point,
@@ -335,6 +342,7 @@ fn enemy_state(e: &Enemy) -> EnemyState {
         stun:       e.stun,
         venom:      e.venom,
         venom_time: e.venom_time,
+        lag:        e.lag,
         elite:      e.elite,
         mode:       e.mode,
         aim:        point(e.aim),
@@ -372,6 +380,7 @@ fn restore(state: &EnemyState, old: &mut Vec<Enemy>, wave: u32, rng: &mut crate:
     enemy.stun = state.stun;
     enemy.venom = state.venom;
     enemy.venom_time = state.venom_time;
+    enemy.lag = state.lag;
     enemy.elite = state.elite;
     enemy.mode = state.mode;
     enemy.aim = vec(state.aim);
@@ -523,6 +532,18 @@ impl World {
                     timer:  d.timer,
                     life:   d.life,
                     owner:  d.owner as u8,
+                    stops:  d.stops,
+                    held:   d.held,
+                    owed:   d.owed,
+                    again:  d.again,
+                })
+                .collect(),
+            late:        self
+                .late
+                .iter()
+                .map(|(left, late): &(f32, Late)| {
+                    let (pos, radius): (Vec2, f32) = late.place();
+                    (point(pos), radius, late.color(), *left)
                 })
                 .collect(),
         }
@@ -698,8 +719,14 @@ impl World {
                 let mut device: Device =
                     Device::new(d.kind, (vec(d.pos), d.facing), (d.reach, d.life), usize::from(d.owner));
                 device.timer = d.timer;
+                (device.stops, device.held, device.owed, device.again) = (d.stops, d.held, d.owed, d.again);
                 device
             })
+            .collect();
+        self.late = snapshot
+            .late
+            .iter()
+            .map(|&(pos, radius, color, left): &(Point, f32, Rgb, f32)| (left, Late::Shown(vec(pos), radius, color)))
             .collect();
     }
 
@@ -717,23 +744,29 @@ impl World {
         {
             player.pos += player.vel * dt;
         }
+        let paces: Paces = self.paces();
         for enemy in &mut self.enemies {
-            enemy.pos += enemy.vel * dt;
+            enemy.pos += enemy.vel * (dt * paces.around(enemy));
             enemy.flash = (enemy.flash - dt).max(0.0);
         }
         for bullet in &mut self.bullets {
+            let dt: f32 = if bullet.friendly { dt } else { dt * paces.at(bullet.pos) };
             bullet.pos += bullet.vel * dt;
             bullet.life -= dt;
         }
         for portal in &mut self.portals {
-            portal.timer -= dt;
+            portal.timer -= dt * paces.at(portal.pos);
         }
         for asteroid in &mut self.asteroids {
-            asteroid.timer -= dt;
+            asteroid.timer -= dt * paces.at(asteroid.pos);
         }
         for hazard in &mut self.hazards {
-            hazard.timer -= dt;
+            hazard.timer -= dt * paces.at(hazard.pos);
         }
+        for late in &mut self.late {
+            late.0 -= dt;
+        }
+        self.step_bends(dt);
     }
 
     /// What a wave is fought on, for a crew member to lay it out the same.
@@ -768,6 +801,7 @@ impl World {
         self.decoys.clear();
         self.wings.clear();
         self.devices.clear();
+        self.late.clear();
         self.mines.clear();
     }
 }

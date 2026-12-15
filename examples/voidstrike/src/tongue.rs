@@ -11,7 +11,7 @@ use crate::{
     relic::Relic,
     upgrade::Upgrade,
     weapon::{Bullet, WeaponType},
-    world::World,
+    world::{Cue, World},
 };
 
 /// How far a lash reaches, how long it takes to go out and back, how wide it
@@ -339,6 +339,7 @@ impl World {
         let color = self.ship_color(pilot);
         self.fx.spawn_ring(mouth, 26.0, color);
         self.fx.add_shake(4.0);
+        self.cue(Cue::Gulp);
     }
 
     /// Opens the maw of the ship `pilot` for a while.
@@ -349,6 +350,7 @@ impl World {
             0.0
         };
         self.players[pilot].maw = MAW_TIME + longer;
+        self.cue(Cue::Suck);
     }
 
     /// How far the maw of the ship `pilot` sucks.

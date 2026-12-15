@@ -10,7 +10,7 @@ use crate::{
     enemy::Enemy,
     upgrade::Upgrade,
     weapon::{Bullet, WeaponType},
-    world::World,
+    world::{Cue, World},
 };
 
 /// How long a rivet stays, how many of a ship's stay at once, and how far into
@@ -56,6 +56,7 @@ impl World {
             let gap: Vec2 = pos - at;
             (id, gap.normalise() * gap.length().min(size * RIVET_DEPTH))
         });
+        self.cue(Cue::RivetStick);
         self.rivets.push(Rivet {
             pos,
             owner,

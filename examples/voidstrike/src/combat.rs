@@ -740,7 +740,12 @@ impl World {
         self.players[pilot].shoot_cooldown = weapon.stats().cooldown;
         self.players[pilot].spend_ammo(weapon.stats().ammo * CHARGED_AMMO * charge);
         self.burst(pos, color, 24, 320.0, 0.4, 8.0);
-        self.cue(Cue::ChargedShot);
+        self.cue(match weapon {
+            WeaponType::Disc => Cue::Phalanx,
+            WeaponType::Rivet => Cue::Magnet,
+            WeaponType::Tongue => Cue::Hook,
+            _ => Cue::ChargedShot,
+        });
         let player: &mut Player = &mut self.players[pilot];
         if player.loadout.holds(Relic::DejaVu) && player.deja.is_none() {
             player.deja = Some((charge, DEJA_VU));
@@ -951,6 +956,7 @@ impl World {
         for pilot in caught {
             self.players[pilot].shoot_cooldown = 0.0;
             self.caught.push(pilot);
+            self.cue(Cue::DiscCatch);
         }
         for (pos, along, color) in ripples {
             self.fx.spawn_ripple(pos, along, color);
@@ -973,6 +979,7 @@ impl World {
     fn hop_disc(&mut self, index: usize) {
         let pilot: usize = self.bullets[index].owner.min(self.players.len() - 1);
         let saw: bool = self.players[pilot].loadout.has(Upgrade::SawEdge);
+        self.cue(Cue::DiscHop);
         let disc: &mut Bullet = &mut self.bullets[index];
         disc.returns = false;
         disc.life = disc.max_life;

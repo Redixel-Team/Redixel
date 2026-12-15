@@ -217,7 +217,7 @@ impl World {
         debt.power = power;
         self.devices.push(debt);
         self.fx.spawn_ring(pos, reach, WeaponType::Echo.color());
-        self.cue(Cue::Guard);
+        self.cue(Cue::Tick);
     }
 
     /// Sets up what an ability does where the ship is, in place of the oldest of
@@ -242,7 +242,11 @@ impl World {
         let ring: f32 = if kind == DeviceKind::Turret { 70.0 } else { size.0 };
         self.fx.spawn_ring(place.0, ring, color);
         self.burst(place.0, color, 16, 220.0, 0.4, 5.0);
-        self.cue(Cue::Guard);
+        self.cue(match kind {
+            DeviceKind::Dome => Cue::DomeUp,
+            DeviceKind::Field => Cue::FieldOn,
+            _ => Cue::Guard,
+        });
     }
 
     /// Adds to the charge of a ship's shot, filling it if that is enough.
@@ -337,6 +341,11 @@ impl World {
         let dome: &mut Device = &mut self.devices[index];
         dome.timer -= cost;
         let (pos, reach): (Vec2, f32) = (dome.pos, dome.reach);
+        if cost >= DOME_BLAST {
+            self.cue(Cue::ParryBig);
+        } else if cost >= DOME_SHOT {
+            self.cue(Cue::ParrySmall);
+        }
         self.fx.spawn_parry(pos, reach, angle_to(pos, from), cost, color);
     }
 
@@ -641,7 +650,7 @@ impl World {
         self.fx.spawn_wave(debt.pos, debt.reach * 1.3, 0.5, color);
         self.fx.spawn_shatter(debt.pos, debt.reach, color);
         self.fx.add_shake(6.0);
-        self.cue(Cue::Explosion);
+        self.cue(Cue::DebtDue);
         if self.players[pilot].loadout.has(Upgrade::Reverb) && !debt.again {
             debt.again = true;
             debt.timer = DEBT_AGAIN.0;
@@ -655,6 +664,11 @@ impl World {
 
     /// Ends what an ability set up, with whatever its ship learnt to end it in.
     fn take_down(&mut self, device: &Device) {
+        match device.kind {
+            DeviceKind::Dome => self.cue(Cue::DomeDown),
+            DeviceKind::Field => self.cue(Cue::FieldOff),
+            _ => {}
+        }
         let (pilot, color): (usize, Rgb) = (device.owner, self.ship_color(device.owner));
         let owner: &Player = &self.players[pilot];
         let ripe: f32 = (device.held / FIELD_TIME).min(1.0);

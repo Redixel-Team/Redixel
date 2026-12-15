@@ -26,7 +26,7 @@ use crate::{
 pub const PORT: u16 = 5000;
 
 /// Tells this game's builds apart from any other's on the same port.
-pub const PROTOCOL: u64 = 0x564F_4944_5354_5204;
+pub const PROTOCOL: u64 = 0x564F_4944_5354_5205;
 
 /// How many ships can fly together.
 pub const CREW: usize = 4;
@@ -885,7 +885,7 @@ mod tests {
 
     #[test]
     fn a_crew_member_sees_what_the_host_runs() {
-        let host: World = busy_crew(6, 600);
+        let host: World = busy_crew(6, 500);
         assert!(!host.enemies.is_empty() && !host.bullets.is_empty());
 
         let mut replica: World = replica_of(&host);

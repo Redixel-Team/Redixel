@@ -376,6 +376,22 @@ pub enum Cue {
     Pickup,
     Heal,
     Warning,
+    DiscHop,
+    DiscCatch,
+    Phalanx,
+    DomeUp,
+    ParrySmall,
+    ParryBig,
+    DomeDown,
+    RivetStick,
+    Magnet,
+    Hook,
+    Suck,
+    Gulp,
+    FieldOn,
+    FieldOff,
+    Tick,
+    DebtDue,
 }
 
 /// - `base`: the ship's own weapon.

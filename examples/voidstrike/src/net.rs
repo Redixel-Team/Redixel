@@ -749,18 +749,16 @@ impl World {
                 strike: h.strike,
             })
             .collect();
-        let copies = |states: &[(Point, f32)]| -> Vec<Decoy> {
-            states
-                .iter()
-                .map(|&(pos, facing): &(Point, f32)| Decoy {
-                    pos: vec(pos),
-                    facing,
-                    timer: 0.0,
-                    owner: 0,
-                })
-                .collect()
-        };
-        self.decoys = copies(&snapshot.decoys);
+        self.decoys = snapshot
+            .decoys
+            .iter()
+            .map(|&(pos, facing): &(Point, f32)| Decoy {
+                pos: vec(pos),
+                facing,
+                timer: 0.0,
+                owner: 0,
+            })
+            .collect();
         let crew: usize = self.players.len();
         self.wings = snapshot
             .wings

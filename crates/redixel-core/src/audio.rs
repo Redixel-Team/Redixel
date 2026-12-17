@@ -220,6 +220,12 @@ pub trait AudioManager {
     /// not have is ignored.
     fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade: f32);
 
+    /// Moves the speed the music plays at to `speed` over `fade` seconds, from
+    /// whatever it is: `1.0` as recorded, below it slower and deeper, above it
+    /// faster and higher. Its layers stay in step. It lasts until changed again:
+    /// a track started later plays at it too.
+    fn set_music_speed(&mut self, speed: f32, fade: f32);
+
     /// Fades the current music track to silence over `fade_out` seconds and
     /// stops it, cancelling any `play_music` still waiting on its clip.
     fn stop_music(&mut self, fade_out: f32);
@@ -267,6 +273,9 @@ impl AudioManager for NoOpAudio {
 
     #[inline]
     fn set_music_layer_volume(&mut self, _layer: usize, _volume: f32, _fade: f32) {}
+
+    #[inline]
+    fn set_music_speed(&mut self, _speed: f32, _fade: f32) {}
 
     #[inline]
     fn stop_music(&mut self, _fade_out: f32) {}

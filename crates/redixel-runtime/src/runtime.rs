@@ -345,8 +345,6 @@ impl<G: Game> Runtime<G> {
     }
 
     fn transition_to_running(&mut self, mut renderer: Renderer, window: WindowManager) -> Result<(), RedixelError> {
-        window.request_redraw();
-
         if self.config.avoid_gpu_irq_cpus {
             match redixel_platform::affinity::keep_current_thread_off_gpu_irq_cpus() {
                 Some(cpus) => log::info!("Frame thread kept off GPU interrupt CPUs; running on {cpus:?}."),
@@ -355,7 +353,6 @@ impl<G: Game> Runtime<G> {
         }
 
         let mut time: TimeManager = TimeManager::new();
-        time.set_target_fps(self.config.target_fps);
         time.set_tickrate(self.config.tickrate);
 
         let initial_size: PhysicalSize<u32> = window.surface_size();
@@ -363,6 +360,8 @@ impl<G: Game> Runtime<G> {
             Context::with_network(self.config.build_network()).with_audio(self.config.audio);
         context.update_state(initial_size.width, initial_size.height);
         context.set_internal_resolution(self.config.renderer.internal_resolution);
+        context.set_vsync(renderer.vsync());
+        context.set_frame_rate_limit(Some(self.config.target_fps));
         context.fullscreen = self.config.window.fullscreen;
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
@@ -374,6 +373,11 @@ impl<G: Game> Runtime<G> {
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
         Self::upload_sounds(audio.as_mut(), &mut sim.context);
+
+        // Last, because opening the audio device on Windows dispatches window
+        // messages: a redraw already pending would be consumed there, before
+        // there is a state to draw, and no frame would ever request another.
+        window.request_redraw();
 
         self.state = AppState::Running(Box::new(RunningState {
             renderer,
@@ -563,6 +567,8 @@ impl<G: Game> Runtime<G> {
             .set_internal_resolution(state.sim.context.internal_resolution);
         state.sim.context.set_internal_resolution(resolution);
         state.renderer.set_bloom(state.sim.context.bloom);
+        let vsync: bool = state.renderer.set_vsync(state.sim.context.vsync);
+        state.sim.context.set_vsync(vsync);
         state.awake.set(event_loop, state.sim.context.keep_screen_on);
         if let Some(on) = state.sim.context.fullscreen_request.take() {
             state.window.set_fullscreen(on);
@@ -608,6 +614,7 @@ impl<G: Game> Runtime<G> {
                 AudioCommand::SetMusicLayerVolume { layer, volume, fade } => {
                     state.audio.set_music_layer_volume(layer, volume, fade);
                 }
+                AudioCommand::SetMusicSpeed { speed, fade } => state.audio.set_music_speed(speed, fade),
                 AudioCommand::StopMusic { fade_out } => {
                     state.audio.stop_music(fade_out);
                 }
@@ -635,6 +642,8 @@ impl<G: Game> Runtime<G> {
 
         profile::phase("frame_end");
         state.sim.context.reset_frame();
+        let limit: f64 = state.sim.context.frame_rate_limit.unwrap_or(0.0);
+        state.sim.time.set_target_fps(limit);
         state.sim.time.end_frame();
 
         if self.config.window.title_stats {
@@ -822,8 +831,18 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     /// interval has passed, then lets the event loop dispatch window events
     /// again. A frame longer than the interval still gets one dispatch per
     /// frame.
+    ///
+    /// Otherwise each frame asks for the next, and on Windows a request can be
+    /// lost while something else dispatches window messages, leaving the window
+    /// blank until it is resized. Asking again here costs nothing, since
+    /// requests made before the next redraw add up to one.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         if !polls(&self.config) {
+            if cfg!(target_os = "windows")
+                && let AppState::Running(state) = &self.state
+            {
+                state.window.request_redraw();
+            }
             return;
         }
 
@@ -1070,6 +1089,31 @@ mod tests {
     }
 
     #[test]
+    fn vsync_starts_on_and_lasts_until_changed() {
+        let mut ctx: Context<()> = Context::new();
+        assert!(ctx.vsync());
+        ctx.set_vsync(false);
+        ctx.reset_frame();
+        assert!(!ctx.vsync());
+        ctx.set_vsync(true);
+        assert!(ctx.vsync());
+    }
+
+    #[test]
+    fn a_frame_rate_limit_lasts_until_changed_and_none_below_zero_counts() {
+        let mut ctx: Context<()> = Context::new();
+        assert_eq!(ctx.frame_rate_limit(), None);
+        ctx.set_frame_rate_limit(Some(144.0));
+        ctx.reset_frame();
+        assert_eq!(ctx.frame_rate_limit(), Some(144.0));
+        for none in [None, Some(0.0), Some(-60.0), Some(f64::NAN)] {
+            ctx.set_frame_rate_limit(Some(60.0));
+            ctx.set_frame_rate_limit(none);
+            assert_eq!(ctx.frame_rate_limit(), None);
+        }
+    }
+
+    #[test]
     fn context_timing_update() {
         let mut ctx: Context<()> = Context::new();
         ctx.update_timing(0.016, 62.5);
@@ -1272,6 +1316,22 @@ mod tests {
             other => panic!("expected a volume change then a play, got {other:?}"),
         }
         assert_eq!(ctx.master_volume(), 0.0);
+    }
+
+    #[test]
+    fn a_music_speed_is_clamped_to_one_that_still_advances() {
+        let mut ctx: Context<()> = Context::new();
+        ctx.set_music_speed(0.0, -1.0);
+        ctx.set_music_speed(f32::NAN, 0.5);
+
+        let drained: Vec<AudioCommand> = ctx.drain_audio_commands().collect();
+        match drained.as_slice() {
+            [
+                AudioCommand::SetMusicSpeed { speed: slowest, fade },
+                AudioCommand::SetMusicSpeed { speed: usual, .. },
+            ] => assert_eq!((*slowest, *fade, *usual), (MIN_PITCH, 0.0, 1.0)),
+            other => panic!("expected two changes of speed, got {other:?}"),
+        }
     }
 
     #[test]

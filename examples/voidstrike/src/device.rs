@@ -15,7 +15,7 @@ use crate::{
     ship::Ship,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
-    world::{Blast, Cue, Player, REWIND_REST, World},
+    world::{Blast, Cue, Decoy, Player, REWIND_REST, World},
 };
 
 /// What an ability sets up.
@@ -40,7 +40,8 @@ pub enum DeviceKind {
 /// all but does, and `held` is how long it has been held up. A debt has what it
 /// does besides, what each enemy in it owes, with the health it had last, what
 /// those that died in it did, what it all adds up to, and whether it came due
-/// once.
+/// once. `cut` is whom the disc on a dome's edge just cut, and for how long it
+/// leaves them be.
 pub struct Device {
     pub kind:   DeviceKind,
     pub pos:    Vec2,
@@ -59,6 +60,7 @@ pub struct Device {
     lost:       f32,
     pub owed:   f32,
     pub again:  bool,
+    cut:        Vec<(u32, f32)>,
 }
 
 impl Device {
@@ -82,6 +84,7 @@ impl Device {
             lost: 0.0,
             owed: 0.0,
             again: false,
+            cut: Vec::new(),
         }
     }
 
@@ -93,6 +96,18 @@ impl Device {
 /// How much of the energy bar each of the newer abilities takes.
 const DOME_COST: f32 = 0.6;
 const TURRET_COST: f32 = 0.65;
+
+/// How fast the disc on a dome's edge runs round it, in radians a second, how big
+/// it is, how hard it cuts, and how long until it can cut the same enemy again.
+const SENTRY_SPIN: f32 = 4.0;
+pub const SENTRY_SIZE: f32 = 30.0;
+const SENTRY_DAMAGE: f32 = 30.0;
+const SENTRY_REST: f32 = 0.4;
+
+/// How long a field has to be held up to leave a copy of its ship, and how long
+/// that stays.
+const COPY_HELD: f32 = 0.5;
+pub const COPY_TIME: f32 = 3.0;
 
 /// How far a dome reaches and how long it stands, how quickly one that follows
 /// its ship does, how much harder a shot it sends back hits, and how much it
@@ -457,6 +472,7 @@ impl World {
 
     fn step_dome(&mut self, dome: &mut Device, dt: f32) {
         dome.held += dt;
+        self.step_sentry(dome, dt);
         let owner: &Player = &self.players[dome.owner];
         let holds = |relic: Relic| -> bool { owner.loadout.holds(relic) };
         let (returns, burns): (bool, bool) = (holds(Relic::Bramble), holds(Relic::Hearth));
@@ -524,6 +540,42 @@ impl World {
             if repairs > 0.0 && dome.covers(self.players[pilot].pos) {
                 self.heal(pilot, repairs);
             }
+        }
+    }
+
+    /// Where the disc running round the edge of `dome` is, if its ship learnt to
+    /// set one off there.
+    pub fn sentry(&self, dome: &Device) -> Option<Vec2> {
+        (dome.kind == DeviceKind::Dome && self.players[dome.owner].loadout.has(Upgrade::SentryDisc))
+            .then(|| dome.pos + from_angle(dome.held * SENTRY_SPIN) * dome.reach)
+    }
+
+    /// Has the disc on the edge of a dome cut every enemy it runs into.
+    fn step_sentry(&mut self, dome: &mut Device, dt: f32) {
+        let Some(disc) = self.sentry(dome) else { return };
+        dome.cut.retain_mut(|cut: &mut (u32, f32)| {
+            cut.1 -= dt;
+            cut.1 > 0.0
+        });
+        let damage: f32 = SENTRY_DAMAGE * self.damage_multiplier(dome.owner);
+        let met: Vec<usize> = (0..self.enemies.len())
+            .filter(|&k: &usize| {
+                let foe: &Enemy = &self.enemies[k];
+                !foe.illusion
+                    && !foe.airborne()
+                    && (foe.pos - disc).length() < (SENTRY_SIZE + foe.kind.stats().size) / 2.0
+                    && !dome.cut.iter().any(|cut: &(u32, f32)| cut.0 == foe.id)
+            })
+            .collect();
+        for index in met {
+            dome.cut.push((self.enemies[index].id, SENTRY_REST));
+            self.damage_enemy((dome.owner, Some(WeaponType::Disc)), index, damage, disc, Vec2::ZERO);
+            let round: Vec2 = from_angle(dome.held * SENTRY_SPIN + std::f32::consts::FRAC_PI_2);
+            for k in 0..6 {
+                let fly: Vec2 = round * (220.0 + 60.0 * k as f32) + (disc - dome.pos).normalise() * (40.0 * k as f32);
+                self.fx.spawn_spark(disc, fly, (255, 250, 210), 0.3, 4.0);
+            }
+            self.cue(Cue::DiscHop);
         }
     }
 
@@ -724,6 +776,23 @@ impl World {
                 self.fx.spawn_inflow(device.pos, device.reach, angle, color);
             }
         }
+        if device.kind == DeviceKind::Field
+            && device.held >= COPY_HELD
+            && owner.loadout.has(Upgrade::Yesterday)
+            && owner.alive()
+        {
+            let (pos, facing): (Vec2, f32) = (owner.pos, owner.facing);
+            self.fx.spawn_popup(pos - Vec2::Y * 40.0, "YESTERDAY".into(), color);
+            self.fx.spawn_ring(pos, 60.0, color);
+            self.wings.retain(|w: &Decoy| w.owner != pilot);
+            self.wings.push(Decoy {
+                pos,
+                facing,
+                timer: COPY_TIME,
+                owner: pilot,
+            });
+        }
+        let owner: &Player = &self.players[pilot];
         if device.kind == DeviceKind::Field && owner.loadout.has(Upgrade::Stopwatch) && owner.alive() {
             self.players[pilot].charge_rest = 0.0;
             self.top_up(pilot, 0.5 * ripe);
@@ -1212,6 +1281,64 @@ mod tests {
             world.step(DT, &PlayerInput::default());
         }
         assert!(world.players[0].energy > spent);
+    }
+
+    #[test]
+    fn a_sentry_disc_cuts_enemies_at_the_edge_of_the_dome_and_spares_those_inside() {
+        let mut world: World = aboard(Ship::Sentinel, &[Upgrade::SentryDisc], None);
+        world.invoke(0);
+        let (pos, reach): (Vec2, f32) = world.domes()[0];
+        for away in [reach, 30.0] {
+            add_enemy(&mut world, EnemyKind::Behemoth, pos + Vec2::Y * away);
+            let foe: &mut Enemy = world.enemies.last_mut().unwrap();
+            (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+        }
+        let around: usize = (std::f32::consts::TAU / SENTRY_SPIN / DT) as usize;
+        for _ in 0..around * 2 {
+            world.step_devices(DT);
+        }
+        let lost: Vec<f32> = world
+            .enemies
+            .iter()
+            .rev()
+            .take(2)
+            .map(|e: &Enemy| 1e6 - e.health)
+            .collect();
+        assert_eq!(lost[0], 0.0);
+        assert!((lost[1] - 2.0 * SENTRY_DAMAGE).abs() < 1.0, "{lost:?}");
+    }
+
+    #[test]
+    fn a_field_held_long_enough_leaves_a_copy_that_stays_and_fires_at_the_same_spot() {
+        let mut world: World = aboard(Ship::Chrono, &[Upgrade::Yesterday], None);
+        let start: Vec2 = world.players[0].pos;
+        let hold = |world: &mut World, frames: usize, ability: bool| {
+            for _ in 0..frames {
+                let input: PlayerInput = PlayerInput {
+                    aim: Some(start + Vec2::X * 400.0),
+                    ability,
+                    ..PlayerInput::default()
+                };
+                world.step(DT, &input);
+            }
+        };
+        hold(&mut world, 10, true);
+        hold(&mut world, 2, false);
+        assert!(world.wings.is_empty());
+        world.players[0].energy = 1.0;
+        hold(&mut world, 50, true);
+        hold(&mut world, 2, false);
+        assert_eq!(world.wings.len(), 1);
+
+        world.players[0].pos = start + Vec2::Y * 200.0;
+        hold(&mut world, 2, false);
+        assert!((world.wings[0].pos - start).length() < 1.0 && world.wings[0].facing.abs() < 0.05);
+        world.bullets.clear();
+        world.shoot(0);
+        assert_eq!(world.bullets.len(), 2);
+        assert!((world.bullets[1].damage - world.bullets[0].damage * 0.5).abs() < 1e-3);
+        hold(&mut world, 200, false);
+        assert!(world.wings.is_empty());
     }
 
     #[test]

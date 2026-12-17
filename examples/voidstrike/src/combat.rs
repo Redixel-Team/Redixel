@@ -11,6 +11,7 @@ use crate::{
     pace::Paces,
     quirk::{Flaw, Quirk},
     relic::Relic,
+    ship::Ship,
     upgrade::Upgrade,
     weapon::{Bullet, CRYO_COLOR, Split, WeaponStats, WeaponType},
     world::{Blast, Cue, Decoy, GRAVITON_AHEAD, GRAVITON_LIFE, Player, World},
@@ -87,6 +88,8 @@ const CHARGED_AMMO: f32 = 0.2;
 const ANCHOR_PIERCE: u32 = 2;
 /// How hard the copy beside a ship hits for what the ship does.
 const WING_SHARE: f32 = 0.6;
+/// How hard those of the copy a chrono leaves hit instead.
+const COPY_SHARE: f32 = 0.5;
 
 /// How many rivets a recall fans out, how far apart, and how far its magnet
 /// reaches, with no charge and more for a full one.
@@ -115,6 +118,8 @@ const WAVE_AROUND: u32 = 36;
 const WAVE_START: f32 = 40.0;
 /// How many more phase blades a fan of them has.
 const BLADE_FAN: u32 = 3;
+/// The color of what a grudge lets out.
+const GRUDGE_COLOR: Rgb = (255, 90, 60);
 /// The color of a shot fired again by itself.
 const ECHO_TINT: Rgb = (170, 140, 255);
 
@@ -166,6 +171,12 @@ const DRONE_DAMAGE: f32 = 10.0;
 pub(crate) fn spin(facing: f32, aim: f32, most: f32) -> f32 {
     let off: f32 = (aim - facing + PI).rem_euclid(TAU) - PI;
     facing + off.clamp(-most, most)
+}
+
+/// `from` turned `share` of the way into `to`.
+fn heated((r, g, b): Rgb, (to_r, to_g, to_b): Rgb, share: f32) -> Rgb {
+    let mix = |from: u8, to: u8| -> u8 { (f32::from(from) + (f32::from(to) - f32::from(from)) * share) as u8 };
+    (mix(r, to_r), mix(g, to_g), mix(b, to_b))
 }
 
 impl World {
@@ -364,19 +375,30 @@ impl World {
         } else {
             self.volley(pilot, weapon, muzzle);
         }
-        let first: usize = self.bullets.len();
-        let wings: Vec<Vec2> = self
+        let (first, again): (usize, usize) = (self.bullets.len(), self.echoes.len());
+        let wings: Vec<(Vec2, f32)> = self
             .wings
             .iter()
             .filter(|w: &&Decoy| w.owner == pilot)
-            .map(|w: &Decoy| w.pos)
+            .map(|w: &Decoy| (w.pos, w.facing))
             .collect();
-        for wing in wings {
-            self.volley(pilot, weapon, wing + facing * PLAYER_SIZE);
+        let aim: f32 = self.players[pilot].facing;
+        for (wing, way) in wings {
+            self.players[pilot].facing = way;
+            self.volley(pilot, weapon, wing + from_angle(way) * PLAYER_SIZE);
         }
-        for bullet in &mut self.bullets[first..] {
-            bullet.damage *= WING_SHARE;
-            bullet.blast_damage *= WING_SHARE;
+        self.players[pilot].facing = aim;
+        let share: f32 = if self.players[pilot].loadout.ship == Ship::Chrono {
+            COPY_SHARE
+        } else {
+            WING_SHARE
+        };
+        let late = self.echoes[again..]
+            .iter_mut()
+            .map(|echo: &mut (f32, Bullet)| &mut echo.1);
+        for bullet in self.bullets[first..].iter_mut().chain(late) {
+            bullet.damage *= share;
+            bullet.blast_damage *= share;
         }
 
         let rush: f32 = if self.players[pilot].boosting && self.players[pilot].loadout.has(Upgrade::Afterburner) {
@@ -542,7 +564,12 @@ impl World {
         let multiplier: f32 =
             (self.weapon_multiplier(pilot, weapon) + charged) * self.players[pilot].share(Flaw::Power);
         let each: f32 = growth * multiplier;
-        let power: f32 = each * charge;
+        let spite: f32 = if weapon == WeaponType::Hammer && self.players[pilot].loadout.has(Upgrade::Grudge) {
+            1.0 + std::mem::take(&mut self.players[pilot].grudge)
+        } else {
+            1.0
+        };
+        let power: f32 = each * charge * spite;
         let count = |full: u32| -> u32 { (full as f32 * charge).ceil() as u32 };
         let (pos, facing): (Vec2, f32) = (self.muzzle(pilot), self.players[pilot].facing);
         let graviton: bool = self.players[pilot].loadout.holds(Relic::Graviton);
@@ -606,6 +633,11 @@ impl World {
                         pierce: 99,
                         blast: plain.blast * 0.6,
                         blast_damage: plain.blast_damage * 0.5,
+                        tint: if spite > 1.05 {
+                            Some(heated(plain.color(), GRUDGE_COLOR, spite - 1.0))
+                        } else {
+                            plain.tint
+                        },
                         ..plain.clone()
                     });
                 }
@@ -723,6 +755,14 @@ impl World {
         self.players[pilot].vel -= from_angle(facing) * (350.0 * charge);
         self.jolt(pilot, 4.0 + 8.0 * charge);
         self.fx.spawn_ring(pos, 50.0 + 60.0 * charge, color);
+        if spite > 1.05 {
+            let above: Vec2 = self.players[pilot].pos + Vec2::Y * 50.0;
+            self.fx.spawn_popup(above, format!("GRUDGE X{spite:.1}"), GRUDGE_COLOR);
+            self.fx
+                .spawn_wave(self.players[pilot].pos, 130.0 * spite, 0.4, GRUDGE_COLOR);
+            self.fx.spawn_glare(0.25 * (spite - 1.0));
+            self.jolt(pilot, 8.0 * (spite - 1.0));
+        }
         if again {
             self.fx.spawn_popup(self.players[pilot].pos, "ONE MORE!".into(), color);
         }
@@ -1475,7 +1515,6 @@ mod tests {
         common::VENOM_LIMIT,
         deck::{Card, Tuning},
         quirk::Perk,
-        ship::Ship,
         upgrade::Loadout,
         world::{
             Stats,

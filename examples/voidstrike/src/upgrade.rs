@@ -145,14 +145,17 @@ pub enum Upgrade {
     Broadside,
     HotCore,
     SplitComet,
+    CometRider,
     Absorber,
     Repulsor,
     WreckingBall,
     FullCircle,
+    Grudge,
     ColdJump,
     NeedleStorm,
     Harvest,
     BladeFan,
+    Blackout,
     LongWatch,
     WideDome,
     Sanctuary,
@@ -163,6 +166,7 @@ pub enum Upgrade {
     TarField,
     TwinDomes,
     SteadyMirror,
+    SentryDisc,
     Servos,
     Autoloader,
     HeavyBarrel,
@@ -173,6 +177,7 @@ pub enum Upgrade {
     Scuttle,
     SpikeStrip,
     DeepRivets,
+    Demolition,
     WideMaw,
     Bloodletting,
     Transfusion,
@@ -194,11 +199,12 @@ pub enum Upgrade {
     FullStop,
     Stopwatch,
     Interest,
+    Yesterday,
 }
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 100] = [
+    pub const ALL: [Upgrade; 106] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -250,14 +256,17 @@ impl Upgrade {
         Upgrade::Broadside,
         Upgrade::HotCore,
         Upgrade::SplitComet,
+        Upgrade::CometRider,
         Upgrade::Absorber,
         Upgrade::Repulsor,
         Upgrade::WreckingBall,
         Upgrade::FullCircle,
+        Upgrade::Grudge,
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
         Upgrade::BladeFan,
+        Upgrade::Blackout,
         Upgrade::LongWatch,
         Upgrade::WideDome,
         Upgrade::Sanctuary,
@@ -268,6 +277,7 @@ impl Upgrade {
         Upgrade::TarField,
         Upgrade::TwinDomes,
         Upgrade::SteadyMirror,
+        Upgrade::SentryDisc,
         Upgrade::Servos,
         Upgrade::Autoloader,
         Upgrade::HeavyBarrel,
@@ -278,6 +288,7 @@ impl Upgrade {
         Upgrade::Scuttle,
         Upgrade::SpikeStrip,
         Upgrade::DeepRivets,
+        Upgrade::Demolition,
         Upgrade::WideMaw,
         Upgrade::Bloodletting,
         Upgrade::Transfusion,
@@ -299,6 +310,7 @@ impl Upgrade {
         Upgrade::FullStop,
         Upgrade::Stopwatch,
         Upgrade::Interest,
+        Upgrade::Yesterday,
     ];
 
     /// What each upgrade is.
@@ -510,6 +522,12 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Vanguard),
             ),
+            Upgrade::CometRider => Info::new(
+                "COMET RIDER",
+                "BOOST RIGHT AFTER A COMET TO RIDE IT, UNTOUCHABLE",
+                1,
+                Group::Ability(Ship::Vanguard),
+            ),
             Upgrade::Absorber => Info::new(
                 "ABSORBER",
                 "SHOTS YOUR SHIELD STOPS GIVE ENERGY",
@@ -534,6 +552,12 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Bulwark),
             ),
+            Upgrade::Grudge => Info::new(
+                "GRUDGE",
+                "SHOTS YOUR SHIELD STOPS STRENGTHEN THE NEXT SHOCKWAVE",
+                1,
+                Group::Ability(Ship::Bulwark),
+            ),
             Upgrade::ColdJump => Info::new(
                 "COLD JUMP",
                 "WARPING LETS YOU CHARGE AGAIN AT ONCE",
@@ -555,6 +579,12 @@ impl Upgrade {
             Upgrade::BladeFan => Info::new(
                 "BLADE FAN",
                 "THREE MORE PHASE BLADES IN EVERY THROW",
+                1,
+                Group::Ability(Ship::Phantom),
+            ),
+            Upgrade::Blackout => Info::new(
+                "BLACKOUT",
+                "ENEMIES GO ON AIMING AT WHERE YOU WARPED FROM",
                 1,
                 Group::Ability(Ship::Phantom),
             ),
@@ -601,6 +631,12 @@ impl Upgrade {
             Upgrade::SteadyMirror => Info::new(
                 "STEADY MIRROR",
                 "THE MIRROR STAYS UP 60% LONGER",
+                1,
+                Group::Ability(Ship::Sentinel),
+            ),
+            Upgrade::SentryDisc => Info::new(
+                "SENTRY DISC",
+                "A DISC CIRCLES THE EDGE OF THE DOME, CUTTING ENEMIES",
                 1,
                 Group::Ability(Ship::Sentinel),
             ),
@@ -655,6 +691,12 @@ impl Upgrade {
             Upgrade::DeepRivets => Info::new(
                 "DEEP RIVETS",
                 "RIVETS HOLD FOR LONGER, AND MORE OF THEM AT ONCE",
+                1,
+                Group::Ability(Ship::Engineer),
+            ),
+            Upgrade::Demolition => Info::new(
+                "DEMOLITION",
+                "RECALLED RIVETS BLOW UP WHERE THEY WERE STUCK",
                 1,
                 Group::Ability(Ship::Engineer),
             ),
@@ -756,6 +798,12 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Chrono),
             ),
+            Upgrade::Yesterday => Info::new(
+                "YESTERDAY",
+                "THE FIELD LEAVES A COPY OF YOU THAT FIRES TOO",
+                1,
+                Group::Ability(Ship::Chrono),
+            ),
         }
     }
 
@@ -787,7 +835,9 @@ impl Upgrade {
                 | Upgrade::BladeFan
                 | Upgrade::SteadyMirror
                 | Upgrade::HydraHook
-                | Upgrade::Interest,
+                | Upgrade::Interest
+                | Upgrade::Grudge
+                | Upgrade::Demolition,
                 Group::Ability(ship),
             ) => ship.weapon().charged_name(),
             (_, group) => group.name(),

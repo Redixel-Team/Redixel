@@ -136,6 +136,23 @@ const SATELLITE_DAMAGE: f32 = 260.0;
 const SATELLITE_PUSH: f32 = 2600.0;
 /// For how long a copy flies beside a ship, and how far to its side.
 const WING_TIME: f32 = 2.0;
+
+/// How far off and how long after it was fired a ship boosting can still catch its
+/// comet, how fast it flies to it, how much of the comet's speed it keeps as it
+/// gets off, and for how long nothing touches it then.
+const RIDE_REACH: f32 = 320.0;
+const RIDE_WINDOW: f32 = 0.5;
+const RIDE_CATCH: f32 = 2000.0;
+const RIDE_KEPT: f32 = 0.6;
+const RIDE_GRACE: f32 = 0.25;
+/// How much harm a shield has to stop for its grudge to be as big as it gets.
+const GRUDGE_FULL: f32 = 120.0;
+/// How long enemies take a phantom to still be where it warped from, and how much
+/// sooner a boss sees through it.
+const UNSEEN_TIME: f32 = 1.5;
+pub const UNSEEN_BOSS: f32 = 0.75;
+/// How far ahead at least a copy of a chrono takes it to be aiming.
+const COPY_SIGHT: f32 = 160.0;
 const WING_SIDE: f32 = 58.0;
 /// How close to where a warp starts enemies are dragged along, and how fast for
 /// each step of the way.
@@ -424,6 +441,11 @@ pub enum Cue {
 /// - `mirror`: how much longer a sentinel holds its mirror up, and
 ///   `mirror_size` how big it is.
 /// - `leech`: the boss a lamprey is latched onto, if any.
+/// - `riding`: whether it is on the back of a comet of its own.
+/// - `grudge`: how much stronger what its shield stopped makes its next shockwave,
+///   from 0 to 1.
+/// - `unseen`: where enemies still take it to be, having warped from there, and for
+///   how much longer.
 /// - `stats`: what it has done so far in the run.
 pub struct Player {
     pub pos:            Vec2,
@@ -472,6 +494,9 @@ pub struct Player {
     pub mirror:         f32,
     pub mirror_size:    f32,
     pub leech:          Option<Leech>,
+    pub riding:         bool,
+    pub grudge:         f32,
+    pub unseen:         (Vec2, f32),
     pub deja:           Option<(f32, f32)>,
     pub scorched:       f32,
     pub sight:          f32,
@@ -548,6 +573,9 @@ impl Player {
             mirror:         0.0,
             mirror_size:    0.0,
             leech:          None,
+            riding:         false,
+            grudge:         0.0,
+            unseen:         (Vec2::ZERO, 0.0),
             deja:           None,
             scorched:       0.0,
             sight:          0.0,
@@ -1619,6 +1647,7 @@ impl World {
         self.step_tethers(dt);
         self.separate_enemies();
         self.step_combat(dt, trail_due);
+        self.step_riders(dt);
         self.step_rivets(dt);
         for pilot in std::mem::take(&mut self.caught) {
             if inputs.get(pilot).is_some_and(|i: &PlayerInput| i.shoot) && self.players[pilot].alive() {
@@ -2277,6 +2306,7 @@ impl World {
         player.echo = (player.echo - dt).max(0.0);
         player.warped = (player.warped - dt).max(0.0);
         player.gorged = (player.gorged - dt).max(0.0);
+        player.unseen.1 = (player.unseen.1 - dt).max(0.0);
         player.scorched = (player.scorched - dt).max(0.0);
         player.wounds.retain_mut(|wound: &mut (f32, f32)| {
             wound.1 -= dt;
@@ -2392,11 +2422,18 @@ impl World {
         }
     }
 
-    /// Flies the copies of ships beside them until they fade.
+    /// Flies the copies of ships beside them until they fade, but for those of a
+    /// chrono, which stay where it left them, aiming at what it does.
     fn step_wings(&mut self, dt: f32) {
         for wing in &mut self.wings {
             let leader: &Player = &self.players[wing.owner];
             let dir: Vec2 = from_angle(leader.facing);
+            if leader.loadout.ship == Ship::Chrono {
+                let aim: Vec2 = leader.pos + dir * leader.sight.max(COPY_SIGHT);
+                wing.facing = (aim.y - wing.pos.y).atan2(aim.x - wing.pos.x);
+                wing.timer = if leader.alive() { wing.timer - dt } else { 0.0 };
+                continue;
+            }
             let place: Vec2 = leader.pos + Vec2::new(-dir.y, dir.x) * WING_SIDE - dir * 18.0;
             wing.pos = wing.pos.lerp(place, (dt * 9.0).min(1.0));
             wing.facing = leader.facing;
@@ -2669,7 +2706,9 @@ impl World {
         self.players[pilot].ability_held = held;
 
         match self.players[pilot].loadout.ship {
-            Ship::Vanguard => self.hold_ability(pilot, dt, held && dir != Vec2::ZERO, dir),
+            Ship::Vanguard => {
+                self.hold_ability(pilot, dt, held && (dir != Vec2::ZERO || self.players[pilot].riding), dir)
+            }
             Ship::Bulwark => {
                 self.hold_ability(pilot, dt, held, dir);
                 if self.players[pilot].boosting {
@@ -2823,6 +2862,77 @@ impl World {
         }
     }
 
+    /// The comet of the ship `pilot` closest to it and within `reach`, not one of
+    /// the smaller ones it let go of: where it is, how fast it goes, and how long
+    /// ago it was fired.
+    fn own_comet(&self, pilot: usize, reach: f32) -> Option<(Vec2, Vec2, f32)> {
+        let pos: Vec2 = self.players[pilot].pos;
+        let own = |b: &&Bullet| -> bool {
+            b.friendly && b.owner == pilot && b.charged && b.weapon == WeaponType::Pulse && !b.destroyed
+        };
+        let biggest: f32 = self
+            .bullets
+            .iter()
+            .filter(own)
+            .map(|b: &Bullet| b.size)
+            .fold(0.0, f32::max);
+        self.bullets
+            .iter()
+            .filter(own)
+            .filter(|b: &&Bullet| b.size > biggest * 0.9 && (b.pos - pos).length() < reach)
+            .min_by(|a: &&Bullet, b: &&Bullet| (a.pos - pos).length_sq().total_cmp(&(b.pos - pos).length_sq()))
+            .map(|b: &Bullet| (b.pos, b.vel, b.max_life - b.life))
+    }
+
+    /// Has a ship that just started boosting jump on the back of the comet it just
+    /// fired, if it did and can.
+    fn mount_comet(&mut self, pilot: usize) {
+        let fresh = |comet: &(Vec2, Vec2, f32)| -> bool { comet.2 < RIDE_WINDOW };
+        if !self.players[pilot].loadout.has(Upgrade::CometRider) {
+            return;
+        }
+        let Some((at, _, _)) = self.own_comet(pilot, RIDE_REACH).filter(fresh) else {
+            return;
+        };
+        self.players[pilot].riding = true;
+        let (pos, color): (Vec2, Rgb) = (self.players[pilot].pos, WeaponType::Pulse.color());
+        self.fx.spawn_warp(pos, at, self.players[pilot].facing);
+        self.fx.spawn_ring(at, 70.0, color);
+        self.fx.spawn_popup(at - Vec2::Y * 50.0, "RIDE IT!".into(), color);
+        self.jolt(pilot, 6.0);
+    }
+
+    /// Carries every ship riding a comet along with it, untouchable, until it
+    /// bursts or the ship lets go, which throws it on ahead.
+    fn step_riders(&mut self, dt: f32) {
+        for pilot in 0..self.players.len() {
+            if !self.players[pilot].riding {
+                continue;
+            }
+            let held: bool = self.players[pilot].boosting && self.players[pilot].alive();
+            let comet: Option<(Vec2, Vec2, f32)> = self.own_comet(pilot, RIDE_REACH).filter(|_| held);
+            let Some((at, vel, _)) = comet else {
+                let player: &mut Player = &mut self.players[pilot];
+                player.riding = false;
+                player.invulnerable = player.invulnerable.max(RIDE_GRACE);
+                let pos: Vec2 = player.pos;
+                self.fx.spawn_ring(pos, 80.0, WeaponType::Pulse.color());
+                self.burst(pos, WeaponType::Pulse.color(), 18, 300.0, 0.4, 6.0);
+                continue;
+            };
+            let player: &mut Player = &mut self.players[pilot];
+            let gap: Vec2 = at - player.pos;
+            let step: Vec2 = gap.normalise() * gap.length().min(RIDE_CATCH * dt);
+            player.pos = self.arena.slide(player.pos, PLAYER_SIZE, step).pos;
+            player.vel = vel * RIDE_KEPT;
+            player.invulnerable = player.invulnerable.max(2.0 * dt);
+            let (pos, back): (Vec2, Vec2) = (player.pos, vel.normalise() * -1.0);
+            let side: Vec2 = Vec2::new(-back.y, back.x) * (self.rng.signed() * 18.0);
+            self.fx
+                .spawn_spark(pos + side, back * 260.0, WeaponType::Pulse.color(), 0.3, 5.0);
+        }
+    }
+
     fn start_boost(&mut self, pilot: usize, dir: Vec2) {
         let player: &mut Player = &mut self.players[pilot];
         let dodges: bool = player.energy >= DODGE_MINIMUM;
@@ -2846,6 +2956,8 @@ impl World {
                 owner:  pilot,
             });
         }
+
+        self.mount_comet(pilot);
 
         let nova: u32 = self.players[pilot].loadout.rank(Upgrade::Nova);
         if nova > 0 && dodges {
@@ -2904,12 +3016,14 @@ impl World {
         let reflects: bool = self.players[pilot].loadout.has(Upgrade::Mirror);
         let color: Rgb = self.ship_color(pilot);
         let mut caught: Vec<Vec2> = Vec::new();
+        let mut held: f32 = 0.0;
         for bullet in self.bullets.iter_mut().filter(|b: &&mut Bullet| !b.friendly) {
             if (bullet.pos - pos).length() > cover {
                 continue;
             }
 
             caught.push(bullet.pos);
+            held += bullet.damage;
             if reflects {
                 bullet.friendly = true;
                 bullet.owner = pilot;
@@ -2921,10 +3035,17 @@ impl World {
             }
         }
         let player: &mut Player = &mut self.players[pilot];
+        if player.loadout.has(Upgrade::Grudge) {
+            player.grudge = (player.grudge + held / GRUDGE_FULL).min(1.0);
+        }
         if player.loadout.has(Upgrade::Absorber) {
             player.energy = (player.energy + ABSORBED * caught.len() as f32).min(1.0);
         }
+        let soaks: bool = self.players[pilot].loadout.has(Upgrade::Grudge);
         for spot in caught {
+            if soaks {
+                self.fx.spawn_wisp(spot, pos, (255, 90, 60));
+            }
             self.burst(spot, color, 6, 160.0, 0.3, 5.0);
             self.cue(Cue::Blocked);
         }
@@ -2991,6 +3112,9 @@ impl World {
         player.energy_delay = BOOST_DELAY;
         player.invulnerable = player.invulnerable.max(untouchable);
         player.warped = HARVEST_WINDOW;
+        if player.loadout.has(Upgrade::Blackout) {
+            player.unseen = (from, UNSEEN_TIME);
+        }
         if player.loadout.has(Upgrade::ColdJump) {
             player.charge_rest = 0.0;
         }
@@ -3142,6 +3266,7 @@ impl World {
             })
             .collect();
         let flying: Vec<bool> = self.players.iter().map(Player::alive).collect();
+        let unseen: Vec<(Vec2, f32)> = self.players.iter().map(|p: &Player| p.unseen).collect();
         let maws: Vec<(Vec2, f32)> = (0..self.players.len())
             .filter(|&pilot: &usize| self.players[pilot].maw > 0.0)
             .map(|pilot: usize| (self.players[pilot].pos, self.maw_reach(pilot)))
@@ -3170,9 +3295,10 @@ impl World {
 
         for enemy in &mut self.enemies {
             let stats: EnemyStats = enemy.kind.stats();
+            let fooled: f32 = if enemy.kind.is_boss() { UNSEEN_BOSS } else { 0.0 };
             let target: Vec2 = (0..ships.len())
                 .filter(|&i: &usize| flying[i])
-                .map(|i: usize| ships[i].0)
+                .map(|i: usize| if unseen[i].1 > fooled { unseen[i].0 } else { ships[i].0 })
                 .chain(beacon)
                 .min_by(|a: &Vec2, b: &Vec2| (*a - enemy.pos).length_sq().total_cmp(&(*b - enemy.pos).length_sq()))
                 .unwrap_or(enemy.pos);
@@ -5486,6 +5612,92 @@ pub mod tests {
         assert!(hurt(60) > 100.0);
         assert!((hurt(60) - hurt(600)).abs() < hurt(60) * 0.1);
         assert!(world_with(Ship::Vanguard).satellite(0).is_none());
+    }
+
+    #[test]
+    fn boosting_right_after_a_comet_rides_it_untouchable_until_it_ends() {
+        let ride = |tricks: &[Upgrade], wait: usize| -> (f32, bool, bool) {
+            let mut world: World = world_with(Ship::Vanguard);
+            world.arena = Arena::open();
+            world.enemies.clear();
+            world.demo = false;
+            let start: Vec2 = Vec2::new(500.0, 700.0);
+            (world.players[0].pos, world.players[0].facing) = (start, 0.0);
+            for trick in tricks {
+                world.players[0].loadout.grant(*trick);
+            }
+            world.players[0].charge = 1.0;
+            world.release_charge(0);
+            for _ in 0..wait {
+                world.step(DT, &PlayerInput::default());
+            }
+            let (mut rode, mut hurt): (bool, bool) = (false, false);
+            for _ in 0..40 {
+                world.step(DT, &boosting(Vec2::X));
+                if world.players[0].riding {
+                    rode = true;
+                    hurt |= world.hurt_player(0, 5.0);
+                }
+            }
+            let far: f32 = world.players[0].pos.x - start.x;
+            for _ in 0..90 {
+                world.step(DT, &PlayerInput::default());
+            }
+            assert!(!world.players[0].riding);
+            (far, rode, hurt)
+        };
+        let (plain, rider): ((f32, bool, bool), (f32, bool, bool)) = (ride(&[], 2), ride(&[Upgrade::CometRider], 2));
+        assert!(
+            !plain.1 && rider.1 && !rider.2 && rider.0 > plain.0 + 60.0,
+            "{plain:?} {rider:?}"
+        );
+        assert!(!ride(&[Upgrade::CometRider], 45).1);
+    }
+
+    #[test]
+    fn a_grudge_grows_with_what_the_shield_stops_and_goes_into_one_shockwave() {
+        let mut world: World = world_with(Ship::Bulwark);
+        world.players[0].loadout.grant(Upgrade::Grudge);
+        world.enemies.clear();
+        let strength = |world: &mut World| -> f32 {
+            world.bullets.clear();
+            world.players[0].charge = 1.0;
+            world.release_charge(0);
+            world.bullets[0].damage
+        };
+        let plain: f32 = strength(&mut world);
+        world.bullets.clear();
+        let pos: Vec2 = world.players[0].pos;
+        for _ in 0..40 {
+            world
+                .bullets
+                .push(Bullet::hostile(pos + Vec2::X * 30.0, Vec2::ZERO, 12.0));
+        }
+        world.step(DT, &boosting(Vec2::ZERO));
+        assert_eq!(world.players[0].grudge, 1.0);
+        assert!((strength(&mut world) / plain - 2.0).abs() < 1e-3);
+        assert!((strength(&mut world) / plain - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_blackout_has_enemies_go_for_where_a_phantom_warped_from() {
+        let heads_back = |tricks: &[Upgrade]| -> bool {
+            let mut world: World = world_with(Ship::Phantom);
+            world.arena = Arena::open();
+            world.players[0].pos = Vec2::new(900.0, 600.0);
+            for trick in tricks {
+                world.players[0].loadout.grant(*trick);
+            }
+            world.enemies.clear();
+            world.warp(0, Vec2::X);
+            add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(1020.0, 600.0));
+            let before: f32 = world.enemies[0].pos.x;
+            for _ in 0..20 {
+                world.step(DT, &PlayerInput::default());
+            }
+            world.enemies[0].pos.x < before
+        };
+        assert!(heads_back(&[Upgrade::Blackout]) && !heads_back(&[]));
     }
 
     #[test]

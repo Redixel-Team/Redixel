@@ -13,7 +13,7 @@ use crate::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
     },
-    device::{Device, DeviceKind},
+    device::{COPY_TIME, Device, DeviceKind, SENTRY_SIZE},
     dial,
     effects::CREST_STEP,
     enemy::{ARMOR_GAP, BEAM_WARNING, Enemy, EnemyKind, EnemyStats, MIRROR_SPAN, Mode},
@@ -30,8 +30,8 @@ use crate::{
     view::{Canvas, snapped},
     weapon::{Bullet, HOSTILE_COLOR, WeaponType},
     world::{
-        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, SLAM_RADIUS, Strike,
-        TWIN_REVIVAL, World,
+        Asteroid, BASTION_REACH, BEACON_SIZE, Beacon, Decoy, HOLE_CORE, Pickup, Player, REVIVE_RADIUS, SLAM_RADIUS,
+        Strike, TWIN_REVIVAL, UNSEEN_BOSS, World,
     },
 };
 
@@ -188,6 +188,9 @@ pub fn draw_world(
         draw_player(world, canvas, art, pilot);
     }
     draw_mirrors(world, canvas, art);
+    for dome in &world.devices {
+        draw_sentry(world, canvas, art, dome);
+    }
     for turret in world.devices.iter().filter(|d: &&Device| d.kind == DeviceKind::Turret) {
         let ending: bool = turret.timer < 1.0 && (world.time * 12.0).fract() < 0.5;
         let tint: Color = if ending {
@@ -921,6 +924,168 @@ fn draw_dome(world: &World, canvas: &mut Canvas, dome: &Device) {
 /// How long a dome takes to spring up.
 const DOME_SPRING: f32 = 0.3;
 
+/// Draws a copy of a ship: a vanguard's wingman, or what a chrono left of itself,
+/// a ghost of light in the middle of a dial running out, torn by lines of static.
+fn draw_copy(world: &World, canvas: &mut Canvas, art: &Art, copy: &Decoy) {
+    const TICKS: usize = 24;
+    let ship: Ship = world.players[copy.owner].loadout.ship;
+    let color: Color = opaque(world.ship_color(copy.owner));
+    let sprite: &Sprite = art.ship(ship, copy.facing);
+    if ship != Ship::Chrono {
+        canvas.image(sprite, copy.pos, 1.0, color.with_alpha(0.8));
+        return;
+    }
+    let left: f32 = (copy.timer / COPY_TIME).clamp(0.0, 1.0);
+    let time: f32 = world.time;
+    let jump: f32 = if (time * 7.0).fract() < 0.15 { 2.0 * PIXEL } else { 0.0 };
+    draw_glow(canvas, art, copy.pos, 1.0, color.with_alpha(0.3));
+    for (off, tint) in [
+        (-jump - PIXEL, Color::rgb(0.4, 0.7, 1.0)),
+        (jump + PIXEL, Color::rgb(1.0, 0.75, 0.4)),
+    ] {
+        canvas.image(sprite, copy.pos + Vec2::X * off, 1.0, tint.with_alpha(0.35));
+    }
+    canvas.image(sprite, copy.pos, 1.0, color.with_alpha(0.65));
+    for k in 0..TICKS {
+        let share: f32 = k as f32 / TICKS as f32;
+        let out: Vec2 = from_angle(share * TAU - PI / 2.0);
+        let big: bool = k % 6 == 0;
+        let (inner, shade): (f32, f32) = (if big { 33.0 } else { 37.0 }, if share < left { 0.9 } else { 0.12 });
+        canvas.line(copy.pos + out * inner, copy.pos + out * 42.0, PIXEL, color.with_alpha(shade));
+    }
+    let hand: Vec2 = from_angle(left * TAU - PI / 2.0);
+    canvas.line(
+        copy.pos + hand * 22.0,
+        copy.pos + hand * 40.0,
+        2.0 * PIXEL,
+        Color::WHITE.with_alpha(0.9),
+    );
+}
+
+/// Draws where enemies still take a phantom to be: its shape breaking up into
+/// shreds of smoke, and a question over every enemy fooled by it.
+fn draw_unseen(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
+    const SHREDS: usize = 14;
+    const FOOLED: f32 = 620.0;
+    let player: &Player = &world.players[pilot];
+    let (ghost, left): (Vec2, f32) = player.unseen;
+    if left <= 0.0 {
+        return;
+    }
+    let color: Color = opaque(world.ship_color(pilot));
+    let fade: f32 = (left / 0.5).min(1.0);
+    let flicker: f32 = 0.45 + 0.2 * (world.time * 30.0).sin();
+    draw_glow(canvas, art, ghost, 0.8, color.with_alpha(0.2 * fade));
+    for k in 0..SHREDS {
+        let own: f32 = k as f32 * 2.399;
+        let rise: f32 = (world.time * 0.9 + k as f32 * 0.173).fract();
+        let at: Vec2 = ghost + from_angle(own + rise * 1.5) * (20.0 + 30.0 * rise);
+        canvas.square(at, PIXEL * (2.0 - rise), color.with_alpha(0.45 * (1.0 - rise) * fade));
+    }
+    let sprite: &Sprite = art.ship(player.loadout.ship, player.facing);
+    for (k, strength) in [(1.0, 0.35), (-1.0, 0.35), (0.0, flicker + 0.3)] {
+        let torn: f32 = k * PIXEL * (1.0 + (world.time * 9.0).sin());
+        canvas.image(
+            sprite,
+            ghost + Vec2::X * torn,
+            1.0,
+            Color::WHITE.lerp(color, 0.3).with_alpha(strength * fade),
+        );
+    }
+    for enemy in &world.enemies {
+        let taken_in: bool = !enemy.kind.is_rooted() && !enemy.illusion && (enemy.pos - ghost).length() < FOOLED;
+        if taken_in && (!enemy.kind.is_boss() || left > UNSEEN_BOSS) {
+            let above: f32 = enemy.pos.y - enemy.kind.stats().size / 2.0 - 36.0;
+            let bob: f32 = (world.time * 8.0 + enemy.pos.x).sin() * PIXEL;
+            canvas.text_centered("?", enemy.pos.x, above + bob, Style::Small, color.with_alpha(fade));
+        }
+    }
+}
+
+/// Draws the grudge a bulwark's shield holds: embers gathering round the ship one
+/// by one, redder and beating faster the bigger it is, flaring once it is whole.
+fn draw_grudge(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
+    const EMBERS: usize = 12;
+    let player: &Player = &world.players[pilot];
+    let grudge: f32 = player.grudge;
+    if grudge <= 0.0 {
+        return;
+    }
+    let beat: f32 = 0.6 + 0.4 * (world.time * (6.0 + 10.0 * grudge)).sin();
+    let glow: Color = opaque(world.ship_color(pilot)).lerp(Color::rgb(1.0, 0.25, 0.15), grudge);
+    draw_glow(canvas, art, player.pos, 0.7 + grudge, glow.with_alpha(0.55 * grudge * beat));
+    let lit: usize = (grudge * EMBERS as f32).ceil() as usize;
+    for k in 0..lit {
+        let turn: f32 = TAU * k as f32 / EMBERS as f32 + world.time * (0.8 + 2.0 * grudge);
+        let at: Vec2 = player.pos + from_angle(turn) * 39.0;
+        let tail: Vec2 = player.pos + from_angle(turn - 0.22) * 39.0;
+        canvas.line(tail, at, PIXEL, glow.with_alpha(0.5));
+        canvas.square(at, 2.0 * PIXEL, glow.lerp(Color::WHITE, 0.4 * beat));
+    }
+    if grudge >= 1.0 {
+        for k in 0..6 {
+            let out: Vec2 = from_angle(TAU * k as f32 / 6.0 - world.time * 1.5);
+            let reach: f32 = 48.0 + 9.0 * beat;
+            canvas.line(player.pos + out * 45.0, player.pos + out * reach, 2.0 * PIXEL, glow);
+        }
+    }
+}
+
+/// Draws a ship riding its comet: a bow of fire ahead of it, and streaks of speed
+/// tearing past on both sides.
+fn draw_rider(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
+    const STREAKS: usize = 10;
+    let player: &Player = &world.players[pilot];
+    if !player.riding {
+        return;
+    }
+    let color: Color = opaque(WeaponType::Pulse.color());
+    let way: Vec2 = player.vel.normalise();
+    let side: Vec2 = Vec2::new(-way.y, way.x);
+    draw_glow(canvas, art, player.pos, 1.6, color.with_alpha(0.5));
+    for (near, width, shade) in [(34.0, 3.0, 0.95), (42.0, 2.0, 0.6), (50.0, 1.0, 0.35)] {
+        let tip: Vec2 = player.pos + way * near;
+        for wing in [-1.0, 1.0] {
+            let back: Vec2 = player.pos - way * 12.0 + side * (wing * near * 0.95);
+            let tone: Color = Color::WHITE.lerp(color, 1.0 - shade);
+            canvas.line(tip, back, width * PIXEL, tone.with_alpha(shade));
+        }
+    }
+    for k in 0..STREAKS {
+        let gone: f32 = (world.time * 4.0 + k as f32 * 0.37).fract();
+        let aside: f32 = ((k as f32 * 0.618).fract() - 0.5) * 110.0;
+        let from: Vec2 = player.pos + side * aside + way * (60.0 - 200.0 * gone);
+        canvas.line(from, from - way * 42.0, PIXEL, color.with_alpha(0.7 * (1.0 - gone)));
+    }
+}
+
+/// Draws the disc running round the edge of a dome, and the cut of light it drags
+/// along the rim behind it.
+fn draw_sentry(world: &World, canvas: &mut Canvas, art: &Art, dome: &Device) {
+    const CUT: usize = 14;
+    let Some(at) = world.sentry(dome) else { return };
+    let color: Color = opaque(world.ship_color(dome.owner));
+    let out: Vec2 = (at - dome.pos).normalise();
+    let angle: f32 = out.y.atan2(out.x);
+    canvas.blend(Blend::Additive);
+    for k in 0..CUT {
+        let (a, b): (f32, f32) = (k as f32 * 0.075, (k + 1) as f32 * 0.075);
+        let gone: f32 = k as f32 / CUT as f32;
+        let (from, to): (Vec2, Vec2) = (
+            dome.pos + from_angle(angle - a) * dome.reach,
+            dome.pos + from_angle(angle - b) * dome.reach,
+        );
+        let tone: Color = Color::WHITE.lerp(color, (gone * 2.0).min(1.0));
+        canvas.line(from, to, PIXEL * (5.0 - 4.0 * gone), tone.with_alpha(0.8 * (1.0 - gone)));
+    }
+    canvas.blend(Blend::Alpha);
+    let disc: Bullet = Bullet {
+        size: SENTRY_SIZE,
+        ..Bullet::new(WeaponType::Disc, at, Vec2::X)
+    };
+    draw_disc(canvas, art, &disc, (color, world.time * 1.6));
+}
+
 /// Draws the lights under the ships: warnings, explosions and auras.
 fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks), me: usize) {
     let ship: Ship = world.players[me].loadout.ship;
@@ -937,8 +1102,12 @@ fn draw_lights(world: &World, canvas: &mut Canvas, (art, clocks): (&Art, &Clocks
     }
     dial::draw_bent(world, canvas);
     for wing in &world.wings {
-        let tint: Color = opaque(Ship::Vanguard.stats().color).with_alpha(0.8);
-        canvas.image(art.ship(Ship::Vanguard, wing.facing), wing.pos, 1.0, tint);
+        draw_copy(world, canvas, art, wing);
+    }
+    for pilot in (0..world.players.len()).filter(|&p: &usize| world.players[p].alive()) {
+        draw_unseen(world, canvas, art, pilot);
+        draw_grudge(world, canvas, art, pilot);
+        draw_rider(world, canvas, art, pilot);
     }
     draw_auras(world, canvas, art);
     for boss in world.enemies.iter().filter(|e: &&Enemy| e.cast.is_some()) {
@@ -1722,7 +1891,12 @@ fn draw_player(world: &World, canvas: &mut Canvas, art: &Art, pilot: usize) {
     }
 
     let blinking: bool = player.invulnerable > 0.0 && !world.demo && (world.time * 20.0).sin() > 0.0;
-    let alpha: f32 = if blinking { 0.35 } else { 1.0 };
+    let cloaked: bool = player.unseen.1 > 0.0;
+    let alpha: f32 = match blinking {
+        _ if cloaked => 0.45 + 0.1 * (world.time * 12.0).sin(),
+        true => 0.35,
+        false => 1.0,
+    };
     let ship: Ship = world.players[pilot].loadout.ship;
     let color: Color = opaque(world.ship_color(pilot));
     canvas.image(art.ship(ship, player.facing), player.pos, 1.0, Color::WHITE.with_alpha(alpha));

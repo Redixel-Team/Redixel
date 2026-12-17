@@ -212,7 +212,7 @@ pub struct Snapshot {
     pub asteroids:   Vec<(Point, f32)>,
     pub hazards:     Vec<HazardState>,
     pub decoys:      Vec<(Point, f32)>,
-    pub wings:       Vec<(Point, f32)>,
+    pub wings:       Vec<(Point, f32, u8, f32)>,
     pub devices:     Vec<DeviceState>,
     pub late:        Vec<(Point, f32, Rgb, f32)>,
     pub rivets:      Vec<(Point, u8, f32)>,
@@ -264,6 +264,9 @@ pub struct ShipState {
     pub mirror:         f32,
     pub mirror_size:    f32,
     pub leech:          Option<u32>,
+    pub grudge:         f32,
+    pub riding:         bool,
+    pub unseen:         (Point, f32),
 }
 
 /// What there is to see of an enemy.
@@ -455,6 +458,9 @@ impl World {
                     mirror:         p.mirror,
                     mirror_size:    p.mirror_size,
                     leech:          p.leech.map(|l: crate::tongue::Leech| l.boss),
+                    grudge:         p.grudge,
+                    riding:         p.riding,
+                    unseen:         (point(p.unseen.0), p.unseen.1),
                 })
                 .collect(),
             enemies:     self.enemies.iter().map(enemy_state).collect(),
@@ -536,7 +542,11 @@ impl World {
                 })
                 .collect(),
             decoys:      self.decoys.iter().map(|d: &Decoy| (point(d.pos), d.facing)).collect(),
-            wings:       self.wings.iter().map(|w: &Decoy| (point(w.pos), w.facing)).collect(),
+            wings:       self
+                .wings
+                .iter()
+                .map(|w: &Decoy| (point(w.pos), w.facing, w.owner as u8, w.timer))
+                .collect(),
             devices:     self
                 .devices
                 .iter()
@@ -615,6 +625,9 @@ impl World {
             player.maw = ship.maw;
             player.mirror = ship.mirror;
             player.mirror_size = ship.mirror_size;
+            player.grudge = ship.grudge;
+            player.riding = ship.riding;
+            player.unseen = (vec(ship.unseen.0), ship.unseen.1);
             player.leech = ship.leech.map(|boss: u32| crate::tongue::Leech {
                 boss,
                 offset: Vec2::ZERO,
@@ -745,8 +758,17 @@ impl World {
                 .collect()
         };
         self.decoys = copies(&snapshot.decoys);
-        self.wings = copies(&snapshot.wings);
         let crew: usize = self.players.len();
+        self.wings = snapshot
+            .wings
+            .iter()
+            .map(|&(pos, facing, owner, timer): &(Point, f32, u8, f32)| Decoy {
+                pos: vec(pos),
+                facing,
+                timer,
+                owner: (owner as usize).min(crew - 1),
+            })
+            .collect();
         self.devices = snapshot
             .devices
             .iter()

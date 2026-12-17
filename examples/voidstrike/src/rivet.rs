@@ -7,10 +7,12 @@ use redixel::prelude::Vec2;
 
 use crate::{
     common::{distance_to_segment, from_angle},
+    effects::Burn,
     enemy::Enemy,
+    pace::Late,
     upgrade::Upgrade,
     weapon::{Bullet, WeaponType},
-    world::{Cue, World},
+    world::{Blast, Cue, World},
 };
 
 /// How long a rivet stays, how many of a ship's stay at once, and how far into
@@ -37,6 +39,10 @@ const WIRE_POWER: f32 = 300.0;
 const WIRE_BITE: f32 = 0.25;
 const WIRE_DAMAGE: f32 = 9.0;
 const WIRE_REACH_ACROSS: f32 = 6.0;
+/// How far and how hard each of them blows up as it is called in, if rigged to.
+const DEMOLITION: (f32, f32) = (48.0, 13.0);
+/// How long after one the next goes off, from the farthest in to the ship.
+const DEMOLITION_STEP: f32 = 0.03;
 /// How fast called-in rivets fly back, and how hard they hit on the way.
 const RECALL_SPEED: f32 = 900.0;
 
@@ -174,11 +180,30 @@ impl World {
     /// home doing `damage` to whatever it goes through on the way.
     pub(crate) fn recall_rivets(&mut self, pilot: usize, reach: f32, damage: f32) {
         let ship: Vec2 = self.players[pilot].pos;
-        let called: Vec<Rivet> = self
+        let mut called: Vec<Rivet> = self
             .rivets
             .extract_if(.., |r: &mut Rivet| r.owner == pilot && (r.pos - ship).length() < reach)
             .collect();
-        for rivet in called {
+        let rigged: bool = self.players[pilot].loadout.has(Upgrade::Demolition);
+        called.sort_by(|a: &Rivet, b: &Rivet| (b.pos - ship).length_sq().total_cmp(&(a.pos - ship).length_sq()));
+        for (k, rivet) in called.into_iter().enumerate() {
+            if rigged {
+                self.burst(rivet.pos, (255, 240, 170), 4, 180.0, 0.25, 4.0);
+                let (radius, harm): (f32, f32) = DEMOLITION;
+                let blast: Blast = Blast {
+                    pos: rivet.pos,
+                    radius,
+                    enemy_damage: harm * self.damage_multiplier(pilot),
+                    player_damage: 0.0,
+                    color: WeaponType::Rivet.color(),
+                    owner: Some(pilot),
+                    burn: Burn::Fire,
+                    weapon: Some(WeaponType::Rivet),
+                    heavy: false,
+                };
+                let after: f32 = k as f32 * DEMOLITION_STEP;
+                self.late.push((after, Late::Blast(blast)));
+            }
             let home: Vec2 = (ship - rivet.pos).normalise();
             let shot: Bullet = self.forge(pilot, rivet.pos, from_angle(home.y.atan2(home.x)));
             self.bullets.push(Bullet {
@@ -281,6 +306,31 @@ mod tests {
         }
         assert!(world.enemies[0].health < 50_000.0);
         assert!(world.bullets.iter().all(|b: &Bullet| b.destroyed) || world.bullets.is_empty());
+    }
+
+    #[test]
+    fn demolition_blows_up_each_rivet_called_in_where_it_was() {
+        let boom = |tricks: &[Upgrade]| -> f32 {
+            let mut world: World = riveting(Vec2::new(900.0, 600.0), tricks);
+            world.players[0].pos = Vec2::new(600.0, 600.0);
+            for k in 0..4 {
+                world.drive_rivet(0, Vec2::new(895.0, 590.0 + k as f32 * 5.0), Some(host(&world)));
+            }
+            world.recall_rivets(0, 500.0, 0.0);
+            world.bullets.clear();
+            for _ in 0..20 {
+                world.step(DT, &crate::world::PlayerInput::default());
+            }
+            50_000.0
+                - world
+                    .enemies
+                    .iter()
+                    .find(|e: &&Enemy| e.max_health == 50_000.0)
+                    .unwrap()
+                    .health
+        };
+        let (plain, rigged): (f32, f32) = (boom(&[]), boom(&[Upgrade::Demolition]));
+        assert!(rigged - plain >= 4.0 * DEMOLITION.1 * 0.9, "{plain} {rigged}");
     }
 
     #[test]

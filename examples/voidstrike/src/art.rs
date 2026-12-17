@@ -44,17 +44,17 @@ macro_rules! sheet {
 }
 
 /// Each letter of the larger face, a pixel for each of its dots.
-const LARGE_FONT: [char; 48] = [
-    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', 'A',
-    'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X',
-    'Y', 'Z',
+const LARGE_FONT: [char; 49] = [
+    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', '?',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W',
+    'X', 'Y', 'Z',
 ];
 
 /// Each letter of the smaller face.
-const TINY_FONT: [char; 48] = [
-    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', 'A',
-    'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X',
-    'Y', 'Z',
+const TINY_FONT: [char; 49] = [
+    '!', '%', '(', ')', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ':', '<', '>', '?',
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W',
+    'X', 'Y', 'Z',
 ];
 
 /// Each [`Ship`], turning clockwise from facing right.
@@ -1537,6 +1537,15 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
+
+    #[test]
+    fn every_letter_drawn_for_a_face_is_loaded_with_it() {
+        for (style, letters) in [(Style::Small, &LARGE_FONT), (Style::Tiny, &TINY_FONT)] {
+            for c in (' '..='~').filter(|c: &char| !c.is_ascii_lowercase()) {
+                assert_eq!(style.picture(c).is_some(), letters.contains(&c), "{style:?} {c:?}");
+            }
+        }
+    }
 
     #[test]
     fn the_ship_turns_through_every_direction() {

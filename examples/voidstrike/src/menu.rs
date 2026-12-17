@@ -710,7 +710,7 @@ fn draw_pilot_stats(canvas: &mut Canvas, world: &World, pilot: usize, (left, col
 /// How far apart a merchant's wares stand and where their tops are, how much a
 /// chosen one rises, and where the way out is and how big.
 const WARE_SPACING: f32 = 300.0;
-const WARE_TOP: f32 = 168.0;
+const WARE_TOP: f32 = 186.0;
 const WARE_RISE: f32 = 15.0;
 const LEAVE_CENTER: Vec2 = Vec2::new(MID, 651.0);
 const LEAVE_SIZE: Vec2 = Vec2::new(210.0, 42.0);

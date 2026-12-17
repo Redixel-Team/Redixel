@@ -22,6 +22,7 @@ const NODE_SIZE: f32 = 45.0;
 /// The columns of the ship, of the three general branches, and of the weapons and
 /// what cards did to them.
 const SHIP_COLUMN: f32 = 121.5;
+const SHIP_EDGE: f32 = 228.0;
 const BRANCH_COLUMNS: [f32; 3] = [337.5, 517.5, 697.5];
 const ARSENAL_LEFT: f32 = 846.0;
 const TUNING_COLUMNS: [f32; 2] = [996.0, 1062.0];
@@ -43,6 +44,10 @@ const PAIR_SIDE: f32 = 39.0;
 
 /// How far apart what a ship's ability learnt from cards is shown.
 const TRICK_SPACING: f32 = 48.0;
+
+/// How many of those fit in a row, and where the rows are when it takes two.
+const TRICKS_A_ROW: usize = 3;
+const TRICK_ROWS: [f32; 2] = [478.5, 523.5];
 
 const INFO_POS: Vec2 = Vec2::new(MID - 360.0, 558.0);
 const INFO_SIZE: Vec2 = Vec2::new(720.0, 96.0);
@@ -96,10 +101,20 @@ fn node_center(upgrade: Upgrade) -> Vec2 {
 /// What `ship`'s ability can learn, and where each is shown, in a row under what
 /// the tree has for it.
 fn tricks(ship: Ship) -> impl Iterator<Item = (Upgrade, Vec2)> {
-    Upgrade::tricks(ship).enumerate().map(|(i, trick): (usize, Upgrade)| {
-        let x: f32 = SHIP_COLUMN + (i as f32 - 1.0) * TRICK_SPACING;
-        (trick, Vec2::new(x, FIRST_ROW + LAST_ROW as f32 * ROW_HEIGHT))
-    })
+    let count: usize = Upgrade::tricks(ship).count();
+    Upgrade::tricks(ship)
+        .enumerate()
+        .map(move |(i, trick): (usize, Upgrade)| {
+            let (row, column): (usize, usize) = (i / TRICKS_A_ROW, i % TRICKS_A_ROW);
+            let across: usize = (count - row * TRICKS_A_ROW).min(TRICKS_A_ROW);
+            let x: f32 = SHIP_COLUMN + (column as f32 - (across as f32 - 1.0) / 2.0) * TRICK_SPACING;
+            let y: f32 = if count > TRICKS_A_ROW {
+                TRICK_ROWS[row]
+            } else {
+                FIRST_ROW + LAST_ROW as f32 * ROW_HEIGHT
+            };
+            (trick, Vec2::new(x, y))
+        })
 }
 
 /// What `cursor` points at on `ship`'s upgrade tree.
@@ -161,7 +176,7 @@ pub fn draw_tree(
     ] {
         canvas.text_centered(title, x, 120.0, Style::Small, Color::WHITE);
     }
-    for x in [228.0, 804.0] {
+    for x in [SHIP_EDGE, 804.0] {
         canvas.rect(Vec2::new(x, 120.0), Vec2::new(PIXEL, 411.0), LOCKED);
     }
     for (name, group, x) in [
@@ -497,7 +512,19 @@ mod tests {
         for ship in Ship::ALL {
             for (trick, at) in tricks(ship) {
                 assert_eq!(tree_spot(ship, at), Some(TreeSpot::Trick(trick)));
-                assert!(at.x - ARSENAL_SLOT / 2.0 >= 0.0 && at.y + ARSENAL_SLOT / 2.0 < INFO_POS.y);
+                let half: f32 = ARSENAL_SLOT / 2.0;
+                assert!(
+                    at.x - half >= 0.0 && at.x + half < SHIP_EDGE && at.y + half < INFO_POS.y,
+                    "{trick:?}"
+                );
+                let clear = |other: Vec2, size: f32| -> bool {
+                    (other.x - at.x).abs() >= half + size / 2.0 || (other.y - at.y).abs() >= half + size / 2.0
+                };
+                assert!(
+                    Upgrade::tree(ship).all(|u: Upgrade| clear(node_center(u), NODE_SIZE)),
+                    "{trick:?}"
+                );
+                assert!(tricks(ship).all(|(t, pos): (Upgrade, Vec2)| t == trick || clear(pos, ARSENAL_SLOT)));
             }
             for (weapon, y) in arsenal(ship) {
                 for (x, fusion) in ARSENAL_COLUMNS.into_iter().zip(weapon.fusions()) {

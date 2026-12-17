@@ -23,8 +23,8 @@ use crate::{
     tree::{self, TreeSpot},
     upgrade::Loadout,
     view::{
-        Bounds, Canvas, FollowCamera, SLACK_HUD, SLACK_THUMBS, resolution_for, set_small_interface, small_interface,
-        surface_size, ui_camera, visible_size,
+        Bounds, Canvas, FollowCamera, SLACK_HUD, SLACK_THUMBS, resolution_for, set_small_interface, set_wide_view,
+        small_interface, surface_size, ui_camera, visible_size, wide_view,
     },
     weapon::WeaponType,
     world::{Cue, Player, PlayerInput, World},
@@ -343,11 +343,13 @@ impl Voidstrike {
         }
     }
 
-    /// Draws in whole pixels, whatever size the window is by now.
-    fn fit_window(ctx: &mut dyn GameContext<Action>) {
+    /// Draws in whole pixels, whatever size the window is by now, showing more of
+    /// the map once it fills the screen, but not on a phone, where it always does.
+    fn fit_window(&self, ctx: &mut dyn GameContext<Action>) {
+        set_wide_view(ctx.fullscreen() && !self.pad.active);
         ctx.set_internal_resolution(None);
         let window: Vec2 = surface_size(ctx);
-        ctx.set_internal_resolution(Some(resolution_for(window, small_interface())));
+        ctx.set_internal_resolution(Some(resolution_for(window, small_interface() || wide_view())));
     }
 
     fn read_input(&self, ctx: &dyn GameContext<Action>) -> PlayerInput {
@@ -1243,7 +1245,7 @@ impl Game for Voidstrike {
 
         self.art = Some(Art::load(ctx));
         self.audio = Some(Audio::load(ctx));
-        Self::fit_window(ctx);
+        self.fit_window(ctx);
         ctx.set_bloom(Some(BLOOM));
         if let Some(phase) = self.join_invite(ctx) {
             self.phase = phase;
@@ -1255,7 +1257,7 @@ impl Game for Voidstrike {
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        Self::fit_window(ctx);
+        self.fit_window(ctx);
         let screen: bool = ctx.vsync();
         ctx.set_frame_rate_limit(self.fps_limit.filter(|_: &u32| !screen).map(f64::from));
 

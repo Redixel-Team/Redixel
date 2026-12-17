@@ -54,6 +54,35 @@ pub fn small_interface() -> bool {
     SMALL_INTERFACE.load(Ordering::Relaxed)
 }
 
+/// Whether the map is drawn smaller for more of it to show, as it is when the game
+/// fills the screen: everything, the interface with it, follows.
+static WIDE_VIEW: AtomicBool = AtomicBool::new(false);
+
+/// Shows more of the map from now on, or as little as ever.
+pub fn set_wide_view(wide: bool) {
+    WIDE_VIEW.store(wide, Ordering::Relaxed);
+}
+
+/// Whether more of the map shows.
+pub fn wide_view() -> bool {
+    WIDE_VIEW.load(Ordering::Relaxed)
+}
+
+/// How big the pixels of a wide view are, as a share of what fits, before rounding
+/// down to whole ones, and the smallest it makes them.
+const WIDE_SHARE: f32 = 0.75;
+const WIDE_LEAST: f32 = 3.0;
+
+/// How many of the pixels of a `size`-sized surface one of the game's covers.
+fn map_pixels(size: Vec2, wide: bool) -> f32 {
+    let fits: f32 = whole_scale(size).max(1.0);
+    if wide {
+        (fits * WIDE_SHARE).floor().max(WIDE_LEAST).min(fits)
+    } else {
+        fits
+    }
+}
+
 /// How big the pixels of a small interface are, as a share of the map's, before
 /// rounding down to whole ones, and the smallest that still show fine text.
 const SMALL_SHARE: f32 = 0.75;
@@ -62,15 +91,15 @@ const SMALL_LEAST: f32 = 2.0;
 /// The resolution to draw at in a `window`-sized window: the largest whole
 /// scale that fits twice [`RESOLUTION`], so that every pixel of the game is the
 /// same size and has room for the interface to be drawn finer, with more of the
-/// map showing where there is room to spare. With a `small` interface it is half
-/// that scale, for the interface to have smaller whole pixels than the map. A
-/// window too small for that gets the bare resolution, squeezed.
-pub fn resolution_for(window: Vec2, small: bool) -> InternalResolution {
+/// map showing where there is room to spare. With a `fine` one, for a small
+/// interface or a wide view, it is half that scale, for those to have smaller
+/// whole pixels. A window too small for that gets the bare resolution, squeezed.
+pub fn resolution_for(window: Vec2, fine: bool) -> InternalResolution {
     let fits: f32 = (whole_scale(window) / 2.0).floor();
     if fits < 1.0 {
         return InternalResolution::new(2 * RESOLUTION.0, 2 * RESOLUTION.1);
     }
-    let scale: f32 = if small { (fits / 2.0).floor().max(1.0) } else { fits };
+    let scale: f32 = if fine { (fits / 2.0).floor().max(1.0) } else { fits };
 
     let even = |length: f32| -> u32 { (length / scale) as u32 / 2 * 2 };
     InternalResolution {
@@ -82,7 +111,7 @@ pub fn resolution_for(window: Vec2, small: bool) -> InternalResolution {
 /// How many of the surface's pixels an arena unit covers, always a whole number
 /// for each of the game's.
 fn fit_zoom(surface: Vec2) -> f32 {
-    whole_scale(surface).max(1.0) / PIXEL
+    map_pixels(surface, wide_view()) / PIXEL
 }
 
 /// How much of the map a `surface`-sized surface shows.
@@ -93,7 +122,7 @@ pub fn visible_size(surface: Vec2) -> Vec2 {
 /// How many of the surface's pixels a unit of the interface covers: as many as
 /// one of the map, or fewer if it is `small`, whole for each of the game's.
 fn interface_zoom(surface: Vec2, small: bool) -> f32 {
-    let fits: f32 = whole_scale(surface).max(1.0);
+    let fits: f32 = map_pixels(surface, wide_view());
     let pixels: f32 = if small {
         (fits * SMALL_SHARE).floor().max(SMALL_LEAST).min(fits)
     } else {
@@ -635,6 +664,25 @@ mod tests {
 
         let tiny: InternalResolution = resolution_for(Vec2::ZERO, true);
         assert_eq!((tiny.width, tiny.height), (2 * RESOLUTION.0, 2 * RESOLUTION.1));
+    }
+
+    #[test]
+    fn a_wide_view_shows_more_of_the_map_in_whole_pixels_and_never_tiny_ones() {
+        for (width, height, pixels) in [
+            (1280, 720, 3.0),
+            (1366, 768, 3.0),
+            (1920, 1080, 3.0),
+            (2560, 1440, 4.0),
+            (3440, 1440, 4.0),
+            (3840, 2160, 6.0),
+        ] {
+            let window: Vec2 = Vec2::new(width as f32, height as f32);
+            let resolution: InternalResolution = resolution_for(window, true);
+            let surface: Vec2 = Vec2::new(resolution.width as f32, resolution.height as f32);
+            let scale: f32 = (resolution.viewport(window).size / surface.x).x;
+            assert_eq!(map_pixels(surface, true) * scale, pixels, "{width}x{height}");
+            assert!(map_pixels(surface, true) <= map_pixels(surface, false));
+        }
     }
 
     #[test]

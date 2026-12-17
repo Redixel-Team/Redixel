@@ -141,8 +141,10 @@ const WING_SIDE: f32 = 58.0;
 /// each step of the way.
 const UNDERTOW_REACH: f32 = 170.0;
 const UNDERTOW_PULL: f32 = 7.0;
-/// How long a chrono can still take back what a hit cost it.
-const WOUND_TIME: f32 = 3.0;
+/// How long after a hit a chrono can still take back what it cost, and how long
+/// it has to wait after doing so to do it again.
+const WOUND_TIME: f32 = 2.0;
+pub(crate) const REWIND_REST: f32 = 12.0;
 /// How far apart allies can be for a tether to bind them, how close to it
 /// something has to come to be hurt, and how hard.
 pub const TETHER_RANGE: f32 = 520.0;
@@ -461,7 +463,8 @@ pub struct Player {
     pub echo:           f32,
     pub warped:         f32,
     pub hourglass:      bool,
-    pub wound:          (f32, f32),
+    pub wounds:         Vec<(f32, f32)>,
+    pub rewind_rest:    f32,
     pub bite:           f32,
     pub gorged:         f32,
     pub maw:            f32,
@@ -536,7 +539,8 @@ impl Player {
             echo:           0.0,
             warped:         0.0,
             hourglass:      true,
-            wound:          (0.0, 0.0),
+            wounds:         Vec::new(),
+            rewind_rest:    0.0,
             bite:           0.0,
             gorged:         0.0,
             maw:            0.0,
@@ -1685,8 +1689,7 @@ impl World {
         let taken: f32 = (damage * ferocity(self.wave)).min(self.players[pilot].loadout.max_health() * WORST_HIT);
         self.players[pilot].health -= taken;
         self.players[pilot].stats.taken += taken;
-        let wound: &mut (f32, f32) = &mut self.players[pilot].wound;
-        *wound = (wound.0 + taken, WOUND_TIME);
+        self.players[pilot].wounds.push((taken, WOUND_TIME));
         if self.players[pilot].loadout.holds(Relic::Voltaic) {
             self.zap(pilot);
         }
@@ -2275,9 +2278,16 @@ impl World {
         player.warped = (player.warped - dt).max(0.0);
         player.gorged = (player.gorged - dt).max(0.0);
         player.scorched = (player.scorched - dt).max(0.0);
-        player.wound.1 -= dt;
-        if player.wound.1 <= 0.0 {
-            player.wound.0 = 0.0;
+        player.wounds.retain_mut(|wound: &mut (f32, f32)| {
+            wound.1 -= dt;
+            wound.1 > 0.0
+        });
+        let resting: bool = player.rewind_rest > 0.0;
+        player.rewind_rest = (player.rewind_rest - dt).max(0.0);
+        if resting && player.rewind_rest == 0.0 {
+            let above: Vec2 = player.pos - Vec2::Y * 40.0;
+            let color: Rgb = self.ship_color(pilot);
+            self.fx.spawn_popup(above, "REWIND READY".into(), color);
         }
         self.step_repeats(pilot, dt);
         let player: &mut Player = &mut self.players[pilot];

@@ -692,7 +692,7 @@ impl Upgrade {
             .or(Upgrade::Reverb),
             Upgrade::Rewind => Info::new(
                 "REWIND",
-                "THE FIELD GIVES BACK THE HULL JUST LOST",
+                "THE FIELD GIVES BACK HULL LOST IN THE LAST 2S, EVERY 12S",
                 1,
                 Group::Ability(Ship::Chrono),
             ),
@@ -1009,7 +1009,7 @@ impl Loadout {
     pub fn max_health(&self) -> f32 {
         let plating: f32 = self.rank(Upgrade::Plating) as f32 * 25.0;
         let whole: f32 = self.ship.stats().health + self.rank(Upgrade::Bulkheads) as f32 * 25.0 + plating;
-        whole * (1.0 - self.sacrificed) * self.ascension(Ascent::Hull)
+        (whole * (1.0 - self.sacrificed) * self.ascension(Ascent::Hull)).round()
     }
 
     pub fn repair(&self) -> f32 {

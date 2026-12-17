@@ -15,7 +15,7 @@ use crate::{
     ship::Ship,
     upgrade::{Loadout, Upgrade},
     weapon::{Bullet, WeaponType},
-    world::{Blast, Cue, Player, World},
+    world::{Blast, Cue, Player, REWIND_REST, World},
 };
 
 /// What an ability sets up.
@@ -200,10 +200,24 @@ impl World {
         if let Some(field) = self.devices.last_mut() {
             field.stops = stops;
         }
-        if rewinds {
-            let lost: f32 = std::mem::take(&mut self.players[pilot].wound.0);
-            self.heal(pilot, lost);
+        if rewinds && self.players[pilot].rewind_rest <= 0.0 {
+            self.rewind(pilot);
         }
+    }
+
+    /// Gives the ship `pilot` back the hull it just lost, if any, after which it
+    /// has to wait to do so again.
+    fn rewind(&mut self, pilot: usize) {
+        let player: &mut Player = &mut self.players[pilot];
+        let lost: f32 = player.wounds.drain(..).map(|wound: (f32, f32)| wound.0).sum();
+        if lost <= 0.0 {
+            return;
+        }
+        player.rewind_rest = REWIND_REST;
+        let above: Vec2 = player.pos - Vec2::Y * 40.0;
+        self.heal(pilot, lost);
+        let color: Rgb = self.ship_color(pilot);
+        self.fx.spawn_popup(above, format!("REWIND +{}", lost.ceil()), color);
     }
 
     /// Opens a debt of time at `pos` for the ship `pilot`, from a shot charged that
@@ -1024,6 +1038,24 @@ mod tests {
         assert!(world.players[0].health < full);
         world.open_field(0);
         assert!((world.players[0].health - full).abs() < 0.01);
+
+        let hit = |world: &mut World| -> f32 {
+            world.players[0].invulnerable = 0.0;
+            assert!(world.hurt_player(0, 12.0));
+            world.players[0].health
+        };
+        let hurt: f32 = hit(&mut world);
+        world.open_field(0);
+        assert_eq!(world.players[0].health, hurt, "it has to rest first");
+        world.players[0].rewind_rest = 0.0;
+        for _ in 0..(2.3 / DT) as usize {
+            world.players[0].invulnerable = 1.0;
+            world.step(DT, &PlayerInput::default());
+        }
+        let late: f32 = world.players[0].health;
+        world.open_field(0);
+        assert_eq!(world.players[0].health, late, "it was too long ago");
+        assert_eq!(world.players[0].rewind_rest, 0.0);
 
         let charged = |seconds: f32| -> f32 {
             let mut world: World = aboard(Ship::Chrono, &[Upgrade::Stopwatch], None);

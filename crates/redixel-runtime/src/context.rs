@@ -123,6 +123,8 @@ pub struct Context<A: InputAction> {
     pub(crate) internal_resolution: Option<InternalResolution>,
     pub(crate) bloom: Option<Bloom>,
     pub(crate) keep_screen_on: bool,
+    pub(crate) vsync: bool,
+    pub(crate) frame_rate_limit: Option<f64>,
     pub(crate) camera_3d: Camera3d,
     pub(crate) input: InputManager<A>,
     pub(crate) commands: Vec<DrawCommand>,
@@ -160,6 +162,8 @@ impl<A: InputAction> Context<A> {
             internal_resolution: None,
             bloom: None,
             keep_screen_on: false,
+            vsync: true,
+            frame_rate_limit: None,
             camera_3d: Camera3d::default(),
             input: InputManager::new(),
             commands: Vec::with_capacity(1024),
@@ -376,6 +380,22 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     fn set_internal_resolution(&mut self, resolution: Option<InternalResolution>) {
         self.internal_resolution = resolution.filter(|r: &InternalResolution| r.width > 0 && r.height > 0);
         self.update_mouse_units();
+    }
+
+    fn set_vsync(&mut self, on: bool) {
+        self.vsync = on;
+    }
+
+    fn vsync(&self) -> bool {
+        self.vsync
+    }
+
+    fn set_frame_rate_limit(&mut self, limit: Option<f64>) {
+        self.frame_rate_limit = limit.filter(|fps: &f64| *fps > 0.0);
+    }
+
+    fn frame_rate_limit(&self) -> Option<f64> {
+        self.frame_rate_limit
     }
 
     fn set_keep_screen_on(&mut self, on: bool) {

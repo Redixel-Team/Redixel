@@ -25,7 +25,7 @@ use self::{
     gpu::{Backend, FrameInput, Gpu},
 };
 use crate::{
-    config::RendererConfig,
+    config::{RendererConfig, is_vsync},
     geometry::{Geometry, TRIANGLE_INDICES, triangle_vertices_3d},
     layers::Layers,
 };
@@ -111,6 +111,18 @@ impl Renderer {
     /// requested one when the surface does not support it.
     pub fn present_mode(&self) -> PresentMode {
         self.gpu.present_mode()
+    }
+
+    /// Whether frames wait for the screen's refresh.
+    pub fn vsync(&self) -> bool {
+        is_vsync(self.gpu.present_mode())
+    }
+
+    /// Has frames wait for the screen's refresh, or not, until changed again, and
+    /// returns whether they do: `true` whatever was asked if the surface has no
+    /// way to do without it.
+    pub fn set_vsync(&mut self, on: bool) -> bool {
+        self.gpu.set_vsync(on)
     }
 
     pub fn set_clear_color(&mut self, color: Color) {

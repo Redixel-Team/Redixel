@@ -109,10 +109,8 @@ const SAW_SHARE: f32 = 0.35;
 const COMET_FAN: f32 = 0.5;
 const COMET_SIZE: f32 = 0.6;
 const COMET_SHARE: f32 = 0.4;
-/// How long after a shockwave its second one comes, how hard it hits next to the
-/// first, how many stretches make it up all around the ship, and how far from its
-/// middle they start.
-const WAVE_AGAIN: (f32, f32) = (0.5, 0.5);
+/// How many stretches make up a shockwave going all around its ship, and how far
+/// from its middle they start.
 const WAVE_AROUND: u32 = 36;
 const WAVE_START: f32 = 40.0;
 /// How many more phase blades a fan of them has.
@@ -453,43 +451,9 @@ impl World {
             .echoes
             .extract_if(.., |echo: &mut (f32, Bullet)| echo.0 <= 0.0)
             .collect();
-        let mut waves: Vec<usize> = Vec::new();
-        for (_, mut shot) in due {
-            if shot.weapon == WeaponType::Hammer && shot.charged {
-                let ship: &Player = &self.players[shot.owner];
-                if !ship.alive() {
-                    continue;
-                }
-                shot.pos = ship.pos + shot.vel.normalise() * WAVE_START;
-                if !waves.contains(&shot.owner) {
-                    waves.push(shot.owner);
-                }
-            } else {
-                self.fx.spawn_ring(shot.pos, 24.0, shot.color());
-            }
+        for (_, shot) in due {
+            self.fx.spawn_ring(shot.pos, 24.0, shot.color());
             self.bullets.push(shot);
-        }
-        for pilot in waves {
-            self.fx
-                .spawn_ring(self.players[pilot].pos, 90.0, WeaponType::Hammer.color());
-            self.jolt(pilot, 5.0);
-            self.cue(Cue::ChargedShot);
-        }
-    }
-
-    /// Has a weaker shockwave like the one `shell` is a stretch of follow soon
-    /// after, all around its ship, wherever that is by then.
-    fn wave_again(&mut self, shell: &Bullet) {
-        let (later, share): (f32, f32) = WAVE_AGAIN;
-        for i in 0..WAVE_AROUND {
-            let way: Vec2 = from_angle(TAU * i as f32 / WAVE_AROUND as f32);
-            let stretch: Bullet = Bullet {
-                vel: way * shell.vel.length(),
-                damage: shell.damage * share,
-                blast_damage: shell.blast_damage * share,
-                ..shell.clone()
-            };
-            self.echoes.push((later, stretch));
         }
     }
 
@@ -623,10 +587,18 @@ impl World {
                 ..plain
             }),
             WeaponType::Hammer => {
-                let (shells, again): (u32, bool) = (count(9), has(Upgrade::SecondWave));
+                let around: bool = has(Upgrade::FullCircle);
+                let shells: u32 = if around { WAVE_AROUND } else { count(9) };
                 for i in 0..shells {
-                    let shell: Bullet = Bullet {
-                        vel: towards(fanned(i, shells, 0.15)) * 620.0,
+                    let (way, from): (Vec2, Vec2) = if around {
+                        let way: Vec2 = towards(TAU * i as f32 / shells as f32);
+                        (way, self.players[pilot].pos + way * WAVE_START)
+                    } else {
+                        (towards(fanned(i, shells, 0.15)), plain.pos)
+                    };
+                    self.bullets.push(Bullet {
+                        pos: from,
+                        vel: way * 620.0,
                         size: 30.0,
                         damage: 32.0 * power,
                         life: 0.55,
@@ -635,11 +607,7 @@ impl World {
                         blast: plain.blast * 0.6,
                         blast_damage: plain.blast_damage * 0.5,
                         ..plain.clone()
-                    };
-                    if again && i == 0 {
-                        self.wave_again(&shell);
-                    }
-                    self.bullets.push(shell);
+                    });
                 }
             }
             WeaponType::Needle => {
@@ -2119,37 +2087,34 @@ mod tests {
     }
 
     #[test]
-    fn a_second_wave_goes_all_around_the_ship_half_a_second_later_at_half_the_strength() {
-        let mut world: World = empty_world();
-        world.enemies.clear();
-        world.arena = Arena::open();
-        (world.players[0].pos, world.players[0].facing) = (Vec2::new(900.0, 600.0), 0.0);
-        world.players[0].base = WeaponType::Hammer;
-        world.players[0].loadout.grant(Upgrade::SecondWave);
-        world.players[0].charge = 1.0;
-        world.release_charge(0);
-        let strong: f32 = world.bullets[0].damage;
-        world.bullets.clear();
-        world.step_echoes(0.4);
-        assert!(world.bullets.is_empty());
-
-        let ship: Vec2 = Vec2::new(1000.0, 700.0);
-        world.players[0].pos = ship;
-        for k in 0..16 {
-            let way: Vec2 = from_angle(TAU * (k as f32 + 0.3) / 16.0);
-            add_enemy(&mut world, EnemyKind::Behemoth, ship + way * 300.0);
-            let foe: &mut Enemy = world.enemies.last_mut().unwrap();
-            (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
-        }
-        world.step_echoes(0.2);
-        assert!(
-            world
-                .bullets
-                .iter()
-                .all(|b: &Bullet| (b.damage - strong * 0.5).abs() < 1e-3)
-        );
-        fly(&mut world, 40);
-        assert!(world.enemies.iter().all(|e: &Enemy| e.health < e.max_health));
+    fn a_full_circle_sends_one_shockwave_all_around_the_ship_as_strong_as_ever() {
+        let wave = |tricks: &[Upgrade]| -> (f32, Vec<bool>, bool) {
+            let mut world: World = empty_world();
+            world.enemies.clear();
+            world.arena = Arena::open();
+            let ship: Vec2 = Vec2::new(900.0, 600.0);
+            (world.players[0].pos, world.players[0].facing) = (ship, 0.0);
+            world.players[0].base = WeaponType::Hammer;
+            for trick in tricks {
+                world.players[0].loadout.grant(*trick);
+            }
+            for k in 0..16 {
+                let way: Vec2 = from_angle(TAU * (k as f32 + 0.3) / 16.0);
+                add_enemy(&mut world, EnemyKind::Behemoth, ship + way * 300.0);
+                let foe: &mut Enemy = world.enemies.last_mut().unwrap();
+                (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+            }
+            world.players[0].charge = 1.0;
+            world.release_charge(0);
+            let strong: f32 = world.bullets[0].damage;
+            fly(&mut world, 40);
+            let hit: Vec<bool> = world.enemies.iter().map(|e: &Enemy| e.health < e.max_health).collect();
+            (strong, hit, world.echoes.is_empty() && world.bullets.is_empty())
+        };
+        let (plain, ahead, _): (f32, Vec<bool>, bool) = wave(&[]);
+        let (round, all, over): (f32, Vec<bool>, bool) = wave(&[Upgrade::FullCircle]);
+        assert!(ahead[0] && !ahead[8] && all.iter().all(|hit: &bool| *hit));
+        assert!(plain == round && over);
     }
 
     #[test]

@@ -148,7 +148,7 @@ pub enum Upgrade {
     Absorber,
     Repulsor,
     WreckingBall,
-    SecondWave,
+    FullCircle,
     ColdJump,
     NeedleStorm,
     Harvest,
@@ -253,7 +253,7 @@ impl Upgrade {
         Upgrade::Absorber,
         Upgrade::Repulsor,
         Upgrade::WreckingBall,
-        Upgrade::SecondWave,
+        Upgrade::FullCircle,
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
@@ -528,9 +528,9 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Bulwark),
             ),
-            Upgrade::SecondWave => Info::new(
-                "SECOND WAVE",
-                "A WEAKER SHOCKWAVE FOLLOWS, ALL AROUND YOU",
+            Upgrade::FullCircle => Info::new(
+                "FULL CIRCLE",
+                "THE SHOCKWAVE GOES OUT ALL AROUND YOU",
                 1,
                 Group::Ability(Ship::Bulwark),
             ),
@@ -783,7 +783,7 @@ impl Upgrade {
             (Upgrade::ForkedTongue | Upgrade::DeepRivets, Group::Ability(ship)) => ship.weapon().name(),
             (
                 Upgrade::SplitComet
-                | Upgrade::SecondWave
+                | Upgrade::FullCircle
                 | Upgrade::BladeFan
                 | Upgrade::SteadyMirror
                 | Upgrade::HydraHook

@@ -17,6 +17,9 @@ use crate::{
 /// what it hits it sits at most.
 pub const RIVET_LIFE: f32 = 6.0;
 pub const MOST_RIVETS: usize = 24;
+/// How long deep rivets stay instead, and how many a ship may have of them.
+const DEEP_LIFE: f32 = 10.0;
+const MOST_DEEP: usize = 36;
 const RIVET_DEPTH: f32 = 0.35;
 /// How hard a rivet on the ground pricks an enemy stepping on it, how often, and
 /// how close it has to come.
@@ -58,16 +61,21 @@ impl World {
             let gap: Vec2 = pos - at;
             (id, gap.normalise() * gap.length().min(size * RIVET_DEPTH))
         });
+        let (life, most): (f32, usize) = if self.players[owner].loadout.has(Upgrade::DeepRivets) {
+            (DEEP_LIFE, MOST_DEEP)
+        } else {
+            (RIVET_LIFE, MOST_RIVETS)
+        };
         self.cue(Cue::RivetStick);
         self.rivets.push(Rivet {
             pos,
             owner,
-            life: RIVET_LIFE,
+            life,
             host,
             prick: 0.0,
         });
         let theirs: usize = self.rivets.iter().filter(|r: &&Rivet| r.owner == owner).count();
-        if theirs > MOST_RIVETS
+        if theirs > most
             && let Some(oldest) = self.rivets.iter().position(|r: &Rivet| r.owner == owner)
         {
             self.rivets.remove(oldest);
@@ -241,6 +249,17 @@ mod tests {
         }
         assert_eq!(world.rivets.len(), MOST_RIVETS);
         assert_eq!(world.rivets[0].pos.x, 105.0);
+
+        world.rivets.clear();
+        world.players[0].loadout.grant(Upgrade::DeepRivets);
+        for k in 0..MOST_DEEP + 5 {
+            world.drive_rivet(0, Vec2::new(100.0 + k as f32, 100.0), None);
+        }
+        assert_eq!(world.rivets.len(), MOST_DEEP);
+        for _ in 0..=(RIVET_LIFE / DT) as usize {
+            world.step_rivets(DT);
+        }
+        assert_eq!(world.rivets.len(), MOST_DEEP);
     }
 
     #[test]

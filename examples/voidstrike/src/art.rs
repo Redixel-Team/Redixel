@@ -264,12 +264,15 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_refuel"),
     png!("icon_broadside"),
     png!("icon_hot_core"),
+    png!("icon_split_comet"),
     png!("icon_absorber"),
     png!("icon_repulsor"),
     png!("icon_wrecking_ball"),
+    png!("icon_second_wave"),
     png!("icon_cold_jump"),
     png!("icon_needle_storm"),
     png!("icon_harvest"),
+    png!("icon_second_pass"),
     png!("icon_long_watch"),
     png!("icon_wide_dome"),
     png!("icon_sanctuary"),
@@ -289,6 +292,7 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_twin_turrets"),
     png!("icon_scuttle"),
     png!("icon_spike_strip"),
+    png!("icon_deep_rivets"),
     png!("icon_wide_maw"),
     png!("icon_bloodletting"),
     png!("icon_transfusion"),
@@ -309,6 +313,7 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_rewind"),
     png!("icon_full_stop"),
     png!("icon_stopwatch"),
+    png!("icon_interest"),
 ];
 
 /// A portal, as it spins, at each of its sizes.

@@ -162,6 +162,11 @@ const DEBT_TIME: f32 = 2.0;
 const DEBT_SHARE: f32 = 0.45;
 const DEBT_AGAIN: (f32, f32) = (0.5, 0.5);
 
+/// How long a debt that bears interest runs, and what share of the harm it does
+/// again.
+const INTEREST_TIME: f32 = 3.0;
+const INTEREST_SHARE: f32 = 0.6;
+
 /// How long enemies stay slow after leaving a field of tar.
 const SLOWED: f32 = 0.25;
 
@@ -224,7 +229,12 @@ impl World {
     /// much that does `power` besides.
     pub(crate) fn open_debt(&mut self, pilot: usize, pos: Vec2, (charge, power): (f32, f32)) {
         let reach: f32 = DEBT_REACH.0 + DEBT_REACH.1 * charge;
-        let mut debt: Device = Device::new(DeviceKind::Debt, (pos, 0.0), (reach, DEBT_TIME), pilot);
+        let time: f32 = if self.players[pilot].loadout.has(Upgrade::Interest) {
+            INTEREST_TIME
+        } else {
+            DEBT_TIME
+        };
+        let mut debt: Device = Device::new(DeviceKind::Debt, (pos, 0.0), (reach, time), pilot);
         debt.power = power;
         self.devices.push(debt);
         self.fx.spawn_ring(pos, reach, WeaponType::Echo.color());
@@ -601,6 +611,15 @@ impl World {
         field.timer = (owner.energy * field.life).max(dt);
     }
 
+    /// What share of the harm done in them the debts of the ship `pilot` do again.
+    fn debt_share(&self, pilot: usize) -> f32 {
+        if self.players[pilot].loadout.has(Upgrade::Interest) {
+            INTEREST_SHARE
+        } else {
+            DEBT_SHARE
+        }
+    }
+
     /// Notes what has been done to the enemies in a debt since it last looked.
     fn step_debt(&mut self, debt: &mut Device) {
         let mut debts: Vec<(u32, f32, f32)> = Vec::new();
@@ -625,7 +644,7 @@ impl World {
             .filter(gone)
             .map(|d: &(u32, f32, f32)| d.1.max(0.0) + d.2)
             .sum();
-        debt.power += left * DEBT_SHARE / debts.len().max(1) as f32;
+        debt.power += left * self.debt_share(debt.owner) / debts.len().max(1) as f32;
         debt.debts = debts;
         debt.lost += left;
         let running: f32 = debt.debts.iter().map(|d: &(u32, f32, f32)| d.2).sum();
@@ -636,6 +655,7 @@ impl World {
     /// and once more soon after if its ship's shots reverberate.
     fn collect_debt(&mut self, debt: &mut Device) {
         let (pilot, color): (usize, Rgb) = (debt.owner, WeaponType::Echo.color());
+        let share: f32 = self.debt_share(pilot);
         let mut dealt: f32 = 0.0;
         for enemy in self.enemies.iter_mut().filter(|e: &&mut Enemy| !e.illusion) {
             if (enemy.pos - debt.pos).length() > debt.reach + enemy.kind.stats().size / 2.0 {
@@ -647,7 +667,7 @@ impl World {
                 .find(|d: &&(u32, f32, f32)| d.0 == enemy.id)
                 .map_or(0.0, |d: &(u32, f32, f32)| d.2);
             let before: f32 = enemy.health.max(0.0);
-            if enemy.hurt(debt.power + owed * DEBT_SHARE, debt.pos) {
+            if enemy.hurt(debt.power + owed * share, debt.pos) {
                 enemy.flash = 0.15;
                 enemy.slayer = pilot;
                 dealt += before - enemy.health.max(0.0);
@@ -1103,7 +1123,12 @@ mod tests {
             dummy(&mut world, Vec2::X * 200.0);
             let pos: Vec2 = world.enemies[0].pos;
             world.open_debt(0, pos, (1.0, 50.0));
-            wait(&mut world, 1.0);
+            let wait_in: f32 = if upgrades.contains(&Upgrade::Interest) {
+                DEBT_TIME + 0.2
+            } else {
+                1.0
+            };
+            wait(&mut world, wait_in);
             world.enemies[0].health -= harm;
             wait(&mut world, 2.5);
             lost(&world) - harm
@@ -1112,6 +1137,8 @@ mod tests {
         let once: f32 = collected(&[], 300.0);
         assert!((once - 50.0 - 300.0 * DEBT_SHARE).abs() < 2.0, "{once}");
         assert!(collected(&[Upgrade::Reverb], 300.0) > once * 1.4);
+        let more: f32 = collected(&[Upgrade::Interest], 300.0);
+        assert!((more - 50.0 - 300.0 * INTEREST_SHARE).abs() < 2.0, "{more}");
 
         let mut world: World = aboard(Ship::Chrono, &[], None);
         dummy(&mut world, Vec2::X * 200.0);

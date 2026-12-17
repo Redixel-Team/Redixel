@@ -104,6 +104,14 @@ const SPLIT_SHARE: f32 = 0.6;
 const SAW_TIME: f32 = 0.4;
 const SAW_BITE: f32 = 0.1;
 const SAW_SHARE: f32 = 0.35;
+/// How far to each side of its way the smaller comets a split one lets go of fly,
+/// and how big they are and how hard they hit, next to it.
+const COMET_FAN: f32 = 0.5;
+const COMET_SIZE: f32 = 0.6;
+const COMET_SHARE: f32 = 0.4;
+/// How long after a shockwave its second one comes, and how hard it hits next to
+/// the first.
+const WAVE_AGAIN: (f32, f32) = (0.5, 0.5);
 /// The color of a shot fired again by itself.
 const ECHO_TINT: Rgb = (170, 140, 255);
 
@@ -572,12 +580,13 @@ impl World {
                 pierce: count(3),
                 blast: 40.0 + 60.0 * charge,
                 blast_damage: 60.0 * power,
+                hops: extra(Upgrade::SplitComet, 1),
                 ..plain
             }),
             WeaponType::Hammer => {
-                let shells: u32 = count(9);
+                let (shells, again): (u32, bool) = (count(9), has(Upgrade::SecondWave));
                 for i in 0..shells {
-                    self.bullets.push(Bullet {
+                    let shell: Bullet = Bullet {
                         vel: towards(fanned(i, shells, 0.15)) * 620.0,
                         size: 30.0,
                         damage: 32.0 * power,
@@ -587,11 +596,21 @@ impl World {
                         blast: plain.blast * 0.6,
                         blast_damage: plain.blast_damage * 0.5,
                         ..plain.clone()
-                    });
+                    };
+                    if again {
+                        let (later, share): (f32, f32) = WAVE_AGAIN;
+                        let weaker: Bullet = Bullet {
+                            damage: shell.damage * share,
+                            blast_damage: shell.blast_damage * share,
+                            ..shell.clone()
+                        };
+                        self.echoes.push((later, weaker));
+                    }
+                    self.bullets.push(shell);
                 }
             }
             WeaponType::Needle => {
-                let blades: u32 = count(3) + blades;
+                let (blades, passes): (u32, u32) = (count(3) + blades, extra(Upgrade::SecondPass, 1));
                 for i in 0..blades {
                     self.bullets.push(Bullet {
                         vel: towards(fanned(i, blades, 0.24)) * 760.0,
@@ -601,6 +620,7 @@ impl World {
                         max_life: 1.0,
                         pierce: 99,
                         returns: true,
+                        hops: passes,
                         ..plain.clone()
                     });
                 }
@@ -828,6 +848,17 @@ impl World {
             }
             if bullet.back {
                 match homes[bullet.owner.min(homes.len() - 1)] {
+                    Some(ship)
+                        if bullet.charged
+                            && bullet.hops > 0
+                            && distance_to_segment(ship, bullet.pos, bullet.pos + bullet.vel * dt) < PLAYER_SIZE =>
+                    {
+                        bullet.hops -= 1;
+                        bullet.vel = -bullet.vel;
+                        (bullet.returns, bullet.back) = (true, false);
+                        bullet.life = bullet.max_life;
+                        bullet.struck.clear();
+                    }
                     Some(ship) if distance_to_segment(ship, bullet.pos, bullet.pos + bullet.vel * dt) < PLAYER_SIZE => {
                         bullet.destroyed = true;
                         if bullet.weapon == WeaponType::Disc && !bullet.charged {
@@ -1195,10 +1226,6 @@ impl World {
         }
 
         bullet.struck.push(self.enemies[target].id);
-        if bullet.charged && bullet.weapon == WeaponType::Disc && bullet.hops > 0 {
-            bullet.hops -= 1;
-            bullet.struck.pop();
-        }
         if bullet.pierce == 0 {
             bullet.destroyed = true;
         } else {
@@ -1228,6 +1255,9 @@ impl World {
         } else {
             Traits::of(bullet).combos()
         };
+        if shot == WeaponType::Pulse && self.bullets[index].charged && self.bullets[index].hops > 0 {
+            self.split_comet(index);
+        }
         if lance && rail {
             self.burst(pos, kind.stats().color, LANCE_SPARKS, 260.0, 0.4, 5.0);
         }
@@ -1252,6 +1282,27 @@ impl World {
         }
         for combo in combos {
             self.set_off_combo(combo, (pilot, shot), pos, damage);
+        }
+    }
+
+    /// Has the comet at `index` let go of two smaller ones, one to each side of its
+    /// way, which leave alone whatever it hit.
+    fn split_comet(&mut self, index: usize) {
+        self.bullets[index].hops = 0;
+        let comet: Bullet = self.bullets[index].clone();
+        let heading: f32 = comet.vel.y.atan2(comet.vel.x);
+        for side in [-COMET_FAN, COMET_FAN] {
+            self.bullets.push(Bullet {
+                vel: from_angle(heading + side) * comet.vel.length(),
+                size: comet.size * COMET_SIZE,
+                damage: comet.damage * COMET_SHARE,
+                blast: comet.blast * COMET_SIZE,
+                blast_damage: comet.blast_damage * COMET_SHARE,
+                pierce: 1,
+                life: comet.max_life,
+                destroyed: false,
+                ..comet.clone()
+            });
         }
     }
 
@@ -2010,6 +2061,93 @@ mod tests {
         fly(&mut venom, 15);
         assert!(once > 0.0 && venom.enemies[0].venom > once);
         assert!(venom.enemies[0].venom <= VENOM_LIMIT);
+    }
+
+    #[test]
+    fn a_split_comet_lets_go_of_two_smaller_ones_once_as_it_hits() {
+        for (tricks, comets) in [(&[][..], 1), (&[Upgrade::SplitComet][..], 3)] {
+            let mut world: World = empty_world();
+            world.enemies.clear();
+            (world.players[0].pos, world.players[0].facing) = (Vec2::new(600.0, 600.0), 0.0);
+            for trick in tricks {
+                world.players[0].loadout.grant(*trick);
+            }
+            for away in [150.0, 190.0] {
+                add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(600.0 + away, 600.0));
+                let foe: &mut Enemy = world.enemies.last_mut().unwrap();
+                (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+            }
+            world.players[0].charge = 1.0;
+            world.release_charge(0);
+            let whole: f32 = world.bullets[0].damage;
+            let mut most: usize = 0;
+            for _ in 0..30 {
+                fly(&mut world, 1);
+                most = most.max(world.bullets.len());
+            }
+            assert_eq!(most, comets);
+            assert!(
+                world
+                    .bullets
+                    .iter()
+                    .filter(|b: &&Bullet| b.damage < whole * 0.5)
+                    .count()
+                    <= 2
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_wave_follows_the_first_half_a_second_later_at_half_the_strength() {
+        let mut world: World = empty_world();
+        world.enemies.clear();
+        world.players[0].base = WeaponType::Hammer;
+        world.players[0].loadout.grant(Upgrade::SecondWave);
+        world.players[0].charge = 1.0;
+        world.release_charge(0);
+        let (shells, strong): (usize, f32) = (world.bullets.len(), world.bullets[0].damage);
+        world.bullets.clear();
+        world.step_echoes(0.4);
+        assert!(world.bullets.is_empty());
+        world.step_echoes(0.2);
+        assert_eq!(world.bullets.len(), shells);
+        assert!(
+            world
+                .bullets
+                .iter()
+                .all(|b: &Bullet| (b.damage - strong * 0.5).abs() < 1e-3)
+        );
+        world.step_echoes(2.0);
+        assert_eq!(world.bullets.len(), shells);
+    }
+
+    #[test]
+    fn phase_blades_go_out_again_with_a_second_pass_and_then_are_done() {
+        let lasts = |tricks: &[Upgrade]| -> (f32, f32) {
+            let mut world: World = empty_world();
+            world.enemies.clear();
+            world.arena = Arena::open();
+            (world.players[0].pos, world.players[0].facing) = (Vec2::new(900.0, 600.0), 0.0);
+            world.players[0].base = WeaponType::Needle;
+            for trick in tricks {
+                world.players[0].loadout.grant(*trick);
+            }
+            add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(1100.0, 600.0));
+            let foe: &mut Enemy = &mut world.enemies[0];
+            (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+            world.players[0].charge = 1.0;
+            world.release_charge(0);
+            let mut frames: usize = 0;
+            while !world.bullets.is_empty() && frames < 600 {
+                world.enemies[0].pos = Vec2::new(1100.0, 600.0);
+                fly(&mut world, 1);
+                frames += 1;
+            }
+            (frames as f32, 1e6 - world.enemies[0].health)
+        };
+        let (once, twice): ((f32, f32), (f32, f32)) = (lasts(&[]), lasts(&[Upgrade::SecondPass]));
+        assert!((1.8..2.2).contains(&(twice.0 / once.0)), "{once:?} {twice:?}");
+        assert!((1.8..2.2).contains(&(twice.1 / once.1)), "{once:?} {twice:?}");
     }
 
     #[test]

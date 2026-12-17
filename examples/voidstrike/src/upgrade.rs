@@ -144,12 +144,15 @@ pub enum Upgrade {
     Refuel,
     Broadside,
     HotCore,
+    SplitComet,
     Absorber,
     Repulsor,
     WreckingBall,
+    SecondWave,
     ColdJump,
     NeedleStorm,
     Harvest,
+    SecondPass,
     LongWatch,
     WideDome,
     Sanctuary,
@@ -169,6 +172,7 @@ pub enum Upgrade {
     TwinTurrets,
     Scuttle,
     SpikeStrip,
+    DeepRivets,
     WideMaw,
     Bloodletting,
     Transfusion,
@@ -189,11 +193,12 @@ pub enum Upgrade {
     Rewind,
     FullStop,
     Stopwatch,
+    Interest,
 }
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 95] = [
+    pub const ALL: [Upgrade; 100] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -244,12 +249,15 @@ impl Upgrade {
         Upgrade::Refuel,
         Upgrade::Broadside,
         Upgrade::HotCore,
+        Upgrade::SplitComet,
         Upgrade::Absorber,
         Upgrade::Repulsor,
         Upgrade::WreckingBall,
+        Upgrade::SecondWave,
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
+        Upgrade::SecondPass,
         Upgrade::LongWatch,
         Upgrade::WideDome,
         Upgrade::Sanctuary,
@@ -269,6 +277,7 @@ impl Upgrade {
         Upgrade::TwinTurrets,
         Upgrade::Scuttle,
         Upgrade::SpikeStrip,
+        Upgrade::DeepRivets,
         Upgrade::WideMaw,
         Upgrade::Bloodletting,
         Upgrade::Transfusion,
@@ -289,6 +298,7 @@ impl Upgrade {
         Upgrade::Rewind,
         Upgrade::FullStop,
         Upgrade::Stopwatch,
+        Upgrade::Interest,
     ];
 
     /// What each upgrade is.
@@ -494,6 +504,12 @@ impl Upgrade {
                 Group::Ability(Ship::Vanguard),
             ),
             Upgrade::HotCore => Info::new("HOT CORE", "BOOSTING CHARGES YOUR SHOT", 1, Group::Ability(Ship::Vanguard)),
+            Upgrade::SplitComet => Info::new(
+                "SPLIT COMET",
+                "THE COMET LETS GO OF TWO SMALLER ONES AS IT HITS",
+                1,
+                Group::Ability(Ship::Vanguard),
+            ),
             Upgrade::Absorber => Info::new(
                 "ABSORBER",
                 "SHOTS YOUR SHIELD STOPS GIVE ENERGY",
@@ -512,6 +528,12 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Bulwark),
             ),
+            Upgrade::SecondWave => Info::new(
+                "SECOND WAVE",
+                "THE SHOCKWAVE COMES AGAIN SOON AFTER, WEAKER",
+                1,
+                Group::Ability(Ship::Bulwark),
+            ),
             Upgrade::ColdJump => Info::new(
                 "COLD JUMP",
                 "WARPING LETS YOU CHARGE AGAIN AT ONCE",
@@ -527,6 +549,12 @@ impl Upgrade {
             Upgrade::Harvest => Info::new(
                 "HARVEST",
                 "KILLS RIGHT AFTER A WARP GIVE ENERGY",
+                1,
+                Group::Ability(Ship::Phantom),
+            ),
+            Upgrade::SecondPass => Info::new(
+                "SECOND PASS",
+                "THE PHASE BLADES GO OUT AND BACK TWICE",
                 1,
                 Group::Ability(Ship::Phantom),
             ),
@@ -624,6 +652,12 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Engineer),
             ),
+            Upgrade::DeepRivets => Info::new(
+                "DEEP RIVETS",
+                "RIVETS HOLD FOR LONGER, AND MORE OF THEM AT ONCE",
+                1,
+                Group::Ability(Ship::Engineer),
+            ),
             Upgrade::WideMaw => Info::new("WIDE MAW", "THE MAW SUCKS FROM FARTHER", 3, Group::Ship(Ship::Lamprey))
                 .gaining("REACH", 15, "%"),
             Upgrade::Bloodletting => Info::new("BLOODLETTING", "THE MAW DRAINS HARDER", 3, Group::Ship(Ship::Lamprey))
@@ -713,6 +747,12 @@ impl Upgrade {
             Upgrade::Stopwatch => Info::new(
                 "STOPWATCH",
                 "HOLDING THE FIELD CHARGES YOUR SHOT",
+                1,
+                Group::Ability(Ship::Chrono),
+            ),
+            Upgrade::Interest => Info::new(
+                "INTEREST",
+                "A TIME DEBT RUNS LONGER AND CHARGES MORE",
                 1,
                 Group::Ability(Ship::Chrono),
             ),

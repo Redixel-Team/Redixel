@@ -359,6 +359,7 @@ pub struct Split {
 /// - `hops`: how many more foes a shield disc goes on to, or whether a comet
 ///   is yet to let go of smaller ones, and `grind` how much
 ///   longer a saw-edged one bites into the one it is on.
+/// - `orbit`: how much longer a phase blade circles its ship before it flies off.
 #[derive(Debug, Clone)]
 pub struct Bullet {
     pub pos:          Vec2,
@@ -396,6 +397,7 @@ pub struct Bullet {
     pub toughness:    u32,
     pub hops:         u32,
     pub grind:        f32,
+    pub orbit:        f32,
 }
 
 impl Bullet {
@@ -441,6 +443,7 @@ impl Bullet {
             shard: false,
             toughness: 0,
             hops: if weapon == WeaponType::Disc { DISC_HOPS } else { 0 },
+            orbit: 0.0,
             grind: 0.0,
         }
     }

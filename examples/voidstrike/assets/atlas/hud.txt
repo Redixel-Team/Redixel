@@ -14,7 +14,7 @@ icon_ascended_hull 136 40 9 9
 icon_autoloader 146 40 9 9
 icon_barbed 0 60 9 9
 icon_blackout 10 60 9 9
-icon_blade_fan 20 60 9 9
+icon_blade_dance 20 60 9 9
 icon_bloodletting 30 60 9 9
 icon_borrowed_time 40 60 9 9
 icon_broadside 50 60 9 9

@@ -9,6 +9,7 @@ use crate::{
         Attack, CLOUD_LIFE, CLOUD_RADIUS, Cast, Cloud, JET_LENGTH, LEAP_HEIGHT, SHELL_ARC, SLAM_LOCK, Shell,
         ZONE_RADIUS,
     },
+    combat::DANCE_REACH,
     common::{
         ARENA_SIZE, ASTEROID_WARNING, BEAM_LENGTH, BEAM_WIDTH, BLAST_RADIUS, ENEMY_BULLET_SIZE, GUARD_RADIUS, PIXEL,
         PLAYER_SIZE, Rgb, SPAWN_WARNING, VIEW_SIZE, from_angle, opaque,
@@ -2374,6 +2375,22 @@ fn draw_shockwave(canvas: &mut Canvas, art: &Art, bullet: &Bullet) {
 /// Draws one of the needlers' charged shots: a spinning four-pointed blade.
 fn draw_blade(canvas: &mut Canvas, art: &Art, bullet: &Bullet, time: f32) {
     let color: Color = opaque(bullet.color());
+    if bullet.orbit > 0.0 {
+        const WAKE: usize = 12;
+        let out: Vec2 = Vec2::new(bullet.vel.y, -bullet.vel.x).normalise();
+        let (middle, angle): (Vec2, f32) = (bullet.pos - out * DANCE_REACH, out.y.atan2(out.x));
+        for k in 0..WAKE {
+            let gone: f32 = k as f32 / WAKE as f32;
+            let at = |step: usize| -> Vec2 { middle + from_angle(angle - step as f32 * 0.11) * DANCE_REACH };
+            let tone: Color = Color::WHITE.lerp(color, (gone * 2.5).min(1.0));
+            canvas.line(
+                at(k),
+                at(k + 1),
+                PIXEL * (5.0 - 4.0 * gone),
+                tone.with_alpha(0.75 * (1.0 - gone)),
+            );
+        }
+    }
     draw_glow(canvas, art, bullet.pos, 0.9, color.with_alpha(0.4));
     for point in 0..4 {
         let spin: f32 = time * 24.0 + PI / 2.0 * point as f32;

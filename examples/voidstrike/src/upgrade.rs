@@ -154,7 +154,7 @@ pub enum Upgrade {
     ColdJump,
     NeedleStorm,
     Harvest,
-    BladeFan,
+    BladeDance,
     Blackout,
     LongWatch,
     WideDome,
@@ -265,7 +265,7 @@ impl Upgrade {
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
-        Upgrade::BladeFan,
+        Upgrade::BladeDance,
         Upgrade::Blackout,
         Upgrade::LongWatch,
         Upgrade::WideDome,
@@ -576,9 +576,9 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Phantom),
             ),
-            Upgrade::BladeFan => Info::new(
-                "BLADE FAN",
-                "THREE MORE PHASE BLADES IN EVERY THROW",
+            Upgrade::BladeDance => Info::new(
+                "BLADE DANCE",
+                "PHASE BLADES CIRCLE YOU, CUTTING, BEFORE THEY FLY OFF",
                 1,
                 Group::Ability(Ship::Phantom),
             ),
@@ -832,7 +832,7 @@ impl Upgrade {
             (
                 Upgrade::SplitComet
                 | Upgrade::FullCircle
-                | Upgrade::BladeFan
+                | Upgrade::BladeDance
                 | Upgrade::SteadyMirror
                 | Upgrade::HydraHook
                 | Upgrade::Interest

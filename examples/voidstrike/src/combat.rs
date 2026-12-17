@@ -116,8 +116,16 @@ const COMET_SHARE: f32 = 0.4;
 /// from its middle they start.
 const WAVE_AROUND: u32 = 36;
 const WAVE_START: f32 = 40.0;
-/// How many more phase blades a fan of them has.
-const BLADE_FAN: u32 = 3;
+/// How fast a phase blade flies.
+const BLADE_SPEED: f32 = 760.0;
+/// How long phase blades dance round their ship before they fly off, how far out,
+/// how fast they get there, how fast they turn, in radians a second, and how far
+/// ahead at least they are thrown to cross.
+const DANCE_TIME: f32 = 0.7;
+pub const DANCE_REACH: f32 = 72.0;
+const DANCE_OUT: f32 = 0.15;
+const DANCE_SPIN: f32 = 11.0;
+const DANCE_AHEAD: f32 = 280.0;
 /// The color of what a grudge lets out.
 const GRUDGE_COLOR: Rgb = (255, 90, 60);
 /// The color of a shot fired again by itself.
@@ -643,10 +651,19 @@ impl World {
                 }
             }
             WeaponType::Needle => {
-                let blades: u32 = count(3 + extra(Upgrade::BladeFan, BLADE_FAN)) + blades;
+                let blades: u32 = count(3) + blades;
+                let dances: bool = has(Upgrade::BladeDance);
+                let ship: Vec2 = self.players[pilot].pos;
                 for i in 0..blades {
+                    let round: Vec2 = towards(TAU * i as f32 / blades as f32);
                     self.bullets.push(Bullet {
-                        vel: towards(fanned(i, blades, 0.24)) * 760.0,
+                        pos: if dances { ship + round } else { plain.pos },
+                        orbit: if dances { DANCE_TIME } else { 0.0 },
+                        vel: if dances {
+                            Vec2::new(-round.y, round.x) * BLADE_SPEED
+                        } else {
+                            towards(fanned(i, blades, 0.24)) * BLADE_SPEED
+                        },
                         size: 24.0,
                         damage: 27.0 * power,
                         life: 1.0,
@@ -837,6 +854,7 @@ impl World {
         let mut bites: Vec<(usize, usize)> = Vec::new();
         let mut moving_on: Vec<usize> = Vec::new();
         let mut driven: Vec<(usize, Vec2)> = Vec::new();
+        let mut thrown: Vec<(Vec2, Rgb)> = Vec::new();
         let ships: Vec<Vec2> = self.players.iter().map(|p: &Player| p.pos).collect();
         let homes: Vec<Option<Vec2>> = self
             .players
@@ -849,6 +867,14 @@ impl World {
         let paces: Paces = self.paces();
         for (index, bullet) in self.bullets.iter_mut().enumerate() {
             let dt: f32 = if bullet.friendly { dt } else { dt * paces.at(bullet.pos) };
+            if bullet.orbit > 0.0 {
+                let owner: &Player = &self.players[bullet.owner.min(self.players.len() - 1)];
+                bullet.destroyed |= !owner.alive();
+                if Self::dance(bullet, (owner.pos, owner.facing, owner.sight), dt) {
+                    thrown.push((bullet.pos, bullet.color()));
+                }
+                continue;
+            }
             if bullet.grind > 0.0 {
                 let on: Option<usize> = bullet
                     .struck
@@ -982,6 +1008,13 @@ impl World {
         for index in moving_on {
             self.next_hop(index);
         }
+        if !thrown.is_empty() {
+            self.cue(Cue::Shoot(WeaponType::Needle));
+        }
+        for (pos, color) in thrown {
+            self.fx.spawn_ring(pos, 30.0, color);
+            self.burst(pos, color, 8, 220.0, 0.3, 4.0);
+        }
         for (owner, pos) in driven {
             self.drive_rivet(owner.min(self.players.len() - 1), pos, None);
         }
@@ -994,6 +1027,30 @@ impl World {
             self.fx.spawn_ripple(pos, along, color);
         }
         self.fork_bullets();
+    }
+
+    /// Turns a phase blade on round its ship, at `ship`, cutting whatever it has not
+    /// yet this half turn; once its dance is over, throws it at what the ship aims
+    /// at, `sight` away along `facing`, by then. Whether it just did.
+    fn dance(blade: &mut Bullet, (ship, facing, sight): (Vec2, f32, f32), dt: f32) -> bool {
+        let before: f32 = blade.orbit;
+        blade.orbit = (blade.orbit - dt).max(0.0);
+        let danced: f32 = DANCE_TIME - blade.orbit;
+        let angle: f32 = blade.vel.y.atan2(blade.vel.x) - std::f32::consts::FRAC_PI_2 + DANCE_SPIN * dt;
+        let out: Vec2 = from_angle(angle);
+        blade.pos = ship + out * (DANCE_REACH * (danced / DANCE_OUT).min(1.0)).max(1.0);
+        blade.vel = Vec2::new(-out.y, out.x) * (DANCE_SPIN * DANCE_REACH);
+        let half: f32 = std::f32::consts::PI / DANCE_SPIN;
+        if (before / half).ceil() != (blade.orbit / half).ceil() {
+            blade.struck.clear();
+        }
+        if blade.orbit > 0.0 {
+            return false;
+        }
+        let aim: Vec2 = ship + from_angle(facing) * sight.max(DANCE_AHEAD);
+        blade.vel = (aim - blade.pos).normalise() * BLADE_SPEED;
+        blade.struck.clear();
+        true
     }
 
     /// How many shield discs of the ship `pilot` are out, which it has to catch
@@ -2157,18 +2214,49 @@ mod tests {
     }
 
     #[test]
-    fn a_blade_fan_throws_three_more_phase_blades() {
-        let thrown = |tricks: &[Upgrade]| -> usize {
+    fn blades_that_dance_cut_all_around_their_ship_first_then_fly_where_it_aims_and_come_back() {
+        let cut = |tricks: &[Upgrade]| -> (f32, f32, usize) {
             let mut world: World = empty_world();
+            world.enemies.clear();
+            world.arena = Arena::open();
+            let ship: Vec2 = Vec2::new(900.0, 600.0);
+            (world.players[0].pos, world.players[0].facing) = (ship, 0.0);
             world.players[0].base = WeaponType::Needle;
             for trick in tricks {
                 world.players[0].loadout.grant(*trick);
             }
+            for spot in [Vec2::new(-72.0, 0.0), Vec2::new(0.0, 280.0)] {
+                add_enemy(&mut world, EnemyKind::Behemoth, ship + spot);
+                let foe: &mut Enemy = world.enemies.last_mut().unwrap();
+                (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+            }
+            world
+                .bullets
+                .push(Bullet::hostile(ship - Vec2::X * 190.0, Vec2::X * 300.0, 5.0));
             world.players[0].charge = 1.0;
             world.release_charge(0);
-            world.bullets.len()
+            let blades: usize = world.bullets.iter().filter(|b: &&Bullet| b.friendly).count();
+            world.players[0].facing = std::f32::consts::FRAC_PI_2;
+            world.players[0].pos = ship + Vec2::X * 12.0;
+            fly(&mut world, 1);
+            world.players[0].pos = ship;
+            fly(&mut world, (DANCE_TIME / DT) as usize - 2);
+            let out: Vec2 = world
+                .bullets
+                .iter()
+                .filter(|b: &&Bullet| b.orbit > 0.0)
+                .map(|b: &Bullet| b.pos - ship)
+                .fold(Vec2::ZERO, |sum: Vec2, gap: Vec2| sum + gap);
+            assert!(out.length() < 1.0, "they keep apart evenly all round: {out:?}");
+            let near: f32 = 1e6 - world.enemies[0].health;
+            let early: f32 = 1e6 - world.enemies[1].health;
+            fly(&mut world, 180);
+            assert!(world.bullets.iter().all(|b: &Bullet| !b.friendly));
+            (near, 1e6 - world.enemies[1].health - early, blades)
         };
-        assert_eq!(thrown(&[Upgrade::BladeFan]), thrown(&[]) + 3);
+        let (plain, dance): ((f32, f32, usize), (f32, f32, usize)) = (cut(&[]), cut(&[Upgrade::BladeDance]));
+        assert_eq!((plain.0, plain.1, plain.2), (0.0, 0.0, dance.2));
+        assert!(dance.0 > 0.0 && dance.1 > 0.0, "{dance:?}");
     }
 
     #[test]

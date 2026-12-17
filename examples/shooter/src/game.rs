@@ -850,7 +850,6 @@ impl Game for Shooter {
         self.time_since_start += dt;
         self.fx.update(dt);
 
-
         self.update_powerup(dt, w, h);
         self.step_agents(ctx, dt, w, h);
         self.resolve_agent_overlap(w, h);

@@ -810,7 +810,6 @@ impl Game for Client {
                 }
             }
         }
-
     }
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Action>) {

@@ -35,7 +35,6 @@ impl Game for Triangle3d {
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-
         self.rotation += (ctx.delta_time() as f32) * 1.5;
         self.rotation %= std::f32::consts::TAU;
     }

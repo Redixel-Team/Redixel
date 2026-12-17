@@ -103,6 +103,7 @@ pub struct WasmAudioManager {
     decoded:         Mailbox,
     pending:         PendingPlays,
     music:           Option<MusicVoice>,
+    music_speed:     f32,
     app_suspended:   Rc<Cell<bool>>,
     _gesture_resume: Option<GestureResume>,
 }
@@ -131,6 +132,7 @@ impl WasmAudioManager {
             decoded: Rc::new(RefCell::new(VecDeque::new())),
             pending: PendingPlays::default(),
             music: None,
+            music_speed: 1.0,
             app_suspended,
             _gesture_resume: gesture_resume,
         })
@@ -154,7 +156,7 @@ impl WasmAudioManager {
             .map(|&(clip, volume): &(SoundId, f32)| (self.clips.get(clip), volume))
             .collect();
 
-        match loop_layers(&self.ctx, &layers, options, &self.music_gain) {
+        match loop_layers(&self.ctx, &layers, (options, self.music_speed), &self.music_gain) {
             Ok(voice) => {
                 if let Some(outgoing) = self.music.replace(voice) {
                     fade_out_voice(&self.ctx, &outgoing, options.fade_out_previous);
@@ -225,6 +227,16 @@ impl AudioManager for WasmAudioManager {
         let seconds: f32 = clamp_fade(fade).max(MIN_FADE_SECS);
         if let Err(e) = ramp(&self.ctx, &gain.gain(), volume, seconds) {
             log::warn!("Failed to change the volume of music layer {layer}: {e:?}");
+        }
+    }
+
+    fn set_music_speed(&mut self, speed: f32, fade: f32) {
+        self.music_speed = clamp_pitch(speed);
+        let seconds: f32 = clamp_fade(fade).max(MIN_FADE_SECS);
+        for source in self.music.iter().flat_map(|voice: &MusicVoice| &voice.sources) {
+            if let Err(e) = ramp(&self.ctx, &source.playback_rate(), self.music_speed, seconds) {
+                log::warn!("Failed to change the speed of the music: {e:?}");
+            }
         }
     }
 
@@ -300,11 +312,11 @@ fn play_buffer(
 }
 
 /// Builds a track out of `layers`, each a buffer, if it decoded, and its
-/// volume, and starts every source at the same instant.
+/// volume, playing at `speed`, and starts every source at the same instant.
 fn loop_layers(
     ctx: &AudioContext,
     layers: &[(Option<&AudioBuffer>, f32)],
-    options: MusicOptions,
+    (options, speed): (MusicOptions, f32),
     bus: &GainNode,
 ) -> Result<MusicVoice, JsValue> {
     let gain: GainNode = connected_gain(ctx, options.volume, bus)?;
@@ -323,6 +335,7 @@ fn loop_layers(
             let source: AudioBufferSourceNode = ctx.create_buffer_source()?;
             source.set_buffer(Some(buffer));
             source.set_loop(options.looped);
+            source.playback_rate().set_value(speed);
             source.connect_with_audio_node(&layer)?;
             sources.push(source);
         }

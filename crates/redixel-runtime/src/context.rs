@@ -72,6 +72,10 @@ pub enum AudioCommand {
         volume: f32,
         fade:   f32,
     },
+    SetMusicSpeed {
+        speed: f32,
+        fade:  f32,
+    },
     StopMusic {
         fade_out: f32,
     },
@@ -594,6 +598,13 @@ impl<A: InputAction> GameContext<A> for Context<A> {
             layer,
             volume: clamp_volume(volume),
             fade: clamp_fade(fade_seconds),
+        });
+    }
+
+    fn set_music_speed(&mut self, speed: f32, fade_seconds: f32) {
+        self.audio_commands.push(AudioCommand::SetMusicSpeed {
+            speed: clamp_pitch(speed),
+            fade:  clamp_fade(fade_seconds),
         });
     }
 

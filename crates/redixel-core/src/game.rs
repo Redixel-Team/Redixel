@@ -488,6 +488,13 @@ pub trait GameContext<A: InputAction> {
     /// the music does not have is ignored.
     fn set_music_layer_volume(&mut self, layer: usize, volume: f32, fade_seconds: f32);
 
+    /// Moves the speed the music plays at to `speed` over `fade_seconds`, from
+    /// whatever it is, like a record slowed down by hand: `1.0` is as recorded,
+    /// below it the music is slower and deeper, above it faster and higher. Every
+    /// layer stays in step. It lasts until changed again, through any change of
+    /// track, and sounds are not affected.
+    fn set_music_speed(&mut self, speed: f32, fade_seconds: f32);
+
     /// Stops the current music track immediately.
     fn stop_music(&mut self);
 

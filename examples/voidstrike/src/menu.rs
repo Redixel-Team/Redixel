@@ -306,7 +306,11 @@ pub fn draw_multiplayer(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, time: 
 /// where the first of them is.
 pub const HOST_ITEMS: usize = 4;
 pub const CREW_ITEMS: usize = 3;
-pub const LOBBY_TOP: f32 = 408.0;
+pub const LOBBY_TOP: f32 = 417.0;
+
+/// Where the middle of the first ship aboard is, and how far apart they are.
+const ABOARD_TOP: f32 = 175.5;
+const ABOARD_SPACING: f32 = 66.0;
 
 /// Draws who is aboard a run about to be flown together, and what there is to
 /// pick before it starts.
@@ -319,7 +323,7 @@ pub fn draw_lobby(
     time: f32,
 ) {
     draw_overlay(canvas, bounds, MENU_SHADE);
-    Headline::new("CREW", 90.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
+    Headline::new("CREW", 48.0, Style::Large, BLUE).draw(canvas, f32::MAX, time);
 
     let (line, color): (String, Color) = match (&view.address, view.hosting, view.joined) {
         (Some(address), true, _) => (format!("TELL YOUR CREW TO JOIN {address}"), opaque(GOLD)),
@@ -328,14 +332,15 @@ pub fn draw_lobby(
         (Some(address), false, true) => (format!("ABOARD {address}"), opaque(GREEN)),
         (None, false, true) => ("ABOARD".into(), opaque(GREEN)),
     };
-    canvas.text_centered(&line, MID, 162.0, Style::Fine, color);
+    canvas.text_centered(&line, MID, 117.0, Style::Fine, color);
 
     for (i, berth) in berths.iter().enumerate() {
-        let y: f32 = 210.0 + i as f32 * 42.0;
+        let middle: f32 = ABOARD_TOP + i as f32 * ABOARD_SPACING;
+        let y: f32 = middle - 10.5;
         let ship: Color = opaque(berth.ship.stats().color);
         canvas.image(
             art.ship(berth.ship, -std::f32::consts::FRAC_PI_2),
-            Vec2::new(MID - 210.0, y + 9.0),
+            Vec2::new(MID - 210.0, middle),
             1.0,
             Color::WHITE,
         );
@@ -991,6 +996,13 @@ pub fn draw_end(canvas: &mut Canvas, bounds: Bounds, menu: &Menu, world: &World,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ships_of_a_full_crew_fit_in_the_lobby_without_touching() {
+        const SHIP: f32 = 21.0 * PIXEL;
+        let last: f32 = ABOARD_TOP + (crate::net::CREW - 1) as f32 * ABOARD_SPACING;
+        assert!(ABOARD_SPACING > SHIP && last + SHIP / 2.0 <= LOBBY_TOP);
+    }
 
     #[test]
     fn every_relic_held_fits_on_the_pause_screen() {

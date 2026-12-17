@@ -70,8 +70,9 @@ pub enum ToHost {
 /// What the host sends its crew.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ToCrew {
-    /// Who is aboard so far: the ship each wants and whether each is ready.
-    Lobby(Vec<Berth>),
+    /// Who is aboard so far, the ship each has and whether each is ready, and
+    /// which of them this member is.
+    Lobby { berths: Vec<Berth>, seat: usize },
     /// The run starts, with this member in seat `seat`.
     Start {
         seat:  usize,

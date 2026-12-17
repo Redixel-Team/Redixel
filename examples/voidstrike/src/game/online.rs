@@ -10,7 +10,7 @@ use crate::{
     audio::Sfx,
     cards::Table,
     game::{Action, MENU_LOCK, TREE_LOCK},
-    link::{Guest, Host, Link, Seat},
+    link::{Guest, Host, Link, Seat, turned},
     menu::{self, Menu, Pick},
     net::{CREW, PORT, PROTOCOL, SNAPSHOT_EVERY, Stage, ToCrew, ToHost},
     sector::Sector,
@@ -377,13 +377,10 @@ impl Voidstrike {
         }
         let Some(pick) = pick else { return stay(menu, mode) };
 
-        let turn = |ship: Ship, step: i32| -> Ship {
-            let index: i32 = Ship::ALL.iter().position(|s: &Ship| *s == ship).unwrap_or(0) as i32;
-            Ship::ALL[(index + step).rem_euclid(Ship::ALL.len() as i32) as usize]
-        };
         match (hosting, pick.item) {
             (_, 0) => {
-                let ship: Ship = turn(self.lobby_view(mode).ship, pick.step);
+                let seat: usize = self.guest_link().map_or(0, |guest: &mut Guest| guest.seat);
+                let ship: Ship = turned(&self.berths(), Some(seat), self.lobby_view(mode).ship, pick.step);
                 match &mut self.link {
                     Some(Link::Host(host)) => {
                         host.seats[0].ship = ship;
@@ -657,7 +654,7 @@ impl Voidstrike {
                 phase
             }
             ToCrew::Stage(stage) => self.move_on(stage, phase),
-            ToCrew::Lobby(_) => phase,
+            ToCrew::Lobby { .. } => phase,
         }
     }
 

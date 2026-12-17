@@ -58,6 +58,26 @@ impl Seat {
     }
 }
 
+/// Whether nobody among `berths` but the one in `seat` has `ship`.
+fn is_free(berths: &[Berth], seat: Option<usize>, ship: Ship) -> bool {
+    berths
+        .iter()
+        .enumerate()
+        .all(|(other, berth): (usize, &Berth)| Some(other) == seat || berth.ship != ship)
+}
+
+/// The ship `step` places on from `ship` for the one in `seat` of `berths`, or
+/// the first after it that nobody else has: no two ships of a crew are the same.
+pub fn turned(berths: &[Berth], seat: Option<usize>, ship: Ship, step: i32) -> Ship {
+    let count: i32 = Ship::ALL.len() as i32;
+    let index: i32 = Ship::ALL.iter().position(|s: &Ship| *s == ship).unwrap_or(0) as i32;
+    let onward: i32 = if step < 0 { -1 } else { 1 };
+    (0..count)
+        .map(|k: i32| Ship::ALL[(index + step + k * onward).rem_euclid(count) as usize])
+        .find(|ship: &Ship| is_free(berths, seat, *ship))
+        .unwrap_or(ship)
+}
+
 /// The host's side: every seat, and what came in from them since it last looked.
 /// `open` is whether others can still come aboard.
 pub struct Host {
@@ -83,7 +103,8 @@ impl Host {
         while let Some(event) = net.poll() {
             match event {
                 NetworkEvent::Connected(client) if self.open && self.seats.len() < CREW => {
-                    self.seats.push(Seat::new(Some(client), Ship::default()));
+                    let ship: Ship = turned(&self.lobby(), None, Ship::default(), 0);
+                    self.seats.push(Seat::new(Some(client), ship));
                     changed = true;
                 }
                 NetworkEvent::Disconnected(client) => {
@@ -101,7 +122,9 @@ impl Host {
                         match message {
                             ToHost::Input(input) => self.seats[seat].input = input,
                             ToHost::Hello { ship } | ToHost::Choose { ship } if self.open => {
-                                self.seats[seat].ship = ship;
+                                if is_free(&self.lobby(), Some(seat), ship) {
+                                    self.seats[seat].ship = ship;
+                                }
                                 changed = true;
                             }
                             ToHost::Ready(ready) if self.open => {
@@ -124,9 +147,13 @@ impl Host {
         self.seats.iter().position(|s: &Seat| s.client == Some(client))
     }
 
-    /// Tells everyone who is aboard.
+    /// Tells everyone who is aboard, and which of them they are.
     pub fn send_lobby(&self, net: &mut dyn NetworkManager) {
-        self.broadcast(net, &ToCrew::Lobby(self.lobby()));
+        let berths: Vec<Berth> = self.lobby();
+        for seat in 1..self.seats.len() {
+            let berths: Vec<Berth> = berths.clone();
+            self.send(net, seat, &ToCrew::Lobby { berths, seat });
+        }
     }
 
     /// Who is aboard, as the lobby shows it.
@@ -256,7 +283,10 @@ impl Guest {
                 NetworkEvent::Connected(_) => self.joined = true,
                 NetworkEvent::Disconnected(_) => self.lost = true,
                 NetworkEvent::Message(SERVER_ID, _, bytes) => match unpack::<ToCrew>(bytes) {
-                    Some(ToCrew::Lobby(lobby)) => self.lobby = lobby,
+                    Some(ToCrew::Lobby { berths, seat }) => {
+                        self.ship = berths.get(seat).map_or(self.ship, |b: &Berth| b.ship);
+                        (self.lobby, self.seat) = (berths, seat);
+                    }
                     Some(message) => self.inbox.push_back(message),
                     None => {}
                 },
@@ -391,6 +421,32 @@ mod tests {
         assert_eq!(guest.lobby.len(), 2);
         assert_eq!(guest.lobby[1].ship, Ship::Phantom);
         assert!(host.lobby().iter().all(|b: &Berth| b.ready));
+    }
+
+    #[test]
+    fn no_two_ships_of_a_crew_are_the_same() {
+        let (mut host_net, mut guest_net): (End, End) = pair();
+        let (mut host, mut guest): (Host, Guest) = (Host::new(Ship::Vanguard), Guest::new());
+        host.pump(&mut host_net);
+        guest.pump(&mut guest_net);
+        assert!(guest.seat == 1 && guest.ship != Ship::Vanguard && guest.ship == host.seats[1].ship);
+
+        guest.send(&mut guest_net, &ToHost::Choose { ship: Ship::Phantom });
+        host.pump(&mut host_net);
+        guest.send(&mut guest_net, &ToHost::Choose { ship: Ship::Vanguard });
+        host.pump(&mut host_net);
+        guest.pump(&mut guest_net);
+        assert_eq!((host.seats[1].ship, guest.ship), (Ship::Phantom, Ship::Phantom));
+
+        let berths: Vec<Berth> = host.lobby();
+        let (mut ahead, mut back): (Ship, Ship) = (Ship::Vanguard, Ship::Vanguard);
+        for _ in 0..Ship::ALL.len() * 2 {
+            ahead = turned(&berths, Some(0), ahead, 1);
+            back = turned(&berths, Some(0), back, -1);
+            assert!(ahead != Ship::Phantom && back != Ship::Phantom);
+        }
+        assert_eq!(turned(&berths, Some(0), Ship::Vanguard, 0), Ship::Vanguard);
+        assert_eq!(turned(&berths, Some(0), Ship::Bulwark, 1), Ship::Sentinel);
     }
 
     #[test]

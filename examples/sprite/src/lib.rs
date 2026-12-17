@@ -78,7 +78,6 @@ const FACE_UVS: [Vec2; 4] = [
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Action {
-    Exit,
     PanLeft,
     PanRight,
     PanUp,
@@ -280,7 +279,7 @@ impl Game for Sprite {
     type Action = Action;
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         ctx.input_mut().bind(Action::PanLeft, KeyCode::ArrowLeft.into());
         ctx.input_mut().bind(Action::PanRight, KeyCode::ArrowRight.into());
         ctx.input_mut().bind(Action::PanUp, KeyCode::ArrowUp.into());
@@ -301,10 +300,6 @@ impl Game for Sprite {
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        if ctx.input().just_pressed(Action::Exit) {
-            ctx.exit();
-        }
-
         self.move_camera(ctx);
 
         self.rotation += (ctx.delta_time() as f32) * 0.8;

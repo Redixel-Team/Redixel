@@ -1,25 +1,16 @@
 use redixel::prelude::*;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Action {
-    Exit,
-}
-
 struct Triangle;
 
 impl Game for Triangle {
-    type Action = Action;
+    type Action = ();
 
     fn on_start(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         log::info!("triangle::on_start");
     }
 
-    fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-        if ctx.input().just_pressed(Action::Exit) {
-            ctx.exit();
-        }
-    }
+    fn on_update(&mut self, _ctx: &mut dyn GameContext<Self::Action>) {}
 
     fn on_render(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
         ctx.clear_color(Color::rgb(0.1, 0.1, 0.12));

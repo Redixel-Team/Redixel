@@ -149,10 +149,11 @@ impl RuntimeConfig {
             #[cfg(feature = "net")]
             net: None,
             window: WindowConfig {
-                title:      String::from("redixel-headless"),
-                width:      0,
-                height:     0,
-                fullscreen: false,
+                title:       String::from("redixel-headless"),
+                width:       0,
+                height:      0,
+                fullscreen:  false,
+                title_stats: false,
             },
             renderer: RendererConfig::default(),
             audio: AudioConfig::default(),
@@ -344,8 +345,6 @@ impl<G: Game> Runtime<G> {
     }
 
     fn transition_to_running(&mut self, mut renderer: Renderer, window: WindowManager) -> Result<(), RedixelError> {
-        window.request_redraw();
-
         if self.config.avoid_gpu_irq_cpus {
             match redixel_platform::affinity::keep_current_thread_off_gpu_irq_cpus() {
                 Some(cpus) => log::info!("Frame thread kept off GPU interrupt CPUs; running on {cpus:?}."),
@@ -363,6 +362,7 @@ impl<G: Game> Runtime<G> {
         context.set_internal_resolution(self.config.renderer.internal_resolution);
         context.set_vsync(renderer.vsync());
         context.set_frame_rate_limit(Some(self.config.target_fps));
+        context.fullscreen = self.config.window.fullscreen;
 
         let game: G = self.pending_game.take().expect("pending_game already consumed");
         let mut sim: SimulationCore<G> = SimulationCore::new(time, context, game);
@@ -373,6 +373,11 @@ impl<G: Game> Runtime<G> {
         Self::upload_textures(&mut renderer, &mut sim.context);
         let mut audio: Box<dyn AudioManager> = self.config.build_audio();
         Self::upload_sounds(audio.as_mut(), &mut sim.context);
+
+        // Last, because opening the audio device on Windows dispatches window
+        // messages: a redraw already pending would be consumed there, before
+        // there is a state to draw, and no frame would ever request another.
+        window.request_redraw();
 
         self.state = AppState::Running(Box::new(RunningState {
             renderer,
@@ -517,6 +522,10 @@ impl<G: Game> Runtime<G> {
         profile::begin_frame();
         profile::phase("input");
         state.sim.context.tick_input();
+        if state.sim.context.should_exit() {
+            event_loop.exit();
+            return;
+        }
         state.sim.time.begin_frame();
 
         let frame_delta: f64 = state.sim.time.delta_time();
@@ -561,6 +570,10 @@ impl<G: Game> Runtime<G> {
         let vsync: bool = state.renderer.set_vsync(state.sim.context.vsync);
         state.sim.context.set_vsync(vsync);
         state.awake.set(event_loop, state.sim.context.keep_screen_on);
+        if let Some(on) = state.sim.context.fullscreen_request.take() {
+            state.window.set_fullscreen(on);
+        }
+        state.sim.context.fullscreen = state.window.fullscreen();
         state.renderer.set_camera_3d(state.sim.context.camera_3d);
         state.renderer.take_layers(&mut state.sim.context.layers);
         state.renderer.set_blend(Blend::Alpha);
@@ -633,10 +646,12 @@ impl<G: Game> Runtime<G> {
         state.sim.time.set_target_fps(limit);
         state.sim.time.end_frame();
 
-        state
-            .sim
-            .time
-            .every_seconds(1.0, |fps: f64| state.window.set_title_stats(fps, state.sim.context.rtt_ms()));
+        if self.config.window.title_stats {
+            state
+                .sim
+                .time
+                .every_seconds(1.0, |fps: f64| state.window.set_title_stats(fps, state.sim.context.rtt_ms()));
+        }
 
         if !polls(&self.config) {
             state.window.request_redraw();
@@ -816,8 +831,18 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
     /// interval has passed, then lets the event loop dispatch window events
     /// again. A frame longer than the interval still gets one dispatch per
     /// frame.
+    ///
+    /// Otherwise each frame asks for the next, and on Windows a request can be
+    /// lost while something else dispatches window messages, leaving the window
+    /// blank until it is resized. Asking again here costs nothing, since
+    /// requests made before the next redraw add up to one.
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
         if !polls(&self.config) {
+            if cfg!(target_os = "windows")
+                && let AppState::Running(state) = &self.state
+            {
+                state.window.request_redraw();
+            }
             return;
         }
 
@@ -837,7 +862,7 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
 mod tests {
     use mpsc::TryRecvError;
     use redixel_core::{
-        AudioChannel, GameContext, MusicOptions, Rect, SoundId, TextureId, TextureRegion, audio::MIN_PITCH,
+        AudioChannel, GameContext, KeyCode, MusicOptions, Rect, SoundId, TextureId, TextureRegion, audio::MIN_PITCH,
     };
     use redixel_math::{Color, Vec2};
     use redixel_renderer::QuadInstance;
@@ -856,10 +881,11 @@ mod tests {
     fn mock_config() -> RuntimeConfig {
         RuntimeConfig::windowed(
             WindowConfig {
-                width:      800,
-                height:     600,
-                fullscreen: false,
-                title:      String::from("TEST_TITLE"),
+                width:       800,
+                height:      600,
+                fullscreen:  false,
+                title_stats: false,
+                title:       String::from("TEST_TITLE"),
             },
             RendererConfig::default(),
             60.0,
@@ -1003,6 +1029,63 @@ mod tests {
         assert!(ctx.keep_screen_on);
         ctx.set_keep_screen_on(false);
         assert!(!ctx.keep_screen_on);
+    }
+
+    fn key(ctx: &mut Context<()>, key: KeyCode, pressed: bool) {
+        use winit::{
+            event::{ElementState, KeyEvent},
+            keyboard::{Key, KeyLocation, NativeKey, PhysicalKey},
+        };
+
+        ctx.process_input_event(&WindowEvent::KeyboardInput {
+            device_id:    None,
+            is_synthetic: false,
+            event:        KeyEvent {
+                physical_key:            PhysicalKey::Code(key),
+                logical_key:             Key::Unidentified(NativeKey::Unidentified),
+                text:                    None,
+                text_with_all_modifiers: None,
+                location:                KeyLocation::Standard,
+                state:                   if pressed {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                },
+                repeat:                  false,
+                key_without_modifiers:   Key::Unidentified(NativeKey::Unidentified),
+            },
+        });
+        ctx.tick_input();
+    }
+
+    #[test]
+    fn the_exit_key_closes_the_game_only_once_one_is_set_and_only_that_one() {
+        let mut ctx: Context<()> = Context::new();
+        key(&mut ctx, KeyCode::Escape, true);
+        assert!(!ctx.should_exit());
+
+        ctx.set_exit_key(Some(KeyCode::KeyQ));
+        key(&mut ctx, KeyCode::KeyW, true);
+        assert!(!ctx.should_exit());
+        key(&mut ctx, KeyCode::KeyQ, true);
+        assert!(ctx.should_exit());
+
+        ctx.reset_frame();
+        ctx.set_exit_key(None);
+        key(&mut ctx, KeyCode::KeyQ, false);
+        key(&mut ctx, KeyCode::KeyQ, true);
+        assert!(ctx.input().key_just_pressed(KeyCode::KeyQ));
+        assert!(!ctx.should_exit());
+    }
+
+    #[test]
+    fn asking_for_fullscreen_says_so_at_once_and_is_handed_to_the_window_once() {
+        let mut ctx: Context<()> = Context::new();
+        assert!(!ctx.fullscreen());
+        ctx.set_fullscreen(true);
+        assert!(ctx.fullscreen());
+        assert_eq!(ctx.fullscreen_request.take(), Some(true));
+        assert_eq!(ctx.fullscreen_request, None);
     }
 
     #[test]

@@ -61,6 +61,7 @@ Settings controlling the application window dimensions and behavior.
 | `width`                  | Integer | The initial width of the window in pixels.                                                                                                                                                                                                                                                                    |
 | `height`                 | Integer | The initial height of the window in pixels.                                                                                                                                                                                                                                                                   |
 | `fullscreen`             | Boolean | `true` to start in fullscreen mode, `false` for windowed mode.                                                                                                                                                                                                                                                |
+| `title_stats`            | Boolean | `true` to show the FPS, and the network RTT when connected, after the title in the title bar (default `false`). Ignored on the web.                                                                                                                                                                             |
 | `target_fps`             | Float   | Cap on the render loop's frames per second (`0` uncaps it). Ignored on the web, where the browser paces frames.                                                                                                                                                                                               |
 | `event_pump_interval_us` | Integer | How long, in microseconds, frames may run back to back before window events are dispatched again (default `500` on desktop). Input is at most this late; below `1 000 000 / value` FPS it changes nothing. `0` returns to the event loop after every frame, which costs about a dozen system calls per frame. Ignored on Windows and the web. |
 
@@ -71,6 +72,7 @@ Settings controlling the application window dimensions and behavior.
     "width": 1280,
     "height": 720,
     "fullscreen": false,
+    "title_stats": true,
     "target_fps": 60.0,
     "event_pump_interval_us": 500
 }

@@ -21,6 +21,7 @@ web-sys = { workspace = true, features = ["Document", "Element", "EventTarget", 
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 js-sys = { workspace = true }
+web-time = { workspace = true }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = { workspace = true }

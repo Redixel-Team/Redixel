@@ -13,7 +13,6 @@ const SCROLL_FRICTION: f32 = 25.0;
 enum Action {
     P1Up,
     P1Down,
-    Exit,
     ToggleInput,
 }
 
@@ -150,7 +149,7 @@ impl Game for Pong {
         ctx.input_mut().bind(Action::P1Down, KeyCode::KeyS.into());
         ctx.input_mut().bind(Action::P1Down, KeyCode::ArrowDown.into());
         ctx.input_mut().bind(Action::ToggleInput, KeyCode::KeyM.into());
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         log::info!("W/S or Arrows to move. 'M' to toggle Mouse Scroll. ESC to quit.");
     }
 
@@ -193,10 +192,6 @@ impl Game for Pong {
             if ctx.input().held(Action::P1Down) {
                 self.left.pos.y += PADDLE_SPEED * dt;
             }
-        }
-
-        if ctx.input().held(Action::Exit) {
-            ctx.exit();
         }
 
         self.left.clamp(h);

@@ -36,7 +36,6 @@ pub enum Action {
     Right,
     Shoot,
     Dash,
-    Exit,
 }
 
 /// One in-flight projectile, owned by whichever agent fired it.
@@ -831,7 +830,7 @@ impl Game for Shooter {
         ctx.input_mut().bind(Action::Down, KeyCode::KeyS.into());
         ctx.input_mut().bind(Action::Left, KeyCode::KeyA.into());
         ctx.input_mut().bind(Action::Right, KeyCode::KeyD.into());
-        ctx.input_mut().bind(Action::Exit, KeyCode::Escape.into());
+        ctx.set_exit_key(Some(KeyCode::Escape));
         ctx.input_mut().bind(Action::Shoot, MouseButton::Left.into());
         ctx.input_mut().bind(Action::Dash, KeyCode::Space.into());
 
@@ -850,10 +849,6 @@ impl Game for Shooter {
         self.ensure_initialized(w, h);
         self.time_since_start += dt;
         self.fx.update(dt);
-
-        if ctx.input().held(Action::Exit) {
-            ctx.exit();
-        }
 
         self.update_powerup(dt, w, h);
         self.step_agents(ctx, dt, w, h);

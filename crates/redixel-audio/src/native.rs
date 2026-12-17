@@ -372,13 +372,15 @@ impl Layer {
 /// its playhead and so can never drift apart.
 ///
 /// `position` is a fractional frame index, so a pitch other than `1.0` steps
-/// through the clips between frames. `volume` is the voice's gain whenever no
+/// through the clips between frames. `pitch` follows `glide` while one is running,
+/// for music changing speed. `volume` is the voice's gain whenever no
 /// `fade` is running, on top of each layer's own.
 struct Voice {
     layers:   Vec<Layer>,
     channel:  AudioChannel,
     position: f64,
     pitch:    f64,
+    glide:    Option<Fade>,
     volume:   f32,
     looped:   bool,
     fade:     Option<Fade>,
@@ -434,6 +436,14 @@ impl Voice {
             layer.step();
         }
 
+        if let Some(glide) = &mut self.glide {
+            let arrived: bool = glide.advance();
+            self.pitch = f64::from(glide.gain());
+            if arrived {
+                self.glide = None;
+            }
+        }
+
         let frames: f64 = frames as f64;
         self.position += self.pitch;
 
@@ -460,6 +470,11 @@ enum MixerCommand {
     PlayMusic {
         layers:  Vec<Layer>,
         options: MusicOptions,
+        speed:   f32,
+    },
+    SetMusicSpeed {
+        speed: f32,
+        fade:  f32,
     },
     SetLayerVolume {
         layer:  usize,
@@ -485,13 +500,14 @@ fn apply_command(voices: &mut Vec<Voice>, command: MixerCommand, sample_rate: u3
                     channel: AudioChannel::Sfx,
                     position: 0.0,
                     pitch: f64::from(pitch),
+                    glide: None,
                     volume,
                     looped: false,
                     fade: None,
                 });
             }
         }
-        MixerCommand::PlayMusic { layers, options } => {
+        MixerCommand::PlayMusic { layers, options, speed } => {
             stop_music_voices(voices, options.fade_out_previous, sample_rate);
 
             let fade: Option<Fade> = (options.fade_in > 0.0)
@@ -501,11 +517,20 @@ fn apply_command(voices: &mut Vec<Voice>, command: MixerCommand, sample_rate: u3
                 layers,
                 channel: AudioChannel::Music,
                 position: 0.0,
-                pitch: 1.0,
+                pitch: f64::from(speed),
+                glide: None,
                 volume: options.volume,
                 looped: options.looped,
                 fade,
             });
+        }
+        MixerCommand::SetMusicSpeed { speed, fade } => {
+            for voice in voices
+                .iter_mut()
+                .filter(|voice: &&mut Voice| voice.channel == AudioChannel::Music)
+            {
+                voice.glide = Some(Fade::new(voice.pitch as f32, speed, fade, sample_rate, FadeEnd::Settle));
+            }
         }
         MixerCommand::SetLayerVolume { layer, volume, fade } => {
             let playing: Option<&mut Layer> = voices
@@ -633,6 +658,7 @@ pub struct NativeAudioManager {
     decode_results:  Receiver<DecodeResult>,
     clips:           ClipRegistry<Arc<DecodedClip>>,
     pending:         PendingPlays,
+    music_speed:     f32,
 }
 
 impl NativeAudioManager {
@@ -696,6 +722,7 @@ impl NativeAudioManager {
             decode_results,
             clips: ClipRegistry::default(),
             pending: PendingPlays::default(),
+            music_speed: 1.0,
         })
     }
 
@@ -728,7 +755,8 @@ impl NativeAudioManager {
                 Layer::new(decoded, volume)
             })
             .collect();
-        self.send(MixerCommand::PlayMusic { layers, options });
+        let speed: f32 = self.music_speed;
+        self.send(MixerCommand::PlayMusic { layers, options, speed });
     }
 }
 
@@ -777,6 +805,14 @@ impl AudioManager for NativeAudioManager {
                 fade: clamp_fade(fade),
             });
         }
+    }
+
+    fn set_music_speed(&mut self, speed: f32, fade: f32) {
+        self.music_speed = clamp_pitch(speed);
+        self.send(MixerCommand::SetMusicSpeed {
+            speed: self.music_speed,
+            fade:  clamp_fade(fade),
+        });
     }
 
     fn stop_music(&mut self, fade_out: f32) {
@@ -882,6 +918,7 @@ mod tests {
                 fade_out_previous,
                 ..MusicOptions::default()
             },
+            speed:   1.0,
         }
     }
 
@@ -892,6 +929,7 @@ mod tests {
                 .map(|(clip, volume): &(Arc<DecodedClip>, f32)| Layer::new(Arc::clone(clip), *volume))
                 .collect(),
             options: MusicOptions::default(),
+            speed:   1.0,
         }
     }
 
@@ -1085,6 +1123,46 @@ mod tests {
             mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
             assert!(out.iter().all(|sample: &f32| sample.abs() < 1e-6), "the layers drifted apart");
         }
+    }
+
+    #[test]
+    fn music_glides_to_another_speed_with_its_layers_in_step_and_sounds_as_they_were() {
+        const FRAMES: usize = 4096;
+        let rising: Vec<f32> = (0..FRAMES).map(|i: usize| i as f32 / FRAMES as f32).collect();
+        let falling: Vec<f32> = rising.iter().map(|v: &f32| -v).collect();
+        let mut voices: Vec<Voice> = Vec::new();
+        apply_command(
+            &mut voices,
+            layered(&[(clip(1, &rising), 1.0), (clip(1, &falling), 1.0)]),
+            SAMPLE_RATE,
+        );
+        apply_command(
+            &mut voices,
+            MixerCommand::PlaySound {
+                clip:   clip(1, &[0.0; FRAMES]),
+                volume: 1.0,
+                pitch:  1.0,
+            },
+            SAMPLE_RATE,
+        );
+        let glide: f32 = 100.0 / SAMPLE_RATE as f32;
+        apply_command(
+            &mut voices,
+            MixerCommand::SetMusicSpeed {
+                speed: 0.5,
+                fade:  glide,
+            },
+            SAMPLE_RATE,
+        );
+
+        let mut out: Vec<f32> = vec![0.0; 100];
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+        let (music, sound): (f64, f64) = (voices[0].position, voices[1].position);
+        assert!((70.0..80.0).contains(&music), "{music} frames into it on the way down");
+        assert_eq!(sound, 100.0);
+        mix_into(&mut voices, AudioConfig::default(), 1, &mut out);
+        assert!((voices[0].position - music - 50.0).abs() < 0.01);
+        assert!(out.iter().all(|sample: &f32| sample.abs() < 1e-6), "the layers drifted apart");
     }
 
     #[test]

@@ -1,0 +1,16 @@
+stop_altar_0 0 0 24 24
+stop_altar_1 25 0 24 24
+stop_altar_2 50 0 24 24
+stop_altar_3 75 0 24 24
+stop_merchant_0 0 25 24 24
+stop_merchant_1 25 25 24 24
+stop_merchant_2 50 25 24 24
+stop_merchant_3 75 25 24 24
+stop_risk_0 0 50 24 24
+stop_risk_1 25 50 24 24
+stop_risk_2 50 50 24 24
+stop_risk_3 75 50 24 24
+stop_workshop_0 0 75 24 24
+stop_workshop_1 25 75 24 24
+stop_workshop_2 50 75 24 24
+stop_workshop_3 75 75 24 24

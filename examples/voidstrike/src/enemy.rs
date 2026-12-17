@@ -108,7 +108,14 @@ const WEAVE_RATE: f32 = 2.2;
 /// How far to each side of where it faces a mirror covers, in radians, and how
 /// fast it turns to face the ships.
 pub const MIRROR_SPAN: f32 = 1.2;
-const MIRROR_TURN: f32 = 1.4;
+const MIRROR_TURN: f32 = 0.3;
+
+/// What share of its way a wall has to take from a ramming enemy to stop it, how
+/// hard it bounces back, and how long one that lost sight of its target as it
+/// wound up waits to try again.
+const RAM_STOPPED: f32 = 0.6;
+const RAM_RECOIL: f32 = 220.0;
+const RAM_RETRY: f32 = 0.4;
 
 /// How long a phasing boss stays in reach, flickers before fading, and stays out
 /// of reach, in seconds.
@@ -1237,7 +1244,13 @@ impl Enemy {
             }
         };
         self.crash(dt, arena, &stats, &mut intent);
-        self.shift(arena, self.vel * dt);
+        let (from, way): (Vec2, Vec2) = (self.pos, self.vel * dt);
+        self.shift(arena, way);
+        let blocked: bool = (self.pos - from).length() < way.length() * (1.0 - RAM_STOPPED);
+        if blocked && !self.kind.is_boss() && matches!(self.mode, Mode::Rush(_)) {
+            self.mode = Mode::Roam;
+            self.vel = self.aim * -RAM_RECOIL;
+        }
         self.follow();
 
         if self.mode == Mode::Roam && !self.quarry {
@@ -1327,6 +1340,10 @@ impl Enemy {
                     self.aim = toward;
                 }
                 Mode::Windup(left - dt)
+            }
+            Mode::Windup(_) if self.kind == EnemyKind::Gorer && !clear => {
+                self.special_timer = RAM_RETRY;
+                Mode::Roam
             }
             Mode::Windup(_) => {
                 let ram: bool = self.guard == Some(Guard::Ram);
@@ -2170,6 +2187,56 @@ mod tests {
                 assert!(step > 20 || (fired == 0 && !rushed), "{kind:?} gave no warning");
             }
             assert_eq!((fired, rushed), (shots, rammed), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_gorer_stops_at_the_wall_it_rams_and_does_not_ram_what_went_behind_one() {
+        let walls: Vec<(usize, usize)> = (0..12).map(|row: usize| (10, row)).collect();
+        let arena: Arena = Arena::with_walls(&walls);
+        let face: f32 = 10.0 * crate::arena::CELL;
+        let (near, behind): (Vec2, Vec2) = (Vec2::new(face - 60.0, 200.0), Vec2::new(face + 200.0, 200.0));
+        let flow: FlowField = FlowField::new(&arena, behind);
+        let gorer = |mode: Mode| -> Enemy {
+            let mut gorer: Enemy = Enemy::new(0, EnemyKind::Gorer, near, 1, &mut Rng::new(1));
+            (gorer.mode, gorer.aim, gorer.special_timer) = (mode, Vec2::X, 9.0);
+            gorer
+        };
+
+        let mut ramming: Enemy = gorer(Mode::Rush(0.5));
+        let mut frames: usize = 0;
+        while matches!(ramming.mode, Mode::Rush(_)) {
+            ramming.step(1.0 / 60.0, behind, &arena, &flow);
+            frames += 1;
+        }
+        assert!(frames < 10 && ramming.vel.x < 0.0, "{frames}");
+
+        let mut winding: Enemy = gorer(Mode::Windup(0.1));
+        for _ in 0..20 {
+            winding.step(1.0 / 60.0, behind, &arena, &flow);
+            assert!(!matches!(winding.mode, Mode::Rush(_)));
+        }
+    }
+
+    #[test]
+    fn a_ship_circling_a_mirrored_boss_gets_to_its_side() {
+        let arena: Arena = Arena::open();
+        for (range, slowest) in [(220.0, 280.0), (320.0, 280.0)] {
+            for way in [1.0f32, -1.0] {
+                let mut ship: Vec2 = crate::arena::center() + Vec2::X * range;
+                let flow: FlowField = FlowField::new(&arena, ship);
+                let mut boss: Enemy = Enemy::new(0, EnemyKind::Overlord, crate::arena::center(), 5, &mut Rng::new(1));
+                (boss.guard, boss.turn) = (Some(Guard::Mirror), 0.0);
+                boss.attacks.clear();
+                let mut seconds: f32 = 0.0;
+                while boss.deflects(ship) && seconds < 9.0 {
+                    let out: Vec2 = (ship - boss.pos).normalise();
+                    ship += Vec2::new(-out.y, out.x) * (way * slowest / 60.0);
+                    boss.step(1.0 / 60.0, ship, &arena, &flow);
+                    seconds += 1.0 / 60.0;
+                }
+                assert!((0.8..7.0).contains(&seconds), "{range} {way}: {seconds}");
+            }
         }
     }
 }

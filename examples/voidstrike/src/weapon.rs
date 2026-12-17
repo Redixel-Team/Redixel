@@ -356,8 +356,8 @@ pub struct Split {
 /// - `shard`: a piece of a combo, which sets off none itself.
 /// - `toughness`: how many more shots it takes to bring down, for an enemy's that
 ///   can take more than one.
-/// - `hops`: how many more foes a shield disc goes on to, how many more times a
-///   phase blade goes out, or whether a comet is yet to let go of smaller ones, and `grind` how much
+/// - `hops`: how many more foes a shield disc goes on to, or whether a comet
+///   is yet to let go of smaller ones, and `grind` how much
 ///   longer a saw-edged one bites into the one it is on.
 #[derive(Debug, Clone)]
 pub struct Bullet {

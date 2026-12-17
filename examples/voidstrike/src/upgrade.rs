@@ -152,7 +152,7 @@ pub enum Upgrade {
     ColdJump,
     NeedleStorm,
     Harvest,
-    SecondPass,
+    BladeFan,
     LongWatch,
     WideDome,
     Sanctuary,
@@ -257,7 +257,7 @@ impl Upgrade {
         Upgrade::ColdJump,
         Upgrade::NeedleStorm,
         Upgrade::Harvest,
-        Upgrade::SecondPass,
+        Upgrade::BladeFan,
         Upgrade::LongWatch,
         Upgrade::WideDome,
         Upgrade::Sanctuary,
@@ -530,7 +530,7 @@ impl Upgrade {
             ),
             Upgrade::SecondWave => Info::new(
                 "SECOND WAVE",
-                "THE SHOCKWAVE COMES AGAIN SOON AFTER, WEAKER",
+                "A WEAKER SHOCKWAVE FOLLOWS, ALL AROUND YOU",
                 1,
                 Group::Ability(Ship::Bulwark),
             ),
@@ -552,9 +552,9 @@ impl Upgrade {
                 1,
                 Group::Ability(Ship::Phantom),
             ),
-            Upgrade::SecondPass => Info::new(
-                "SECOND PASS",
-                "THE PHASE BLADES GO OUT AND BACK TWICE",
+            Upgrade::BladeFan => Info::new(
+                "BLADE FAN",
+                "THREE MORE PHASE BLADES IN EVERY THROW",
                 1,
                 Group::Ability(Ship::Phantom),
             ),
@@ -784,7 +784,7 @@ impl Upgrade {
             (
                 Upgrade::SplitComet
                 | Upgrade::SecondWave
-                | Upgrade::SecondPass
+                | Upgrade::BladeFan
                 | Upgrade::SteadyMirror
                 | Upgrade::HydraHook
                 | Upgrade::Interest,

@@ -109,9 +109,14 @@ const SAW_SHARE: f32 = 0.35;
 const COMET_FAN: f32 = 0.5;
 const COMET_SIZE: f32 = 0.6;
 const COMET_SHARE: f32 = 0.4;
-/// How long after a shockwave its second one comes, and how hard it hits next to
-/// the first.
+/// How long after a shockwave its second one comes, how hard it hits next to the
+/// first, how many stretches make it up all around the ship, and how far from its
+/// middle they start.
 const WAVE_AGAIN: (f32, f32) = (0.5, 0.5);
+const WAVE_AROUND: u32 = 36;
+const WAVE_START: f32 = 40.0;
+/// How many more phase blades a fan of them has.
+const BLADE_FAN: u32 = 3;
 /// The color of a shot fired again by itself.
 const ECHO_TINT: Rgb = (170, 140, 255);
 
@@ -448,9 +453,43 @@ impl World {
             .echoes
             .extract_if(.., |echo: &mut (f32, Bullet)| echo.0 <= 0.0)
             .collect();
-        for (_, shot) in due {
-            self.fx.spawn_ring(shot.pos, 24.0, shot.color());
+        let mut waves: Vec<usize> = Vec::new();
+        for (_, mut shot) in due {
+            if shot.weapon == WeaponType::Hammer && shot.charged {
+                let ship: &Player = &self.players[shot.owner];
+                if !ship.alive() {
+                    continue;
+                }
+                shot.pos = ship.pos + shot.vel.normalise() * WAVE_START;
+                if !waves.contains(&shot.owner) {
+                    waves.push(shot.owner);
+                }
+            } else {
+                self.fx.spawn_ring(shot.pos, 24.0, shot.color());
+            }
             self.bullets.push(shot);
+        }
+        for pilot in waves {
+            self.fx
+                .spawn_ring(self.players[pilot].pos, 90.0, WeaponType::Hammer.color());
+            self.jolt(pilot, 5.0);
+            self.cue(Cue::ChargedShot);
+        }
+    }
+
+    /// Has a weaker shockwave like the one `shell` is a stretch of follow soon
+    /// after, all around its ship, wherever that is by then.
+    fn wave_again(&mut self, shell: &Bullet) {
+        let (later, share): (f32, f32) = WAVE_AGAIN;
+        for i in 0..WAVE_AROUND {
+            let way: Vec2 = from_angle(TAU * i as f32 / WAVE_AROUND as f32);
+            let stretch: Bullet = Bullet {
+                vel: way * shell.vel.length(),
+                damage: shell.damage * share,
+                blast_damage: shell.blast_damage * share,
+                ..shell.clone()
+            };
+            self.echoes.push((later, stretch));
         }
     }
 
@@ -597,20 +636,14 @@ impl World {
                         blast_damage: plain.blast_damage * 0.5,
                         ..plain.clone()
                     };
-                    if again {
-                        let (later, share): (f32, f32) = WAVE_AGAIN;
-                        let weaker: Bullet = Bullet {
-                            damage: shell.damage * share,
-                            blast_damage: shell.blast_damage * share,
-                            ..shell.clone()
-                        };
-                        self.echoes.push((later, weaker));
+                    if again && i == 0 {
+                        self.wave_again(&shell);
                     }
                     self.bullets.push(shell);
                 }
             }
             WeaponType::Needle => {
-                let (blades, passes): (u32, u32) = (count(3) + blades, extra(Upgrade::SecondPass, 1));
+                let blades: u32 = count(3 + extra(Upgrade::BladeFan, BLADE_FAN)) + blades;
                 for i in 0..blades {
                     self.bullets.push(Bullet {
                         vel: towards(fanned(i, blades, 0.24)) * 760.0,
@@ -620,7 +653,6 @@ impl World {
                         max_life: 1.0,
                         pierce: 99,
                         returns: true,
-                        hops: passes,
                         ..plain.clone()
                     });
                 }
@@ -848,17 +880,6 @@ impl World {
             }
             if bullet.back {
                 match homes[bullet.owner.min(homes.len() - 1)] {
-                    Some(ship)
-                        if bullet.charged
-                            && bullet.hops > 0
-                            && distance_to_segment(ship, bullet.pos, bullet.pos + bullet.vel * dt) < PLAYER_SIZE =>
-                    {
-                        bullet.hops -= 1;
-                        bullet.vel = -bullet.vel;
-                        (bullet.returns, bullet.back) = (true, false);
-                        bullet.life = bullet.max_life;
-                        bullet.struck.clear();
-                    }
                     Some(ship) if distance_to_segment(ship, bullet.pos, bullet.pos + bullet.vel * dt) < PLAYER_SIZE => {
                         bullet.destroyed = true;
                         if bullet.weapon == WeaponType::Disc && !bullet.charged {
@@ -2098,56 +2119,52 @@ mod tests {
     }
 
     #[test]
-    fn a_second_wave_follows_the_first_half_a_second_later_at_half_the_strength() {
+    fn a_second_wave_goes_all_around_the_ship_half_a_second_later_at_half_the_strength() {
         let mut world: World = empty_world();
         world.enemies.clear();
+        world.arena = Arena::open();
+        (world.players[0].pos, world.players[0].facing) = (Vec2::new(900.0, 600.0), 0.0);
         world.players[0].base = WeaponType::Hammer;
         world.players[0].loadout.grant(Upgrade::SecondWave);
         world.players[0].charge = 1.0;
         world.release_charge(0);
-        let (shells, strong): (usize, f32) = (world.bullets.len(), world.bullets[0].damage);
+        let strong: f32 = world.bullets[0].damage;
         world.bullets.clear();
         world.step_echoes(0.4);
         assert!(world.bullets.is_empty());
+
+        let ship: Vec2 = Vec2::new(1000.0, 700.0);
+        world.players[0].pos = ship;
+        for k in 0..16 {
+            let way: Vec2 = from_angle(TAU * (k as f32 + 0.3) / 16.0);
+            add_enemy(&mut world, EnemyKind::Behemoth, ship + way * 300.0);
+            let foe: &mut Enemy = world.enemies.last_mut().unwrap();
+            (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
+        }
         world.step_echoes(0.2);
-        assert_eq!(world.bullets.len(), shells);
         assert!(
             world
                 .bullets
                 .iter()
                 .all(|b: &Bullet| (b.damage - strong * 0.5).abs() < 1e-3)
         );
-        world.step_echoes(2.0);
-        assert_eq!(world.bullets.len(), shells);
+        fly(&mut world, 40);
+        assert!(world.enemies.iter().all(|e: &Enemy| e.health < e.max_health));
     }
 
     #[test]
-    fn phase_blades_go_out_again_with_a_second_pass_and_then_are_done() {
-        let lasts = |tricks: &[Upgrade]| -> (f32, f32) {
+    fn a_blade_fan_throws_three_more_phase_blades() {
+        let thrown = |tricks: &[Upgrade]| -> usize {
             let mut world: World = empty_world();
-            world.enemies.clear();
-            world.arena = Arena::open();
-            (world.players[0].pos, world.players[0].facing) = (Vec2::new(900.0, 600.0), 0.0);
             world.players[0].base = WeaponType::Needle;
             for trick in tricks {
                 world.players[0].loadout.grant(*trick);
             }
-            add_enemy(&mut world, EnemyKind::Behemoth, Vec2::new(1100.0, 600.0));
-            let foe: &mut Enemy = &mut world.enemies[0];
-            (foe.health, foe.max_health, foe.stun) = (1e6, 1e6, 99.0);
             world.players[0].charge = 1.0;
             world.release_charge(0);
-            let mut frames: usize = 0;
-            while !world.bullets.is_empty() && frames < 600 {
-                world.enemies[0].pos = Vec2::new(1100.0, 600.0);
-                fly(&mut world, 1);
-                frames += 1;
-            }
-            (frames as f32, 1e6 - world.enemies[0].health)
+            world.bullets.len()
         };
-        let (once, twice): ((f32, f32), (f32, f32)) = (lasts(&[]), lasts(&[Upgrade::SecondPass]));
-        assert!((1.8..2.2).contains(&(twice.0 / once.0)), "{once:?} {twice:?}");
-        assert!((1.8..2.2).contains(&(twice.1 / once.1)), "{once:?} {twice:?}");
+        assert_eq!(thrown(&[Upgrade::BladeFan]), thrown(&[]) + 3);
     }
 
     #[test]

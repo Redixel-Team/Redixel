@@ -300,7 +300,6 @@ impl Game for Sprite {
     }
 
     fn on_update(&mut self, ctx: &mut dyn GameContext<Self::Action>) {
-
         self.move_camera(ctx);
 
         self.rotation += (ctx.delta_time() as f32) * 0.8;

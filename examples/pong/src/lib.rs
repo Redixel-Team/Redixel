@@ -194,7 +194,6 @@ impl Game for Pong {
             }
         }
 
-
         self.left.clamp(h);
         self.update_ai(dt, h);
 

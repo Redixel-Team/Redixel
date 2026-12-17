@@ -776,6 +776,24 @@ impl Upgrade {
         })
     }
 
+    /// What it is about: its group, or the ship's weapon or charged shot for what a
+    /// ship learns about those rather than about its ability.
+    pub fn subject(self) -> &'static str {
+        match (self, self.info().group) {
+            (Upgrade::ForkedTongue | Upgrade::DeepRivets, Group::Ability(ship)) => ship.weapon().name(),
+            (
+                Upgrade::SplitComet
+                | Upgrade::SecondWave
+                | Upgrade::SecondPass
+                | Upgrade::SteadyMirror
+                | Upgrade::HydraHook
+                | Upgrade::Interest,
+                Group::Ability(ship),
+            ) => ship.weapon().charged_name(),
+            (_, group) => group.name(),
+        }
+    }
+
     /// What `ship`'s ability can learn from cards.
     pub fn tricks(ship: Ship) -> impl Iterator<Item = Upgrade> {
         Self::ALL

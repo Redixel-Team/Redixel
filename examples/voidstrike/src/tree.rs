@@ -388,7 +388,7 @@ fn details(loadout: &Loadout, spot: TreeSpot) -> Option<Details> {
         TreeSpot::Trick(trick) => {
             let info: Info = trick.info();
             Some(Details {
-                title:  format!("{} - {}", info.group.name(), info.name),
+                title:  format!("{} - {}", trick.subject(), info.name),
                 color:  info.group.color(),
                 words:  info.description.into(),
                 status: if loadout.has(trick) {

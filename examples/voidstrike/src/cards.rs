@@ -390,7 +390,7 @@ impl<'a> Face<'a> {
             Card::Ability(trick) => {
                 let info: Info = trick.info();
                 Self {
-                    label: info.group.name(),
+                    label: trick.subject(),
                     color: info.group.color(),
                     ..about(WeaponType::Pulse, vec![art.icon(trick)], info.name, info.description.into())
                 }

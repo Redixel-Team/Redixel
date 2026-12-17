@@ -19,6 +19,8 @@ use crate::{
 const MIRROR_TIME: (f32, f32) = (0.7, 0.6);
 const MIRROR_AWAY: f32 = PLAYER_SIZE * 1.4;
 const MIRROR_RADIUS: (f32, f32) = (30.0, 12.0);
+/// How much longer a steady mirror is held up.
+const MIRROR_STEADY: f32 = 1.6;
 /// How much bigger a split disc's mirror is.
 const MIRROR_SPLIT: f32 = 1.35;
 /// How much harder and faster a shot sent back hits and flies than it came.
@@ -44,6 +46,9 @@ impl World {
         let player = &mut self.players[pilot];
         player.mirror = MIRROR_TIME.0 + MIRROR_TIME.1 * charge;
         player.mirror_size = MIRROR_RADIUS.0 + MIRROR_RADIUS.1 * charge;
+        if player.loadout.has(Upgrade::SteadyMirror) {
+            player.mirror *= MIRROR_STEADY;
+        }
         if player.loadout.has(Upgrade::SplitDisc) {
             player.mirror_size *= MIRROR_SPLIT;
         }
@@ -292,5 +297,20 @@ mod tests {
         let health: f32 = world.enemies[0].health;
         hold(&mut world, 0.3);
         assert!(world.enemies[0].health < health);
+    }
+
+    #[test]
+    fn a_steady_mirror_stays_up_longer() {
+        let lasts = |tricks: &[Upgrade]| -> f32 {
+            let mut world: World = mirrored(tricks);
+            let mut seconds: f32 = 0.0;
+            while world.mirror(0).is_some() {
+                world.step_combat(DT, false);
+                seconds += DT;
+            }
+            seconds
+        };
+        let (plain, steady): (f32, f32) = (lasts(&[]), lasts(&[Upgrade::SteadyMirror]));
+        assert!((steady / plain - MIRROR_STEADY).abs() < 0.05, "{plain} {steady}");
     }
 }

@@ -26,7 +26,7 @@ use crate::{
 pub const PORT: u16 = 5000;
 
 /// Tells this game's builds apart from any other's on the same port.
-pub const PROTOCOL: u64 = 0x564F_4944_5354_5205;
+pub const PROTOCOL: u64 = 0x564F_4944_5354_5206;
 
 /// How many ships can fly together.
 pub const CREW: usize = 4;

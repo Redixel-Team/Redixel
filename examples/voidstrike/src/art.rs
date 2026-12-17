@@ -279,6 +279,7 @@ const ICONS: [&str; Upgrade::ALL.len()] = [
     png!("icon_aftershock"),
     png!("icon_tar_field"),
     png!("icon_twin_domes"),
+    png!("icon_steady_mirror"),
     png!("icon_servos"),
     png!("icon_autoloader"),
     png!("icon_heavy_barrel"),

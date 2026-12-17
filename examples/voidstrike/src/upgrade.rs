@@ -159,6 +159,7 @@ pub enum Upgrade {
     Aftershock,
     TarField,
     TwinDomes,
+    SteadyMirror,
     Servos,
     Autoloader,
     HeavyBarrel,
@@ -192,7 +193,7 @@ pub enum Upgrade {
 
 impl Upgrade {
     /// Every upgrade, each group together.
-    pub const ALL: [Upgrade; 94] = [
+    pub const ALL: [Upgrade; 95] = [
         Upgrade::FuelCell,
         Upgrade::Reactor,
         Upgrade::Nova,
@@ -258,6 +259,7 @@ impl Upgrade {
         Upgrade::Aftershock,
         Upgrade::TarField,
         Upgrade::TwinDomes,
+        Upgrade::SteadyMirror,
         Upgrade::Servos,
         Upgrade::Autoloader,
         Upgrade::HeavyBarrel,
@@ -568,6 +570,12 @@ impl Upgrade {
             Upgrade::TwinDomes => {
                 Info::new("TWIN DOMES", "TWO DOMES CAN STAND AT ONCE", 1, Group::Ability(Ship::Sentinel))
             }
+            Upgrade::SteadyMirror => Info::new(
+                "STEADY MIRROR",
+                "THE MIRROR STAYS UP 60% LONGER",
+                1,
+                Group::Ability(Ship::Sentinel),
+            ),
             Upgrade::Servos => {
                 Info::new("SERVOS", "THE TURRET LASTS LONGER", 3, Group::Ship(Ship::Engineer)).gaining("SECONDS", 2, "")
             }

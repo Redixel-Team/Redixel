@@ -64,7 +64,7 @@ const REAPER_AGAIN: f32 = 0.3;
 const REAPER_SPEED: f32 = 1050.0;
 const REAPER_TURN: f32 = 0.15;
 const REAPER_FEINT: f32 = 0.25;
-const REAPER_EXPOSURE: (f32, f32) = (0.2, 2.0);
+const REAPER_EXPOSURE: (f32, f32) = (0.45, 2.0);
 
 /// How many mines a boss lays at once, how many copies of itself it calls up,
 /// and how many pillars it raises and how far apart.
@@ -110,12 +110,23 @@ const WEAVE_RATE: f32 = 2.2;
 pub const MIRROR_SPAN: f32 = 1.2;
 const MIRROR_TURN: f32 = 0.3;
 
-/// What share of its way a wall has to take from a ramming enemy to stop it, how
-/// hard it bounces back, and how long one that lost sight of its target as it
-/// wound up waits to try again.
-const RAM_STOPPED: f32 = 0.6;
-const RAM_RECOIL: f32 = 220.0;
+/// How far ahead of a wall a ramming enemy brakes, how much of its speed it keeps
+/// as it does, and how long one that lost sight of its target as it wound up waits
+/// to try again.
+const RAM_BRAKE: f32 = 50.0;
+const RAM_SKID: f32 = 0.3;
 const RAM_RETRY: f32 = 0.4;
+
+/// How wide a gap a boss that rams has to see a ship through to go for it.
+const RAM_SIGHT: f32 = 30.0;
+
+/// How close it gets to one it lost sight of, looking for a way through.
+const RAM_CLOSE: f32 = 150.0;
+
+/// How close behind a ship a rock has to be for a reaper to be baited into it, and
+/// how long after reeling it falls for that no more.
+const BAIT_REACH: f32 = 180.0;
+const WARY_TIME: f32 = 8.0;
 
 /// How long a phasing boss stays in reach, flickers before fading, and stays out
 /// of reach, in seconds.
@@ -171,7 +182,8 @@ pub enum EnemyKind {
 ///
 /// - `Generators`: untouchable while its pylons stand.
 /// - `Eggs`: shielded by the eggs it lays, which heal it as they hatch.
-/// - `Ram`: barely hurt while it flies, until it rams a rock and reels.
+/// - `Ram`: hurt half as much while it flies, until it is baited into a rock and
+///   reels.
 /// - `Armor`: wears armor with a single gap, and sweeps the map with beams.
 /// - `Mirror`: turns a mirror towards the ships that sends back whatever hits it.
 /// - `Phase`: fades out of reach now and then, flickering first.
@@ -601,6 +613,8 @@ impl Ailment {
 /// - `dizzy`: how much longer a reaper reels for.
 /// - `bounce`: how much longer a boss thrown back off a dome is in the air, and
 ///   `hop` from and to where it flies.
+/// - `baited`: whether the ram it is on is at a ship before a rock, and `wary` how
+///   much longer it falls for that no more.
 /// - `turn`: where the gap in a warden's armor is, in radians, and `beam_rest`
 ///   how long until its beams come on.
 /// - `deflect_rest`: how long until its armor sends another shot back.
@@ -641,6 +655,8 @@ pub struct Enemy {
     pub dizzy:             f32,
     pub bounce:            f32,
     hop:                   (Vec2, Vec2),
+    baited:                bool,
+    wary:                  f32,
     pub turn:              f32,
     pub beam_rest:         f32,
     pub deflect_rest:      f32,
@@ -707,6 +723,8 @@ impl Enemy {
             dizzy: 0.0,
             bounce: 0.0,
             hop: (pos, pos),
+            baited: false,
+            wary: 0.0,
             turn: rng.unit() * TAU,
             beam_rest: 2.0 * BEAM_WARNING,
             deflect_rest: 0.0,
@@ -1146,7 +1164,11 @@ impl Enemy {
         let to_target: Vec2 = target - self.pos;
         let toward: Vec2 = to_target.normalise();
         let distance: f32 = to_target.length();
-        let clear: bool = self.kind.is_boss() || arena.clear_path(self.pos, target, stats.size);
+        let ram: bool = self.guard == Some(Guard::Ram);
+        let clear: bool = match self.kind.is_boss() {
+            true => !ram || arena.clear_path(self.pos, target, RAM_SIGHT),
+            false => arena.clear_path(self.pos, target, stats.size),
+        };
         let mut intent: Intent = Intent::default();
         if self.bounce > 0.0 {
             self.bounce = (self.bounce - dt).max(0.0);
@@ -1171,6 +1193,7 @@ impl Enemy {
             self.vel = Vec2::ZERO;
             return intent;
         }
+        self.wary = (self.wary - dt).max(0.0);
 
         self.step_fuse(dt, clear && distance < FUSE_RANGE);
         if self.kind.is_rooted() {
@@ -1209,6 +1232,10 @@ impl Enemy {
             self.summon(dt, &mut intent);
             return intent;
         }
+        if ram && matches!(self.mode, Mode::Windup(_)) {
+            let edge: Vec2 = target + toward * BAIT_REACH;
+            self.baited = self.wary <= 0.0 && Self::meets_rock(arena, target, edge);
+        }
         self.step_special(dt, toward, clear, distance, &mut intent);
 
         let heading: Vec2 = match self.kind {
@@ -1221,6 +1248,7 @@ impl Enemy {
                 let side: Vec2 = Vec2::new(-toward.y, toward.x);
                 (toward + side * (WEAVE * (self.calm_clock * WEAVE_RATE).sin())).normalise()
             }
+            kind if kind.is_boss() && !clear => self.orbit(toward, distance, RAM_CLOSE),
             kind if kind.is_boss() => self.orbit(toward, distance, 280.0),
             _ if clear || !flow.is_stale(self.pos) => toward,
             _ => flow.direction(self.pos),
@@ -1244,13 +1272,8 @@ impl Enemy {
             }
         };
         self.crash(dt, arena, &stats, &mut intent);
-        let (from, way): (Vec2, Vec2) = (self.pos, self.vel * dt);
-        self.shift(arena, way);
-        let blocked: bool = (self.pos - from).length() < way.length() * (1.0 - RAM_STOPPED);
-        if blocked && !self.kind.is_boss() && matches!(self.mode, Mode::Rush(_)) {
-            self.mode = Mode::Roam;
-            self.vel = self.aim * -RAM_RECOIL;
-        }
+        self.brake(arena, &stats);
+        self.shift(arena, self.vel * dt);
         self.follow();
 
         if self.mode == Mode::Roam && !self.quarry {
@@ -1274,9 +1297,36 @@ impl Enemy {
         }
     }
 
-    /// Has a reaper that rams a rock, or the edge of the map, reel from it.
+    /// Whether something going straight from `from` to `to` runs into a wall, other
+    /// than one it starts out over.
+    fn meets_rock(arena: &Arena, from: Vec2, to: Vec2) -> bool {
+        let way: Vec2 = to - from;
+        let steps: usize = (way.length() / (crate::arena::CELL / 4.0)).ceil() as usize;
+        let solid = |k: usize| -> bool { arena.solid_at(from + way * (k as f32 / steps.max(1) as f32)) };
+        (1..=steps).any(|k: usize| solid(k) && !solid(k - 1))
+    }
+
+    /// Has an enemy on its way to ramming a wall brake short of it, unless it is a
+    /// reaper baited into that.
+    fn brake(&mut self, arena: &Arena, stats: &EnemyStats) {
+        if self.baited || !matches!(self.mode, Mode::Rush(_)) {
+            return;
+        }
+        let nose: Vec2 = self.pos + self.aim * (stats.size / 2.0);
+        let ahead: Vec2 = self.aim * RAM_BRAKE;
+        let stops: bool = match self.kind.is_boss() {
+            true => Self::meets_rock(arena, nose, nose + ahead),
+            false => !arena.clear_path(self.pos, nose + ahead, stats.size),
+        };
+        if stops {
+            self.mode = Mode::Rush(0.0);
+            self.vel *= RAM_SKID;
+        }
+    }
+
+    /// Has a reaper baited into a rock, or the edge of the map, reel from ramming it.
     fn crash(&mut self, dt: f32, arena: &Arena, stats: &EnemyStats, intent: &mut Intent) {
-        if self.guard != Some(Guard::Ram) || !matches!(self.mode, Mode::Rush(_)) {
+        if !self.baited || !matches!(self.mode, Mode::Rush(_)) {
             return;
         }
 
@@ -1284,6 +1334,8 @@ impl Enemy {
         if arena.solid_at(nose + self.vel * dt) && !arena.solid_at(nose) {
             self.mode = Mode::Roam;
             self.dizzy = DIZZY_TIME;
+            self.wary = WARY_TIME;
+            self.rushes = 0;
             self.vel = Vec2::ZERO;
             intent.crashed = true;
         }
@@ -1341,7 +1393,8 @@ impl Enemy {
                 }
                 Mode::Windup(left - dt)
             }
-            Mode::Windup(_) if self.kind == EnemyKind::Gorer && !clear => {
+            Mode::Windup(_) if !clear && (self.kind == EnemyKind::Gorer || self.guard == Some(Guard::Ram)) => {
+                self.rushes = 0;
                 self.special_timer = RAM_RETRY;
                 Mode::Roam
             }
@@ -2191,7 +2244,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gorer_stops_at_the_wall_it_rams_and_does_not_ram_what_went_behind_one() {
+    fn a_gorer_brakes_before_a_wall_and_does_not_ram_what_went_behind_one() {
         let walls: Vec<(usize, usize)> = (0..12).map(|row: usize| (10, row)).collect();
         let arena: Arena = Arena::with_walls(&walls);
         let face: f32 = 10.0 * crate::arena::CELL;
@@ -2204,12 +2257,13 @@ mod tests {
         };
 
         let mut ramming: Enemy = gorer(Mode::Rush(0.5));
-        let mut frames: usize = 0;
-        while matches!(ramming.mode, Mode::Rush(_)) {
+        ramming.pos.x = face - 240.0;
+        for _ in 0..30 {
             ramming.step(1.0 / 60.0, behind, &arena, &flow);
-            frames += 1;
+            let gap: f32 = face - ramming.pos.x - ramming.kind.stats().size / 2.0;
+            assert!(!matches!(ramming.mode, Mode::Rush(_)) || gap > 10.0, "{gap}");
         }
-        assert!(frames < 10 && ramming.vel.x < 0.0, "{frames}");
+        assert_eq!(ramming.mode, Mode::Roam);
 
         let mut winding: Enemy = gorer(Mode::Windup(0.1));
         for _ in 0..20 {
@@ -2237,6 +2291,57 @@ mod tests {
                 }
                 assert!((0.8..7.0).contains(&seconds), "{range} {way}: {seconds}");
             }
+        }
+    }
+
+    /// How often in a minute a boss in `phase` rams and reels, what share of it it
+    /// reels for, and how many times in all it sets off at a ship behind a rock, on
+    /// maps with rocks and against a ship running across its way.
+    fn rampage(phase: u32) -> (f32, f32, f32, u32) {
+        const MAPS: u64 = 12;
+        let (mut reels, mut reeling, mut blind, mut rams): (u32, u32, u32, u32) = (0, 0, 0, 0);
+        for seed in 0..MAPS {
+            let mut rng: Rng = Rng::new(seed);
+            let shape: crate::arena::Shape =
+                [crate::arena::Shape::Islands, crate::arena::Shape::Field][seed as usize % 2];
+            let arena: Arena = Arena::shaped(shape, crate::arena::Outline::Full, &mut rng);
+            let mut ship: Vec2 = crate::arena::center();
+            let mut boss: Enemy = Enemy::new(0, EnemyKind::Reaper, ship + Vec2::X * 300.0, 15, &mut rng);
+            boss.phase = phase;
+            boss.attacks.clear();
+            let flow: FlowField = FlowField::new(&arena, ship);
+            let mut way: f32 = 1.0;
+            for step in 0..3600 {
+                let out: Vec2 = (ship - boss.pos).normalise();
+                let delta: Vec2 = (Vec2::new(-out.y, out.x) * way + out * 0.3).normalise() * (320.0 / 60.0);
+                let slide: Slide = arena.slide(ship, 34.0, delta);
+                if slide.hit_x || slide.hit_y || step % 200 == 0 {
+                    way = -way;
+                }
+                ship = slide.pos;
+                let (rushing, dizzy): (bool, bool) = (matches!(boss.mode, Mode::Rush(_)), boss.dizzy > 0.0);
+                let from: Vec2 = boss.pos;
+                boss.step(1.0 / 60.0, ship, &arena, &flow);
+                let set_off: bool = !rushing && matches!(boss.mode, Mode::Rush(_));
+                rams += u32::from(set_off);
+                blind += u32::from(set_off && !arena.clear_path(from, ship, 2.0));
+                reels += u32::from(!dizzy && boss.dizzy > 0.0);
+                reeling += u32::from(boss.dizzy > 0.0);
+            }
+        }
+        let a_minute = |count: u32| -> f32 { count as f32 / MAPS as f32 };
+        (a_minute(rams), a_minute(reels), reeling as f32 / (3600 * MAPS) as f32, blind)
+    }
+
+    #[test]
+    fn a_ramming_boss_goes_only_for_ships_in_sight_and_is_not_forever_reeling() {
+        for phase in 1..=3 {
+            let (rams, reels, share, blind): (f32, f32, f32, u32) = rampage(phase);
+            assert!(rams > 8.0 && blind == 0, "phase {phase}: {rams} rams, {blind} blind");
+            assert!(
+                (0.5..4.0).contains(&reels) && share < 0.18,
+                "phase {phase}: {reels} reels, {share}"
+            );
         }
     }
 }

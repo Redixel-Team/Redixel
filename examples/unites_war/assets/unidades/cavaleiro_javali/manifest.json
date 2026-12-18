@@ -1,6 +1,6 @@
 {
   "source": "cavaleiro_javali.blend",
-  "source_sha256": "f9786d9f30b78053846078e693d932cead60377c7f771be7a394c9ce3d63b170",
+  "source_sha256": "f5808f4913e8c9bf1806c39fef50ca4af2e9d66be66192ac3b3496ab817e0562",
   "size": 288,
   "body_height": 4.55,
   "fps": 30,
@@ -54,11 +54,11 @@
         "idle_19.png"
       ],
       "anchor_uv": [
-        0.43738247427749977,
-        0.9531332413886918
+        0.4363021490202966,
+        0.9531219627999525
       ],
-      "canvas_height_ratio": 1.3637503189367375,
-      "canvas_blender_units": 6.205063951162155,
+      "canvas_height_ratio": 1.388029415719211,
+      "canvas_blender_units": 6.31553384152241,
       "markers": {}
     },
     "Run": {
@@ -93,11 +93,11 @@
         "run_11.png"
       ],
       "anchor_uv": [
-        0.43738247427749977,
-        0.9531332413886918
+        0.4363021490202966,
+        0.9531219627999525
       ],
-      "canvas_height_ratio": 1.3637503189367375,
-      "canvas_blender_units": 6.205063951162155,
+      "canvas_height_ratio": 1.388029415719211,
+      "canvas_blender_units": 6.31553384152241,
       "markers": {
         "Apoio dianteiro": 1,
         "Apoio traseiro": 13
@@ -150,11 +150,11 @@
         "attack_18.png"
       ],
       "anchor_uv": [
-        0.43738247427749977,
-        0.9531332413886918
+        0.4363021490202966,
+        0.9531219627999525
       ],
-      "canvas_height_ratio": 1.3637503189367375,
-      "canvas_blender_units": 6.205063951162155,
+      "canvas_height_ratio": 1.388029415719211,
+      "canvas_blender_units": 6.31553384152241,
       "markers": {
         "Preparar": 10,
         "Impacto": 19,

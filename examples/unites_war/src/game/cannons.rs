@@ -215,7 +215,7 @@ impl UnitesWar {
                         // Abalo: the shot shoves the troop back toward its side.
                         let unit = &mut self.units[index];
                         unit.pos.x = Self::within_towers(unit.pos.x + ball.faction.direction() * skills::KNOCKBACK, WORLD_WIDTH);
-                        unit.pos.y = Self::ground_at(unit.pos.x) - unit.kind.stats().size.y * 0.5;
+                        unit.pos.y = Self::ground_at(unit.pos.x) - unit.size().y * 0.5;
                     }
                 }
             }
@@ -270,7 +270,7 @@ impl UnitesWar {
         if let Some(sprites) = &self.weapon_sprites {
             let frame = sprites.weapons[castle.kind.index()][aim_frame(castle.cannon_angle)];
             let size = Vec2::new(WEAPON_CANVAS * faction.direction(), WEAPON_CANVAS) * scale;
-            ctx.draw_sprite(pivot - size * 0.5, size, frame);
+            ctx.draw_sprite_tinted(pivot - size * 0.5, size, frame, light::tint());
         }
     }
 
@@ -309,7 +309,7 @@ impl UnitesWar {
                 ProjectileFrames::Aim => aim_frame(path.y.atan2(path.x * direction)).min(frames.len() - 1),
             };
             let size = Vec2::new(PROJECTILE_SIZE[kind] * direction, PROJECTILE_SIZE[kind]) * scale;
-            ctx.draw_sprite(center - size * 0.5, size, frames[frame]);
+            ctx.draw_sprite_tinted(center - size * 0.5, size, frames[frame], light::tint());
             if ball.kind == TowerKind::Bombard && (ball.age * 18.0).sin() > -0.3 {
                 // The fuse sputters.
                 let spark = center + Vec2::new(4.6 * direction, -8.0) * scale;

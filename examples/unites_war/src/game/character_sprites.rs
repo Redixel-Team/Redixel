@@ -31,6 +31,10 @@ mod knight {
     use super::SpriteData;
     include!("../../assets/unidades/cavaleiro_javali/frames.rs");
 }
+mod dragon {
+    use super::SpriteData;
+    include!("../../assets/unidades/dragao/frames.rs");
+}
 mod hero {
     use super::SpriteData;
     include!("../../assets/herois/arqueiro/frames.rs");
@@ -62,6 +66,7 @@ fn unit_data(kind: UnitKind) -> Option<&'static SpriteData> {
         UnitKind::Archer => Some(&archer::DATA),
         UnitKind::Brute => Some(&ogre::DATA),
         UnitKind::Knight => Some(&knight::DATA),
+        UnitKind::Dragon => Some(&dragon::DATA),
     }
 }
 
@@ -148,7 +153,7 @@ impl CharacterSprites {
         tint: Color,
     ) {
         let (pos, size) = self.rect(foot, height, direction);
-        ctx.draw_sprite_tinted(pos, size, texture, tint);
+        ctx.draw_sprite_tinted(pos, size, texture, light::lit(tint));
     }
 }
 
@@ -158,6 +163,7 @@ pub(super) struct ArmySprites {
     guard:  CharacterSprites,
     ogre:   CharacterSprites,
     knight: CharacterSprites,
+    dragon: CharacterSprites,
     hero:   CharacterSprites,
     mage:   CharacterSprites,
 }
@@ -169,6 +175,7 @@ impl ArmySprites {
             guard:  CharacterSprites::load(ctx, &guard::DATA),
             ogre:   CharacterSprites::load(ctx, &ogre::DATA),
             knight: CharacterSprites::load(ctx, &knight::DATA),
+            dragon: CharacterSprites::load(ctx, &dragon::DATA),
             hero:   CharacterSprites::load(ctx, &hero::DATA),
             mage:   CharacterSprites::load(ctx, &mage::DATA),
         }
@@ -181,6 +188,7 @@ impl ArmySprites {
             UnitKind::Archer => Some(&self.archer),
             UnitKind::Brute => Some(&self.ogre),
             UnitKind::Knight => Some(&self.knight),
+            UnitKind::Dragon => Some(&self.dragon),
         }
     }
 
@@ -206,7 +214,7 @@ impl UnitesWar {
         let Some(sprites) = self.army_sprites.as_ref().and_then(|s| s.unit(unit.kind)) else {
             return false;
         };
-        let stats = unit.kind.stats();
+        let stats = unit.stats();
         Self::ellipse(
             ctx,
             foot - Vec2::new(0.0, scale),
@@ -307,11 +315,12 @@ impl UnitesWar {
     pub(super) fn start_army_test(&mut self) {
         self.start_battle();
         self.sides[Faction::Player].coins = 1000.0;
-        self.clan.experience[0] = 400.0;
+        self.clan.experience[0] = UnitKind::Dragon.unlock_xp();
         self.clan.camera = 240.0;
         self.enemy_think_timer = 30.0;
         for (faction, front) in [(Faction::Player, 560.0), (Faction::Enemy, 810.0)] {
             for (i, kind) in [
+                UnitKind::Dragon,
                 UnitKind::Knight,
                 UnitKind::Runner,
                 UnitKind::Guard,
@@ -327,6 +336,17 @@ impl UnitesWar {
                     Vec2::new(front - faction.direction() * i as f32 * 62.0, 0.0),
                 ));
             }
+        }
+        // The player's dragon fully grown beside the rival's new one.
+        self.sides[Faction::Player].research[Research::Dragon.index()] = 3;
+        for unit in self
+            .units
+            .iter_mut()
+            .filter(|unit| unit.kind == UnitKind::Dragon && unit.faction == Faction::Player)
+        {
+            unit.growth = clan::dragon_growth(3);
+            unit.max_health *= clan::dragon_power(3);
+            unit.health = unit.max_health;
         }
         self.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT);
         self.sides[Faction::Player].hero.pos.x = 280.0;
@@ -381,6 +401,7 @@ mod tests {
             &guard::DATA,
             &ogre::DATA,
             &knight::DATA,
+            &dragon::DATA,
             &hero::DATA,
             &mage::DATA,
         ] {
@@ -409,6 +430,7 @@ mod tests {
             &guard::DATA,
             &ogre::DATA,
             &knight::DATA,
+            &dragon::DATA,
             &hero::DATA,
             &mage::DATA,
         ] {
@@ -440,6 +462,7 @@ mod tests {
             &guard::DATA,
             &ogre::DATA,
             &knight::DATA,
+            &dragon::DATA,
             &hero::DATA,
             &mage::DATA,
         ] {
@@ -464,6 +487,7 @@ mod tests {
             guard:  sprites(&guard::DATA),
             ogre:   sprites(&ogre::DATA),
             knight: sprites(&knight::DATA),
+            dragon: sprites(&dragon::DATA),
             hero:   sprites(&hero::DATA),
             mage:   sprites(&mage::DATA),
         });

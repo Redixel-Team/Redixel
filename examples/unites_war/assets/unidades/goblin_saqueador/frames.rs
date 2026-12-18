@@ -5,7 +5,21 @@ pub(super) const ATTACK_SECONDS: f32 = 0.3;
 pub(super) const ATTACK_HIT_FRACTION: f32 = 0.4444444;
 const GROUND_SPEED_PIXELS: f32 = 169.6856;
 const ANCHOR_UV: [f32; 2] = [0.4999999, 0.957143];
-const IDLE_PNG: &[u8] = include_bytes!("idle.png");
+const IDLE_SECONDS: f32 = 2.0;
+const IDLE_PNG: [&[u8]; 12] = [
+    include_bytes!("idle_00.png"),
+    include_bytes!("idle_01.png"),
+    include_bytes!("idle_02.png"),
+    include_bytes!("idle_03.png"),
+    include_bytes!("idle_04.png"),
+    include_bytes!("idle_05.png"),
+    include_bytes!("idle_06.png"),
+    include_bytes!("idle_07.png"),
+    include_bytes!("idle_08.png"),
+    include_bytes!("idle_09.png"),
+    include_bytes!("idle_10.png"),
+    include_bytes!("idle_11.png"),
+];
 const RUN_PNG: [&[u8]; 24] = [
     include_bytes!("run_00.png"),
     include_bytes!("run_01.png"),

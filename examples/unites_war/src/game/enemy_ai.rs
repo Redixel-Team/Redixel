@@ -14,8 +14,8 @@ const CHIEF_UPGRADE_PREFERENCE: [HeroUpgrade; 7] = [
 ];
 
 struct Battlefield {
-    own:            [f32; 5],
-    opponent:       [f32; 5],
+    own:            [f32; UnitKind::ALL.len()],
+    opponent:       [f32; UnitKind::ALL.len()],
     own_power:      f32,
     opponent_power: f32,
     home_pressure:  f32,
@@ -70,8 +70,8 @@ impl UnitesWar {
     fn enemy_battlefield(&self, width: f32) -> Battlefield {
         let home = Self::castle_x(Faction::Enemy, width);
         let mut field = Battlefield {
-            own:            [0.0; 5],
-            opponent:       [0.0; 5],
+            own:            [0.0; UnitKind::ALL.len()],
+            opponent:       [0.0; UnitKind::ALL.len()],
             own_power:      0.0,
             opponent_power: 0.0,
             home_pressure:  0.0,
@@ -124,12 +124,12 @@ impl UnitesWar {
 
     fn enemy_recruit_choice(&self, field: &Battlefield) -> Option<UnitKind> {
         let advanced = self.clan.difficulty != Difficulty::Scout;
-        let [runners, guards, archers, brutes, _knights] = field.opponent;
+        let [runners, guards, archers, brutes, _knights, dragons] = field.opponent;
         let ranged_pressure = archers + if field.hero_present { 2.0 } else { 0.0 };
         let mut weights = if advanced {
-            [2.0, 3.5, 3.0, 1.5, 2.0]
+            [2.0, 3.5, 3.0, 1.5, 2.0, 1.2]
         } else {
-            [4.0, 2.5, 1.5, 0.8, 1.0]
+            [4.0, 2.5, 1.5, 0.8, 1.0, 0.5]
         };
         if advanced {
             // Nobody defends: the quick raiders reach the tower first.
@@ -142,6 +142,10 @@ impl UnitesWar {
             weights[3] += guards * 0.8 + runners * 0.4;
             // The quick knights run down archers before they can shoot much.
             weights[4] += archers * 1.2 + runners * 0.3;
+            // A dragon answers the heavy troops.
+            weights[5] += (brutes + dragons) * 0.8;
+            // Archers pick the giant apart from behind their line.
+            weights[2] += dragons * 1.5;
             if field.own[1] + field.own[3] + field.own[4] <= field.own[2] {
                 weights[1] += 5.0;
                 weights[2] *= 0.35;
@@ -181,7 +185,12 @@ impl UnitesWar {
         // Armour is worth nothing while no one fights back: an empty field
         // calls for sharper weapons.
         let opposed = field.opponent_power > 0.0;
-        let order = if opposed
+        // Its own dragons come first: the research only grows them.
+        let dragons = field.own[UnitKind::Dragon as usize] > 0.0
+            && self.research_level(Faction::Enemy, Research::Dragon) < 3;
+        let order = if dragons {
+            [Research::Dragon, Research::Armor]
+        } else if opposed
             && (difficulty == Difficulty::Warrior || field.hero_present || field.opponent[2] > field.opponent[0])
         {
             [Research::Armor, Research::Weapons]
@@ -329,7 +338,7 @@ impl UnitesWar {
             .filter(|(_, unit)| unit.faction == Faction::Player && unit.alive())
             .filter_map(|(i, unit)| {
                 let distance = (unit.pos.x - archer.pos.x).abs();
-                let size = unit.kind.stats().size.x;
+                let size = unit.size().x;
                 (distance <= archer.kind.stats().range + size * 0.5).then_some((
                     unit.health + distance * 0.1,
                     AttackTarget::Unit(i),
@@ -362,7 +371,7 @@ mod tests {
         let mut game = UnitesWar::new();
         game.clan.difficulty = difficulty;
         game.start_battle();
-        game.clan.experience[1] = 1000.0;
+        game.clan.experience[1] = METEOR_UNLOCK_XP;
         game.enemy_think_timer = 0.0;
         game
     }
@@ -530,7 +539,7 @@ mod tests {
         decide(&mut game);
         assert_eq!(enemy_orders(&game).last(), Some(&UnitKind::Runner));
         assert_eq!(game.sides[Faction::Enemy].coins, 0.0);
-        assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
+        assert_eq!(game.sides[Faction::Enemy].research, [0; Research::ALL.len()]);
     }
 
     #[test]
@@ -567,7 +576,7 @@ mod tests {
                 assert_eq!(game.sides[Faction::Enemy].coins, 30.0);
                 assert!(game.sides[Faction::Enemy].recruit_queue.is_empty());
             } else {
-                assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
+                assert_eq!(game.sides[Faction::Enemy].research, [0; Research::ALL.len()]);
                 assert_eq!(game.sides[Faction::Enemy].recruit_queue.len(), 1);
             }
         }
@@ -601,7 +610,7 @@ mod tests {
         assert!((game.units[0].health - enemy_health * 1.2).abs() < 0.001);
         assert_eq!(game.units[1].health, player_health);
         assert_eq!(game.sides[Faction::Player].coins, player_coins);
-        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+        assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
         assert!(!game.buy_faction_research(Faction::Enemy, Research::Weapons));
         game.sides[Faction::Enemy].coins = 1000.0;
         assert!(game.buy_faction_research(Faction::Enemy, Research::Armor));

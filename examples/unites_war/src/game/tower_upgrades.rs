@@ -115,7 +115,7 @@ mod tests {
             assert_eq!(game.sides[Faction::Player].coins, before);
         }
         assert_eq!(game.sides[Faction::Player].castle.max_health, CASTLE_MAX_HEALTH + 600.0);
-        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+        assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
         assert_eq!(POPULATION_CAP, 20);
         game.reset();
         assert_eq!(game.sides[Faction::Player].castle.upgrades, [0; 5]);

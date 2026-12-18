@@ -245,7 +245,7 @@ impl UnitesWar {
                 let tail = river_point(t - length, lane);
                 let head = river_point(t + length, lane);
                 let half_width = Vec2::new(0.22 + 0.54 * t, 0.0);
-                let tint = Color::from_rgba8(171, 222, 210, (shimmer * 133.0) as u8);
+                let tint = light::lit(Color::from_rgba8(171, 222, 210, (shimmer * 133.0) as u8));
                 Self::draw_quad(
                     ctx,
                     project(tail),
@@ -256,7 +256,7 @@ impl UnitesWar {
                 );
                 continue;
             }
-            let tint = Color::from_rgba8(202, 232, 211, (shimmer * 170.0) as u8);
+            let tint = light::lit(Color::from_rgba8(202, 232, 211, (shimmer * 170.0) as u8));
             let crest = project(p);
             let lift = 0.18 + 0.55 * t;
             let left = project(p + Vec2::new(-span, -lift));
@@ -272,7 +272,7 @@ impl UnitesWar {
             for wave in 0..2 {
                 let age = (time * 0.57 + t + wave as f32 * 0.5).fract();
                 let alpha = (age * std::f32::consts::PI).sin();
-                let tint = Color::from_rgba8(220, 239, 219, (alpha * 167.0) as u8);
+                let tint = light::lit(Color::from_rgba8(220, 239, 219, (alpha * 167.0) as u8));
                 let center = river_point(t + (0.4 + age * 2.4) * r / river_length, lane);
                 for side in [-1.0, 1.0] {
                     let start = center + Vec2::new(side * r * (1.35 + age * 0.7), -0.25 * r);
@@ -289,8 +289,11 @@ impl UnitesWar {
         let visible = width / scale;
         let camera = self.clan.camera;
         let point = |x: f32, y: f32| Vec2::new((x - camera) * scale, y * scale);
+        // Everything standing in the stage is seen in its light; the bars and
+        // spell effects above it keep their colours.
+        let _light = light::Scope::new(self.clan.stage.light());
         if let Some(sprites) = &self.forest_sprites {
-            sprites.draw(ctx, camera, width, height);
+            sprites.draw(ctx, self.clan.stage, camera, width, height);
             self.draw_river_current(ctx, scale, visible);
         } else {
             self.draw_procedural_forest(ctx, width, height);
@@ -324,7 +327,7 @@ impl UnitesWar {
             if unit.health < unit.max_health || unit.attack_animation > 0.0 {
                 Self::draw_bar(
                     ctx,
-                    foot + Vec2::new(-15.0, -unit.kind.stats().size.y - 9.0) * scale,
+                    foot + Vec2::new(-15.0, -unit.size().y - 9.0) * scale,
                     Vec2::new(30.0, 4.0) * scale,
                     unit.health / unit.max_health,
                     if unit.faction == Faction::Player {

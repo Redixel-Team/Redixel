@@ -37,6 +37,7 @@ mod hero_bar;
 mod hero_growth;
 mod heroes;
 mod impact;
+mod light;
 mod options;
 mod orders;
 mod profile;
@@ -45,17 +46,19 @@ mod settings;
 mod skill_tree;
 mod skills;
 mod stage_select;
+mod stages;
 use character_sprites::ArmySprites;
 use forest_sprites::ForestSprites;
 use goblin_sprites::RunnerSprites;
 use hero_growth::HeroGrowth;
 use heroes::HeroKind;
-use impact::{Impact, Sfx, SoundBank};
+use impact::{Impact, Jukebox, Sfx, SoundBank};
 use options::{CameraSpeed, Options};
 use orders::Order;
 use profile::{BattleReport, Profile};
 use settings::SettingsTab;
 use stage_select::StageStep;
+use stages::Stage;
 
 const STARTING_COINS: f32 = 120.0;
 const PASSIVE_COIN_RATE: f32 = 6.0;
@@ -139,6 +142,7 @@ pub(crate) enum Action {
     RecruitArcher,
     RecruitBrute,
     RecruitKnight,
+    RecruitDragon,
     SummonHero,
     Lightning,
     Confirm,
@@ -188,8 +192,15 @@ enum UnitKind {
     /// The goblin on a boar: quick and hard-hitting, it charges into the
     /// first enemy it reaches.
     Knight,
+    /// The late-game giant: slow and costly, it needs the most XP and bites
+    /// hardest of all. It shoulders through its own line to the front.
+    /// Research::Dragon grows it.
+    Dragon,
 }
 
+/// A troop that walked up to a foe's reach may stop a rounding error short of
+/// it: a grown dragon's reach is no exact float. It strikes from there.
+const REACH_SLACK: f32 = 0.01;
 /// A boar knight that ran at least this far strikes its next blow as a charge.
 const CHARGE_RUN: f32 = 70.0;
 /// A charge deals this many times the knight's damage...
@@ -198,7 +209,7 @@ const CHARGE_DAMAGE: f32 = 3.0;
 const CHARGE_PUSH: f32 = 22.0;
 
 impl UnitKind {
-    const ALL: [Self; 5] = [Self::Runner, Self::Guard, Self::Archer, Self::Brute, Self::Knight];
+    const ALL: [Self; 6] = [Self::Runner, Self::Guard, Self::Archer, Self::Brute, Self::Knight, Self::Dragon];
 
     fn stats(self) -> UnitStats {
         match self {
@@ -256,7 +267,28 @@ impl UnitKind {
                 cooldown: 1.2,
                 size:     Vec2::new(52.0, 58.0),
             },
+            // Five slots of population: it must be worth more per slot than
+            // the ogre. These are the stats before Research::Dragon.
+            Self::Dragon => UnitStats {
+                cost:     260.0,
+                bounty:   95.0,
+                health:   1500.0,
+                damage:   140.0,
+                speed:    30.0,
+                // The bite lands where the snout reaches at the authored
+                // impact frame: the jaws close 36 ahead of the feet.
+                range:    32.0,
+                cooldown: 1.6,
+                // A little taller than the ogre before it grows; as wide as
+                // the hunched body, tail aside.
+                size:     Vec2::new(40.0, 64.0),
+            },
         }
+    }
+
+    /// Archers and dragons are never held up by their own line.
+    fn passes_allies(self) -> bool {
+        matches!(self, Self::Archer | Self::Dragon)
     }
 
     fn color(self, faction: Faction) -> Color {
@@ -266,11 +298,13 @@ impl UnitKind {
             (Self::Archer, Faction::Player) => Color::from_rgba8(106, 194, 164, 255),
             (Self::Brute, Faction::Player) => Color::from_rgba8(64, 118, 61, 255),
             (Self::Knight, Faction::Player) => Color::from_rgba8(141, 170, 84, 255),
+            (Self::Dragon, Faction::Player) => Color::from_rgba8(176, 58, 44, 255),
             (Self::Runner, Faction::Enemy) => Color::from_rgba8(235, 119, 77, 255),
             (Self::Guard, Faction::Enemy) => Color::from_rgba8(194, 72, 58, 255),
             (Self::Archer, Faction::Enemy) => Color::from_rgba8(220, 135, 75, 255),
             (Self::Brute, Faction::Enemy) => Color::from_rgba8(137, 55, 52, 255),
             (Self::Knight, Faction::Enemy) => Color::from_rgba8(196, 104, 64, 255),
+            (Self::Dragon, Faction::Enemy) => Color::from_rgba8(226, 92, 48, 255),
         }
     }
 
@@ -309,6 +343,9 @@ struct Unit {
     run_up:           f32,
     /// The blow in progress is a charge.
     charging:         bool,
+    /// How much bigger than its kind's size it stands: a dragon grows with
+    /// Research::Dragon; every other troop stays at 1.
+    growth:           f32,
 }
 
 impl Unit {
@@ -330,7 +367,21 @@ impl Unit {
             hit_flash: 0.0,
             run_up: 0.0,
             charging: false,
+            growth: 1.0,
         }
+    }
+
+    /// Its kind's stats, grown: a bigger dragon stands wider and reaches
+    /// farther. Health and damage grow in spawn_unit and the attack.
+    fn stats(&self) -> UnitStats {
+        let mut stats = self.kind.stats();
+        stats.size *= self.growth;
+        stats.range *= self.growth;
+        stats
+    }
+
+    fn size(&self) -> Vec2 {
+        self.stats().size
     }
 
     fn alive(&self) -> bool {
@@ -443,7 +494,7 @@ impl Castle {
 struct Side {
     coins:              f32,
     castle:             Castle,
-    research:           [u8; 2],
+    research:           [u8; Research::ALL.len()],
     recruit_queue:      VecDeque<UnitKind>,
     recruit_timer:      f32,
     /// Seconds until each spell can be cast again.
@@ -465,7 +516,7 @@ impl Side {
         Self {
             coins:              STARTING_COINS,
             castle:             Castle::new(),
-            research:           [0; 2],
+            research:           [0; Research::ALL.len()],
             recruit_queue:      VecDeque::new(),
             recruit_timer:      0.0,
             lightning_cooldown: 0.0,
@@ -563,6 +614,7 @@ pub(crate) struct UnitesWar {
     arrow_sprites:  Option<ArrowSprites>,
     ui_icons:       Option<UiIcons>,
     sound_bank:     Option<SoundBank>,
+    jukebox:        Option<Jukebox>,
     spider_sprites: Option<SpiderSprites>,
     /// Spiders called by either army, alive, leaving or dead.
     spiders:        Vec<Spider>,
@@ -614,6 +666,7 @@ impl UnitesWar {
             arrow_sprites:  None,
             ui_icons:       None,
             sound_bank:     None,
+            jukebox:        None,
             spider_sprites: None,
             spiders:        Vec::new(),
             impact:         Impact::default(),
@@ -645,6 +698,7 @@ impl UnitesWar {
 
     fn reset(&mut self) {
         let difficulty = self.clan.difficulty;
+        let stage = self.clan.stage;
         let hero_kind = self.clan.hero_kind;
         let tower_kinds = (self.clan.tower_kind, self.clan.rival_tower_kind);
         let selected_resolution: usize = self.selected_resolution;
@@ -657,6 +711,8 @@ impl UnitesWar {
         let arrow_sprites = self.arrow_sprites;
         let ui_icons = self.ui_icons;
         let sound_bank = self.sound_bank;
+        // A restart keeps the track playing instead of starting it again.
+        let jukebox = self.jukebox;
         let spider_sprites = self.spider_sprites.take();
         let profile = std::mem::take(&mut self.profile);
         let options = std::mem::take(&mut self.options);
@@ -683,11 +739,13 @@ impl UnitesWar {
         self.arrow_sprites = arrow_sprites;
         self.ui_icons = ui_icons;
         self.sound_bank = sound_bank;
+        self.jukebox = jukebox;
         self.spider_sprites = spider_sprites;
         self.runner_sprites = runner_sprites;
         self.army_sprites = army_sprites;
         self.death_sprites = death_sprites;
         self.clan.difficulty = difficulty;
+        self.clan.stage = stage;
         self.clan.hero_kind = hero_kind;
         // The enemy leads a chief drawn at random each battle.
         let pick = (self.next_random() >> 16) as usize % HeroKind::ALL.len();
@@ -725,7 +783,7 @@ impl UnitesWar {
         self.start_battle();
         self.clan.reputation = 23;
         self.clan.elapsed = 312.0;
-        self.clan.experience[0] = 640.0;
+        self.clan.experience[0] = 1600.0;
         self.sides[Faction::Enemy].castle.health = 0.0;
         self.state = BattleState::Victory;
         self.finish_battle();
@@ -745,7 +803,7 @@ impl UnitesWar {
 
     fn open_stage_select(&mut self) {
         self.screen = ScreenState::StageSelect;
-        self.stage_step = StageStep::Hero;
+        self.stage_step = StageStep::Stage;
         self.skill_tree_open = false;
     }
 
@@ -826,6 +884,11 @@ impl UnitesWar {
             Vec2::new(Self::spawn_x(faction, width), Self::unit_y(kind, height)),
         );
         unit.max_health *= 1.0 + self.research_level(faction, Research::Armor) as f32 * 0.2;
+        if kind == UnitKind::Dragon {
+            let level = self.research_level(faction, Research::Dragon);
+            unit.max_health *= clan::dragon_power(level);
+            unit.growth = clan::dragon_growth(level);
+        }
         unit.health = unit.max_health;
         self.units.push(unit);
         true
@@ -1233,6 +1296,8 @@ impl UnitesWar {
         for unit in &mut self.units {
             unit.attack_cooldown = (unit.attack_cooldown - dt).max(0.0);
             unit.attack_animation = (unit.attack_animation - dt).max(0.0);
+            // Runs while standing too, so a troop at rest keeps breathing.
+            unit.animation_time += dt;
             unit.moving = false;
             unit.hit_flash = (unit.hit_flash - dt).max(0.0);
         }
@@ -1240,20 +1305,20 @@ impl UnitesWar {
         let snapshot: Vec<(Faction, Vec2, Vec2, bool)> = self
             .units
             .iter()
-            .map(|unit: &Unit| (unit.faction, unit.pos, unit.kind.stats().size, unit.alive()))
+            .map(|unit: &Unit| (unit.faction, unit.pos, unit.size(), unit.alive()))
             .collect();
         let mut attacks: Vec<AttackIntent> = Vec::new();
         let mut holding_line: Vec<bool> = self
             .units
             .iter()
             .map(|unit| {
-                let stats = unit.kind.stats();
+                let stats = unit.stats();
                 unit.alive()
                     && (unit.attack_animation > 0.0
                         || snapshot.iter().any(|(faction, pos, size, alive)| {
                             *alive
                                 && *faction != unit.faction
-                                && (pos.x - unit.pos.x).abs() <= stats.range + size.x * 0.5
+                                && (pos.x - unit.pos.x).abs() <= stats.range + size.x * 0.5 + REACH_SLACK
                         })
                         || {
                             let rival = self.hero(unit.faction.opposite());
@@ -1281,31 +1346,10 @@ impl UnitesWar {
             }
 
             let faction: Faction = self.units[index].faction;
-            let mut pos: Vec2 = self.units[index].pos;
-            let stats: UnitStats = self.units[index].kind.stats();
-            // Marching units may already overlap when the front enters combat.
-            // Restore their spacing before choosing attacks from the new position.
-            let original_x = snapshot[index].1.x;
-            for (other_index, (other_faction, other_pos, other_size, alive)) in snapshot.iter().enumerate() {
-                if other_index == index
-                    || !*alive
-                    || *other_faction != faction
-                    || !holding_line[other_index]
-                    || self.units[other_index].kind == UnitKind::Archer
-                {
-                    continue;
-                }
-                let ahead = (other_pos.x - original_x) * faction.direction();
-                if ahead > 0.0 || (ahead == 0.0 && other_index < index) {
-                    let limit =
-                        self.units[other_index].pos.x * faction.direction() - (stats.size.x + other_size.x) * 0.58;
-                    if pos.x * faction.direction() > limit {
-                        pos.x = limit * faction.direction();
-                        holding_line[index] = true;
-                    }
-                }
-            }
-            self.units[index].pos.x = pos.x;
+            // Allies that already overlap are never shoved back: a troop in
+            // battle keeps its spot, and one behind simply stops advancing.
+            let pos: Vec2 = self.units[index].pos;
+            let stats: UnitStats = self.units[index].stats();
             let mut nearest: Option<(AttackTarget, f32, f32)> = snapshot
                 .iter()
                 .enumerate()
@@ -1339,7 +1383,7 @@ impl UnitesWar {
             }
 
             if let Some((target, distance, target_width)) = nearest
-                && distance <= stats.range + target_width * 0.5
+                && distance <= stats.range + target_width * 0.5 + REACH_SLACK
             {
                 if self.units[index].attack_cooldown <= 0.0 || self.units[index].pending_attack.is_some() {
                     attacks.push(AttackIntent {
@@ -1371,8 +1415,12 @@ impl UnitesWar {
             }
             let direction: f32 = faction.direction();
             let mut travel = stats.speed * dt.max(0.0);
+            // Archers ignore their own line: they walk through allies. A
+            // dragon shoulders through it too, so a comrade that overtook it
+            // never leaves the giant idle behind out of reach.
+            let passes_allies = self.units[index].kind.passes_allies();
             for (other_index, (other_faction, other_pos, other_size, alive)) in snapshot.iter().enumerate() {
-                if other_index == index || !*alive || *other_faction != faction {
+                if passes_allies || other_index == index || !*alive || *other_faction != faction {
                     continue;
                 }
                 // Archers take no room in the line: they may stand inside each
@@ -1406,7 +1454,6 @@ impl UnitesWar {
             if travel > 0.001 && !self.enemy_archer_waits_for_cover(index) {
                 let unit = &mut self.units[index];
                 unit.pos.x += direction * travel;
-                unit.animation_time += dt;
                 unit.moving = true;
                 unit.run_up += travel;
             } else {
@@ -1426,6 +1473,9 @@ impl UnitesWar {
             let stats: UnitStats = kind.stats();
             if self.units[intent.attacker].pending_attack.is_none() {
                 let mut damage = stats.damage * (1.0 + self.research_level(faction, Research::Weapons) as f32 * 0.2);
+                if kind == UnitKind::Dragon {
+                    damage *= clan::dragon_power(self.research_level(faction, Research::Dragon));
+                }
                 let unit = &mut self.units[intent.attacker];
                 // A knight that ran in charges a living foe; the tower only
                 // takes its usual blow.
@@ -1512,7 +1562,7 @@ impl UnitesWar {
 
             let effect_kind: AttackEffectKind = match kind {
                 UnitKind::Archer => unreachable!("Arrows are launched separately"),
-                UnitKind::Brute => AttackEffectKind::HeavyImpact,
+                UnitKind::Brute | UnitKind::Dragon => AttackEffectKind::HeavyImpact,
                 UnitKind::Knight if charging => AttackEffectKind::HeavyImpact,
                 UnitKind::Runner | UnitKind::Guard | UnitKind::Knight => AttackEffectKind::MeleeImpact,
             };
@@ -1528,6 +1578,7 @@ impl UnitesWar {
             // Each melee troop sounds its own blow, as loud as it is near the view.
             match kind {
                 UnitKind::Brute => self.kick(end.x, 0.12, 0.035, Some(Sfx::Thud)),
+                UnitKind::Dragon => self.kick(end.x, 0.16, 0.045, Some(Sfx::DragonBite)),
                 UnitKind::Guard => self.kick(end.x, 0.0, 0.0, Some(Sfx::ShieldBash)),
                 UnitKind::Runner => self.kick(end.x, 0.0, 0.0, Some(Sfx::Slash)),
                 UnitKind::Knight if charging => self.kick(end.x, 0.14, 0.04, Some(Sfx::Lance)),
@@ -1604,6 +1655,7 @@ impl UnitesWar {
             (UnitKind::Knight.unlock_xp(), "CAVALEIROS JAVALI LIBERADOS - TECLA 6"),
             (UnitKind::Brute.unlock_xp(), "OGROS LIBERADOS"),
             (METEOR_UNLOCK_XP, "METEORO LIBERADO - TECLA E"),
+            (UnitKind::Dragon.unlock_xp(), "DRAGOES LIBERADOS - TECLA 7"),
         ] {
             if old_xp < threshold && self.clan.experience[0] >= threshold {
                 self.announce(label);
@@ -1714,7 +1766,7 @@ impl Game for UnitesWar {
         self.tower_sprites = Some(TowerSprites::load(ctx));
         self.arrow_sprites = Some(ArrowSprites::load(ctx));
         self.sound_bank = Some(SoundBank::load(ctx));
-        impact::start_music(ctx);
+        self.jukebox = Some(Jukebox::load(ctx));
         self.spider_sprites = Some(SpiderSprites::load(ctx));
         self.ui_icons = Some(UiIcons::load(ctx));
         self.profile = Profile::load();
@@ -1727,6 +1779,7 @@ impl Game for UnitesWar {
         ctx.input_mut().bind(Action::RecruitBrute, KeyCode::Digit4.into());
         ctx.input_mut().bind(Action::SummonHero, KeyCode::Digit5.into());
         ctx.input_mut().bind(Action::RecruitKnight, KeyCode::Digit6.into());
+        ctx.input_mut().bind(Action::RecruitDragon, KeyCode::Digit7.into());
         ctx.input_mut().bind(Action::Lightning, KeyCode::KeyQ.into());
         ctx.input_mut().bind(Action::Confirm, KeyCode::Enter.into());
         ctx.input_mut().bind(Action::Confirm, KeyCode::NumpadEnter.into());
@@ -1745,6 +1798,11 @@ impl Game for UnitesWar {
         ctx.input_mut().bind(Action::TestRunner, KeyCode::F6.into());
         ctx.input_mut().bind(Action::TestMap, KeyCode::F7.into());
         ctx.input_mut().bind(Action::TestArmy, KeyCode::F8.into());
+        // Any of the tests below can be fought on the night stage.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+        if std::env::args().any(|arg| arg == "--night") {
+            self.clan.stage = Stage::ForestNight;
+        }
         #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         if std::env::args().any(|arg| arg == "--test-cannons") {
             self.start_cannon_test();
@@ -1777,6 +1835,10 @@ impl Game for UnitesWar {
         let width: f32 = ctx.surface_width() as f32;
         let height: f32 = ctx.surface_height() as f32;
         let dt: f32 = (ctx.delta_time() as f32).min(0.05);
+        let track = self.track();
+        if let Some(jukebox) = &mut self.jukebox {
+            jukebox.play(ctx, track);
+        }
         // Sounds the last update asked for.
         for (i, (sfx, volume, pitch)) in std::mem::take(&mut self.impact.sounds).into_iter().enumerate() {
             if let Some(bank) = self.sound_bank {
@@ -1913,6 +1975,7 @@ impl Game for UnitesWar {
             (Action::RecruitArcher, UnitKind::Archer),
             (Action::RecruitBrute, UnitKind::Brute),
             (Action::RecruitKnight, UnitKind::Knight),
+            (Action::RecruitDragon, UnitKind::Dragon),
         ] {
             if ctx.input().just_pressed(action) {
                 self.command(Order::Recruit(kind));

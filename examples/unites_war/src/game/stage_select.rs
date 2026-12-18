@@ -1,5 +1,5 @@
-//! The choices before a battle, one screen at a time: the hero, then the
-//! tower, then the difficulty. Each tower card shows the kind's level and
+//! The choices before a battle, one screen at a time: the stage, then the
+//! hero, then the tower, then the difficulty. Each tower card shows the kind's level and
 //! opens its skill tree (see skill_tree.rs). The tabs at the top show where the player is
 //! and jump between steps; Avançar and Voltar (or Enter and Esc) walk them in
 //! order, and the arrow keys change the choice on the current step.
@@ -18,6 +18,9 @@ fn dim() -> Color {
 
 /// Where the cards of every step start, as a share of the screen's height.
 const CONTENT_TOP: f32 = 0.34;
+const STAGE_CARD: Vec2 = Vec2::new(300.0, 226.0);
+/// The view of the battlefield at the top of a stage card.
+const STAGE_PREVIEW: Vec2 = Vec2::new(280.0, 150.0);
 const HERO_CARD: Vec2 = Vec2::new(280.0, 170.0);
 const TOWER_CARD: Vec2 = Vec2::new(172.0, 284.0);
 /// The strip at the foot of a tower card that opens its skill tree.
@@ -29,13 +32,14 @@ const NAV_BUTTON: Vec2 = Vec2::new(180.0, 40.0);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum StageStep {
     #[default]
+    Stage,
     Hero,
     Tower,
     Difficulty,
 }
 
 impl StageStep {
-    pub(super) const ALL: [Self; 3] = [Self::Hero, Self::Tower, Self::Difficulty];
+    pub(super) const ALL: [Self; 4] = [Self::Stage, Self::Hero, Self::Tower, Self::Difficulty];
 
     fn index(self) -> usize {
         self as usize
@@ -43,14 +47,16 @@ impl StageStep {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Hero => "1  HEROI",
-            Self::Tower => "2  TORRE",
-            Self::Difficulty => "3  DESAFIO",
+            Self::Stage => "1  FASE",
+            Self::Hero => "2  HEROI",
+            Self::Tower => "3  TORRE",
+            Self::Difficulty => "4  DESAFIO",
         }
     }
 
     fn title(self) -> &'static str {
         match self {
+            Self::Stage => "ESCOLHA A FASE",
             Self::Hero => "ESCOLHA SEU HEROI",
             Self::Tower => "ESCOLHA SUA TORRE",
             Self::Difficulty => "ESCOLHA O DESAFIO DO SEU CLA",
@@ -59,6 +65,7 @@ impl StageStep {
 
     fn hint(self) -> &'static str {
         match self {
+            Self::Stage => "O CAMPO DA BATALHA. AS REGRAS SAO AS MESMAS EM TODAS AS FASES.",
             Self::Hero => "O CHEFE DO SEU EXERCITO, CONVOCADO DURANTE A BATALHA.",
             Self::Tower => "CADA TORRE TEM SEU NIVEL. VENCENDO OU PERDENDO, A BATALHA RENDE XP A TORRE.",
             Self::Difficulty => "OURO TREINA TROPAS. ABATES RENDEM XP. DESTRUA A TORRE RIVAL.",
@@ -94,6 +101,10 @@ fn cycle(index: usize, count: usize, step: isize) -> usize {
 }
 
 impl UnitesWar {
+    pub(super) fn stage_choice_rect(index: usize, width: f32, height: f32) -> (Vec2, Vec2) {
+        row_rect(index, Stage::ALL.len(), STAGE_CARD, 30.0, width, height)
+    }
+
     pub(super) fn hero_choice_rect(index: usize, width: f32, height: f32) -> (Vec2, Vec2) {
         row_rect(index, HeroKind::ALL.len(), HERO_CARD, 30.0, width, height)
     }
@@ -130,6 +141,7 @@ impl UnitesWar {
     /// The cards of the current step, with the index of the chosen one.
     fn stage_cards(&self, width: f32, height: f32) -> (Vec<(Vec2, Vec2)>, usize) {
         let (count, chosen, rect): (usize, usize, CardRect) = match self.stage_step {
+            StageStep::Stage => (Stage::ALL.len(), self.clan.stage.index(), Self::stage_choice_rect),
             StageStep::Hero => (
                 HeroKind::ALL.len(),
                 HeroKind::ALL.iter().position(|k| *k == self.clan.hero_kind).unwrap_or(0),
@@ -152,6 +164,7 @@ impl UnitesWar {
     /// Picks card `index` on the current step.
     fn choose_stage_card(&mut self, index: usize) {
         match self.stage_step {
+            StageStep::Stage => self.clan.stage = Stage::ALL[index],
             StageStep::Hero => self.clan.hero_kind = HeroKind::ALL[index],
             StageStep::Tower => self.clan.tower_kind = TowerKind::ALL[index],
             StageStep::Difficulty => self.clan.difficulty = Difficulty::ALL[index],
@@ -278,7 +291,7 @@ impl UnitesWar {
         let mouse = ctx.input().mouse_position();
         let hovered = |(p, z): (Vec2, Vec2)| mouse.is_some_and(|m| Self::point_in_rect(m, p, z));
         ctx.draw_rect(Vec2::ZERO, Vec2::new(width, height), Color::from_rgba8(19, 28, 18, 195));
-        Self::draw_text_centered(ctx, "A FLORESTA DOS GOBLINS", width * 0.5, height * 0.06, 2.8 * s, gold());
+        Self::draw_text_centered(ctx, self.clan.stage.name(), width * 0.5, height * 0.06, 2.8 * s, gold());
 
         for (i, step) in StageStep::ALL.into_iter().enumerate() {
             let rect = Self::stage_step_rect(i, width, height);
@@ -302,6 +315,7 @@ impl UnitesWar {
         for (i, &rect) in cards.iter().enumerate() {
             Self::wood_panel(ctx, rect.0, rect.1, s, i == chosen || hovered(rect));
             match step {
+                StageStep::Stage => self.draw_stage_card(ctx, Stage::ALL[i], rect, i == chosen, s),
                 StageStep::Hero => self.draw_hero_card(ctx, HeroKind::ALL[i], rect, i == chosen, s),
                 StageStep::Tower => self.draw_tower_card(ctx, TowerKind::ALL[i], rect, i == chosen, s),
                 StageStep::Difficulty => self.draw_difficulty_card(ctx, i, rect, s),
@@ -344,6 +358,23 @@ impl UnitesWar {
         }
         if self.skill_tree_open {
             self.draw_skill_tree(ctx, width, height);
+        }
+    }
+
+    fn draw_stage_card(&self, ctx: &mut dyn GameContext<Action>, stage: Stage, (p, z): (Vec2, Vec2), chosen: bool, s: f32) {
+        let center = p.x + z.x * 0.5;
+        let frame = p + Vec2::new((z.x / s - STAGE_PREVIEW.x) * 0.5, 10.0) * s;
+        let size = STAGE_PREVIEW * s;
+        ctx.draw_rect(frame - Vec2::splat(2.0 * s), size + Vec2::splat(4.0 * s), Color::from_rgba8(36, 31, 22, 255));
+        match &self.forest_sprites {
+            Some(sprites) => sprites.draw_preview(ctx, stage, frame, size),
+            None => ctx.draw_rect(frame, size, stage.soil()),
+        }
+        let name_color = if chosen { gold() } else { parchment() };
+        Self::draw_text_centered(ctx, stage.name(), center, p.y + 170.0 * s, 1.5 * s, name_color);
+        Self::draw_wrapped_centered(ctx, stage.description(), center, p.y + 190.0 * s, z.x - 24.0 * s, 0.9 * s, parchment());
+        if chosen {
+            Self::draw_text_centered(ctx, "ESCOLHIDA", center, p.y + 208.0 * s, 0.8 * s, gold());
         }
     }
 
@@ -452,11 +483,20 @@ impl UnitesWar {
         );
     }
 
+    fn stage_summary_line(&self) -> String {
+        format!(
+            "FASE: {}   -   HEROI: {}   -   TORRE: {}",
+            self.clan.stage.name(),
+            self.clan.hero_kind.name(),
+            self.clan.tower_kind.name()
+        )
+    }
+
     /// Under the difficulty cards: what was chosen, and the tower's level.
     fn draw_stage_summary(&self, ctx: &mut dyn GameContext<Action>, top: f32, width: f32, s: f32) {
         Self::draw_text_centered(
             ctx,
-            &format!("HEROI: {}   -   TORRE: {}", self.clan.hero_kind.name(), self.clan.tower_kind.name()),
+            &self.stage_summary_line(),
             width * 0.5,
             top + 18.0 * s,
             0.95 * s,
@@ -503,6 +543,11 @@ mod tests {
     #[test]
     fn the_choices_come_one_step_at_a_time() {
         let mut game = select_screen();
+        assert_eq!(game.stage_step, StageStep::Stage);
+        game.stage_click(center(UnitesWar::stage_choice_rect(1, 960.0, 540.0)), 960.0, 540.0);
+        assert_eq!(game.clan.stage, Stage::ForestNight);
+        assert_eq!(game.stage_step, StageStep::Stage, "choosing does not move on");
+        game.stage_next();
         assert_eq!(game.stage_step, StageStep::Hero);
         game.stage_click(center(UnitesWar::hero_choice_rect(1, 960.0, 540.0)), 960.0, 540.0);
         assert_eq!(game.clan.hero_kind, HeroKind::Mage);
@@ -521,26 +566,30 @@ mod tests {
         assert_eq!(game.sides[Faction::Player].castle.kind, TowerKind::Bombard);
         assert_eq!(game.clan.hero_kind, HeroKind::Mage);
         assert_eq!(game.clan.difficulty, Difficulty::Warlord);
+        assert_eq!(game.clan.stage, Stage::ForestNight);
         // The battle's XP goes to the kind of tower that fought it.
         game.sides[Faction::Enemy].castle.health = 0.0;
         game.update_battle(0.016, WORLD_WIDTH, WORLD_HEIGHT);
         assert!(game.profile.tower(TowerKind::Bombard).xp > 0);
         assert_eq!(game.profile.tower(TowerKind::Fortress).xp, 0);
-        // The next visit starts again from the hero, keeping the choices.
+        // The next visit starts again from the stage, keeping the choices.
         game.open_stage_select();
-        assert_eq!(game.stage_step, StageStep::Hero);
+        assert_eq!(game.stage_step, StageStep::Stage);
         assert_eq!(game.clan.tower_kind, TowerKind::Bombard);
+        assert_eq!(game.clan.stage, Stage::ForestNight);
     }
 
     #[test]
     fn back_walks_the_steps_then_leaves_and_tabs_jump() {
         let mut game = select_screen();
-        game.stage_click(center(UnitesWar::stage_step_rect(2, 960.0, 540.0)), 960.0, 540.0);
+        game.stage_click(center(UnitesWar::stage_step_rect(3, 960.0, 540.0)), 960.0, 540.0);
         assert_eq!(game.stage_step, StageStep::Difficulty);
         game.stage_click(center(UnitesWar::stage_nav_rect(0, 960.0, 540.0)), 960.0, 540.0);
         assert_eq!(game.stage_step, StageStep::Tower);
         game.stage_back();
         assert_eq!(game.stage_step, StageStep::Hero);
+        game.stage_back();
+        assert_eq!(game.stage_step, StageStep::Stage);
         assert_eq!(game.screen, ScreenState::StageSelect);
         game.stage_back();
         assert_eq!(game.screen, ScreenState::Menu);
@@ -610,6 +659,25 @@ mod tests {
         for kind in HeroKind::ALL {
             assert!(UnitesWar::text_width(kind.name(), 1.5) <= HERO_CARD.x - 12.0);
         }
+        for stage in Stage::ALL {
+            assert!(UnitesWar::text_width(stage.name(), 1.5) <= STAGE_CARD.x - 12.0);
+            assert!(UnitesWar::text_width(stage.name(), 2.8) <= 900.0, "the screen's heading");
+            let lines = UnitesWar::wrap_text(stage.description(), STAGE_CARD.x - 24.0, 0.9);
+            assert_eq!(lines.len(), 1, "{} wraps", stage.name());
+            assert!(stage.name().chars().chain(stage.description().chars()).all(UnitesWar::has_glyph));
+            for hero in HeroKind::ALL {
+                for tower in TowerKind::ALL {
+                    let mut game = UnitesWar::new();
+                    (game.clan.stage, game.clan.hero_kind, game.clan.tower_kind) = (stage, hero, tower);
+                    let line = game.stage_summary_line();
+                    assert!(UnitesWar::text_width(&line, 0.95) <= 900.0, "{line}");
+                    assert!(line.chars().all(UnitesWar::has_glyph));
+                }
+            }
+        }
+        // The preview, the name, the description and the mark fit the card.
+        const { assert!(10.0 + STAGE_PREVIEW.y + 2.0 < 170.0 - 4.0 && 208.0 + 10.0 <= STAGE_CARD.y) };
+        const { assert!(STAGE_PREVIEW.x + 2.0 * 2.0 < STAGE_CARD.x) };
         assert!(UnitesWar::text_width("ARVORE DE HABILIDADES", 0.75) <= TREE_STRIP.x - 10.0);
         assert!(UnitesWar::text_width("ARVORE: 19 PONTOS LIVRES", 0.75) <= TREE_STRIP.x - 10.0);
         for step in StageStep::ALL {

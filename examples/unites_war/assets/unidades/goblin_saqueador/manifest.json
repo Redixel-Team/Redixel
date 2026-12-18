@@ -1,6 +1,6 @@
 {
   "source": "soldado_de_campanha.blend",
-  "source_sha256": "4ad1738fdd1d45335e6385dac8e7205ab47bf3fd4ce2049171bc8b999b321f38",
+  "source_sha256": "59331433d083eb2d565cffe1c4b48fd7404dcaac47310425fc51aebf5f4be8ef",
   "blender_version": "5.2.1 LTS",
   "action": "Run",
   "frames": 24,
@@ -16,7 +16,12 @@
   ],
   "facing": "right",
   "ground_speed_pixels_per_second": 169.685640335083,
-  "idle": "rest pose",
+  "idle": {
+    "action": "Idle",
+    "frames": 12,
+    "duration_seconds": 2.0,
+    "loop": true
+  },
   "attack": {
     "action": "Attack",
     "frames": 10,

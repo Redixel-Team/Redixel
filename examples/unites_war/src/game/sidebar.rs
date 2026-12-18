@@ -31,7 +31,7 @@ const CATEGORY_STEP: f32 = 46.0;
 
 const CATEGORIES: [(CommandTab, &str, &str); 4] = [
     (CommandTab::Army, "TROPAS", "RECRUTE UNIDADES PARA O CAMPO DE BATALHA."),
-    (CommandTab::Research, "MELHORIAS", "MELHORE AS ARMAS E A ARMADURA DAS TROPAS."),
+    (CommandTab::Research, "MELHORIAS", "MELHORE AS ARMAS E A ARMADURA DAS TROPAS, E FACA O DRAGAO CRESCER."),
     (CommandTab::Magic, "MAGIAS", "SELECIONE UMA MAGIA E CLIQUE NO CAMPO."),
     (CommandTab::Tower, "TORRE", "MELHORE A ARMA, O REPARO E A VIDA DA TORRE."),
 ];
@@ -171,6 +171,7 @@ impl UnitesWar {
     fn command_locked(&self, command: &Command) -> bool {
         match command {
             Command::Recruit(kind) => !self.unit_unlocked(*kind, Faction::Player),
+            Command::Research(Research::Dragon) => !self.unit_unlocked(UnitKind::Dragon, Faction::Player),
             Command::Spell(spell) => self.clan.experience[0] < spell.unlock_xp(),
             _ => false,
         }
@@ -202,7 +203,7 @@ impl UnitesWar {
                             kind.stats().damage as u32,
                             kind.population()
                         ),
-                        key:      ["1", "2", "3", "4", "6"][i],
+                        key:      ["1", "2", "3", "4", "6", "7"][i],
                         badge:    if unlocked {
                             format!("{}", kind.stats().cost as u32)
                         } else {
@@ -221,7 +222,9 @@ impl UnitesWar {
                     .into_iter()
                     .map(|research| Card {
                         title:    research.name().into(),
-                        status:   if self.sides[Faction::Player].research[research.index()] >= 3 {
+                        status:   if self.command_locked(&Command::Research(research)) {
+                            format!("{} XP", UnitKind::Dragon.unlock_xp() as u32)
+                        } else if self.sides[Faction::Player].research[research.index()] >= 3 {
                             "MAXIMO".into()
                         } else {
                             format!(
@@ -233,9 +236,11 @@ impl UnitesWar {
                         detail:   research.description().into(),
                         key:      "",
                         badge:    format!("{}", self.sides[Faction::Player].research[research.index()]),
-                        enabled:  self.sides[Faction::Player].research[research.index()] < 3
+                        enabled:  !self.command_locked(&Command::Research(research))
+                            && self.sides[Faction::Player].research[research.index()] < 3
                             && self.sides[Faction::Player].coins >= self.research_cost(research),
-                        portrait: None,
+                        // The dragon's own research shows the dragon.
+                        portrait: (research == Research::Dragon).then_some((UnitKind::Dragon, false)),
                         command:  Command::Research(research),
                     })
                     .collect();
@@ -1048,6 +1053,8 @@ mod tests {
             (Command::Recruit(UnitKind::Archer), UnitKind::Archer.unlock_xp()),
             (Command::Recruit(UnitKind::Brute), UnitKind::Brute.unlock_xp()),
             (Command::Recruit(UnitKind::Knight), UnitKind::Knight.unlock_xp()),
+            (Command::Recruit(UnitKind::Dragon), UnitKind::Dragon.unlock_xp()),
+            (Command::Research(Research::Dragon), UnitKind::Dragon.unlock_xp()),
             (Command::Spell(Spell::Meteor), METEOR_UNLOCK_XP),
         ] {
             game.clan.experience[0] = xp - 1.0;
@@ -1068,26 +1075,27 @@ mod tests {
         click_card(&mut game, 2);
         assert!(game.sides[Faction::Player].recruit_queue.is_empty());
         assert_eq!(game.sides[Faction::Player].coins, 1000.0);
-        game.clan.experience[0] = 120.0;
+        game.clan.experience[0] = UnitKind::Archer.unlock_xp();
         click_card(&mut game, 2);
         assert_eq!(game.sides[Faction::Player].recruit_queue.front(), Some(&UnitKind::Archer));
         assert_eq!(game.sides[Faction::Player].coins, 935.0);
     }
 
     #[test]
-    fn tower_panel_has_five_independent_upgrades_and_troop_panel_only_two() {
+    fn tower_panel_has_five_independent_upgrades_and_research_panel_three() {
         let mut game = UnitesWar::new();
         game.start_battle();
         game.sides[Faction::Player].coins = 2000.0;
         click_tab(&mut game, 1);
-        assert_eq!(game.sidebar_cards().len(), 2);
+        // Weapons, armour and the dragon's own growth.
+        assert_eq!(game.sidebar_cards().len(), 3);
         click_tab(&mut game, 3);
         assert_eq!(game.sidebar_cards().len(), 5);
         for i in 0..5 {
             click_card(&mut game, i);
         }
         assert_eq!(game.sides[Faction::Player].castle.upgrades, [1; 5]);
-        assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+        assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
         assert_eq!(game.sides[Faction::Player].coins, 1400.0);
         for (width, height) in [(960.0, 540.0), (1280.0, 720.0), (1024.0, 768.0)] {
             for i in 0..5 {

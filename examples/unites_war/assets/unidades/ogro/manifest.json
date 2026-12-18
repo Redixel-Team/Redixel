@@ -1,17 +1,17 @@
 {
-  "source_sha256": "599d85c59c4b840aafacb2ea1bcbbe14d9fa00482ec4c40f0f22ad9fc8795306",
+  "source_sha256": "855366cf2fc96429fd7c75c70bee271439f9212d2d6f75bdc97ba636dece14ae",
   "blender_version": "5.2.1 LTS",
   "size": 192,
   "anchor_uv": [
-    0.380548324881712,
-    0.9458369422159203
+    0.35591974015455863,
+    0.9458588479509158
   ],
-  "canvas_height_ratio": 1.2420152311245187,
+  "canvas_height_ratio": 1.2612285757855206,
   "stride_height_ratio": 0.3526019959395268,
   "run_seconds": 1.0666666666666667,
   "attack_seconds": 1.4,
   "hit_fraction": 0.5238095238095238,
-  "idle_seconds": 1.0,
+  "idle_seconds": 2.0,
   "attack_times": [
     0.0,
     0.047619047619047616,
@@ -38,7 +38,18 @@
   ],
   "files": {
     "idle": [
-      "idle_00.png"
+      "idle_00.png",
+      "idle_01.png",
+      "idle_02.png",
+      "idle_03.png",
+      "idle_04.png",
+      "idle_05.png",
+      "idle_06.png",
+      "idle_07.png",
+      "idle_08.png",
+      "idle_09.png",
+      "idle_10.png",
+      "idle_11.png"
     ],
     "run": [
       "run_00.png",

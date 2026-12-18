@@ -4,7 +4,7 @@ include!("../../assets/unidades/goblin_saqueador/frames.rs");
 
 #[derive(Clone, Copy)]
 pub(super) struct RunnerSprites {
-    idle:   TextureId,
+    idle:   [TextureId; IDLE_PNG.len()],
     run:    [TextureId; RUN_PNG.len()],
     attack: [TextureId; ATTACK_PNG.len()],
 }
@@ -12,7 +12,7 @@ pub(super) struct RunnerSprites {
 impl RunnerSprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
         Self {
-            idle:   ctx.load_texture_filtered(IDLE_PNG, TextureFilter::Linear),
+            idle:   IDLE_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
             run:    RUN_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
             attack: ATTACK_PNG.map(|png| ctx.load_texture_filtered(png, TextureFilter::Linear)),
         }
@@ -32,6 +32,11 @@ impl RunnerSprites {
         ((time.rem_euclid(cycle) / cycle * RUN_PNG.len() as f32) as usize).min(RUN_PNG.len() - 1)
     }
 
+    /// The breathing loop; `time` keeps running while the troop stands.
+    fn idle_frame(time: f32) -> usize {
+        ((time.rem_euclid(IDLE_SECONDS) / IDLE_SECONDS * IDLE_PNG.len() as f32) as usize).min(IDLE_PNG.len() - 1)
+    }
+
     fn attack_frame(remaining: f32) -> usize {
         let progress = (1.0 - remaining / ATTACK_SECONDS).clamp(0.0, 1.0);
         (progress * (ATTACK_PNG.len() - 1) as f32 + 0.00001) as usize
@@ -43,7 +48,7 @@ impl RunnerSprites {
         } else if unit.moving {
             self.run[Self::run_frame(unit.animation_time)]
         } else {
-            self.idle
+            self.idle[Self::idle_frame(unit.animation_time)]
         }
     }
 
@@ -71,7 +76,7 @@ impl RunnerSprites {
         } else {
             Color::WHITE
         };
-        ctx.draw_sprite_tinted(position, size, texture, tint);
+        ctx.draw_sprite_tinted(position, size, texture, light::lit(tint));
     }
 
     fn draw_unit(&self, ctx: &mut dyn GameContext<Action>, foot: Vec2, scale: f32, unit: &Unit) {
@@ -113,7 +118,7 @@ impl UnitesWar {
 
     pub(super) fn draw_runner_portrait(&self, ctx: &mut dyn GameContext<Action>, foot: Vec2, canvas: f32) -> bool {
         if let Some(sprites) = &self.runner_sprites {
-            sprites.draw_frame(ctx, foot, canvas, Faction::Player, sprites.idle, false);
+            sprites.draw_frame(ctx, foot, canvas, Faction::Player, sprites.idle[0], false);
             true
         } else {
             false
@@ -144,7 +149,7 @@ mod tests {
 
     fn sprites() -> RunnerSprites {
         RunnerSprites {
-            idle:   TextureId::new(0),
+            idle:   std::array::from_fn(|i| TextureId::new(i as u32 + 200)),
             run:    std::array::from_fn(|i| TextureId::new(i as u32 + 1)),
             attack: std::array::from_fn(|i| TextureId::new(i as u32 + 100)),
         }
@@ -155,7 +160,8 @@ mod tests {
         let sprites = sprites();
         let mut unit = Unit::new(UnitKind::Runner, Faction::Player, Vec2::ZERO);
         unit.animation_time = RunnerSprites::cycle_seconds() * 0.51;
-        assert_eq!(sprites.texture(&unit), sprites.idle);
+        let standing = sprites.idle[RunnerSprites::idle_frame(unit.animation_time)];
+        assert_eq!(sprites.texture(&unit), standing);
         unit.moving = true;
         assert_eq!(sprites.texture(&unit), sprites.run[12]);
         unit.attack_animation = RUNNER_ATTACK_ANIMATION;
@@ -165,7 +171,17 @@ mod tests {
         unit.attack_animation = 0.0;
         assert_eq!(sprites.texture(&unit), sprites.run[12]);
         unit.moving = false;
-        assert_eq!(sprites.texture(&unit), sprites.idle);
+        assert_eq!(sprites.texture(&unit), standing);
+    }
+
+    #[test]
+    fn a_standing_raider_breathes_through_every_idle_frame() {
+        let frames: Vec<usize> =
+            (0..240).map(|step| RunnerSprites::idle_frame(IDLE_SECONDS * step as f32 / 240.0)).collect();
+        assert!((0..IDLE_PNG.len()).all(|i| frames.contains(&i)));
+        assert!(frames.windows(2).all(|pair| pair[1] == pair[0] || pair[1] == pair[0] + 1));
+        assert_eq!(RunnerSprites::idle_frame(IDLE_SECONDS), 0, "the loop wraps");
+        assert!(IDLE_PNG.len() > 1, "the Idle clip was exported");
     }
 
     #[test]
@@ -225,7 +241,7 @@ mod tests {
 
     #[test]
     fn embedded_frames_are_consistent_rgba_pngs() {
-        for bytes in std::iter::once(IDLE_PNG).chain(RUN_PNG).chain(ATTACK_PNG) {
+        for bytes in IDLE_PNG.into_iter().chain(RUN_PNG).chain(ATTACK_PNG) {
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
             assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), FRAME_PIXELS as u32);
             assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), FRAME_PIXELS as u32);

@@ -15,8 +15,11 @@ Execute os comandos deste README na raiz do repositório:
 cargo run --release --bin unites_war
 ```
 
-No menu, clique em **Jogar**. A escolha vem em três etapas, uma por tela: **1 Herói**, **2 Torre** e
-**3 Desafio** ([stage_select.rs](src/game/stage_select.rs)). Clique numa carta para escolher e em
+No menu, clique em **Jogar**. A escolha vem em quatro etapas, uma por tela: **1 Fase**, **2 Herói**,
+**3 Torre** e **4 Desafio** ([stage_select.rs](src/game/stage_select.rs)). As fases ficam em
+[stages.rs](src/game/stages.rs): a floresta de dia e a mesma floresta à noite, sob uma meia-lua. As
+regras são as mesmas; à noite, tropas, torres e projéteis são desenhados na luz azulada da lua
+([light.rs](src/game/light.rs)), e a bola de fogo e a interface mantêm suas cores. Clique numa carta para escolher e em
 **Avançar** para seguir; na última etapa, **Jogar** começa a batalha. `Enter` avança, `Esc` volta
 uma etapa, as setas trocam a escolha e as abas no topo pulam direto para uma etapa.
 As **Configurações** abrem uma janela com abas ([settings.rs](src/game/settings.rs)).
@@ -55,7 +58,8 @@ cargo run --release --bin unites_war -- --test-army
 | `--test-map` | `F7` | Floresta a partir da torre inicial |
 | `--test-army` | `F8` | Todas as tropas e o herói escolhido, com ouro e XP para testes |
 | `--test-mage` | — | O mesmo teste, com o Mago das Cinzas como herói |
-| `--test-heroes` | — | Tela de escolha do herói, da torre e da dificuldade |
+| `--test-heroes` | — | Tela de escolha da fase, do herói, da torre e da dificuldade |
+| `--night` | — | Junto de qualquer teste acima, joga na fase noturna (`--test-army --night`) |
 | `--test-settings` | — | Janela de configurações com abas |
 | `--test-finale` | — | Ogros na torre rival quase destruída, para ver a queda em câmera lenta |
 | `--test-spider` | — | Os dois exércitos invocam suas aranhas numa escaramuça, com o painel de Magias aberto |
@@ -84,6 +88,7 @@ herói abrem acima dela.
 | --- | --- |
 | `1`–`4` | Recrutar saqueador, guardião, arqueiro e ogro |
 | `6` | Recrutar o cavaleiro javali |
+| `7` | Recrutar o dragão |
 | `5` | Convocar o herói |
 | `Q` / `E` | Selecionar Raio / Meteoro; clique no campo para conjurar |
 | `S` | Invocar a Aranha na base |
@@ -102,8 +107,11 @@ herói abrem acima dela.
 - Abates concedem ouro, XP e reputação. XP é acumulativo e não é gasto nos desbloqueios.
 - Aliados podem se ultrapassar durante a marcha. Ao alcançar aliados em combate,
   os reforços formam fila; arqueiros disparam da retaguarda quando estão ao alcance.
-  Arqueiros não ocupam espaço na fila: podem se empilhar uns sobre os outros e
-  nunca travam as tropas que vêm atrás. Essa regra vale para os dois exércitos.
+  Arqueiros não ocupam espaço na fila: podem se empilhar uns sobre os outros,
+  nunca travam as tropas que vêm atrás e atravessam os aliados. Ninguém é empurrado
+  para trás por um aliado: uma tropa que já estava colada em outra quando a frente
+  entrou em combate fica onde está e luta dali, ou só para de avançar.
+  Essa regra vale para os dois exércitos.
 - Flechas causam dano no impacto; ataques corpo a corpo usam o marcador da animação.
 - Os arqueiros atiram como o herói arqueiro: a flecha sai em arco, cai com a gravidade e
   mira onde o alvo vai estar ao chegar. Contra um alvo que avança, eles preveem onde ele
@@ -126,7 +134,7 @@ herói abrem acima dela.
   próprios. O chefe inimigo marcha para a esquerda, atira no chefe rival, nas tropas,
   na aranha e na torre, e é atingido por tudo do outro lado.
 - **A IA também convoca o seu chefe**, sorteado entre o Vigia da Mata e o Mago das
-  Cinzas a cada batalha, com um aviso no topo. Ela precisa de 250 XP e de tropas em
+  Cinzas a cada batalha, com um aviso no topo. Ela precisa de 650 XP e de tropas em
   campo (ou de inimigos perto da base), e espera mais nas dificuldades fáceis:
   Batedor a partir de 3 min 30 s, Guerreiro a partir de 2 min 30 s e Senhor da
   Guerra desde o início. Com a vida baixa (abaixo de 25%, 30% e 40% conforme a
@@ -143,15 +151,24 @@ herói abrem acima dela.
 | --- | ---: | ---: | ---: | ---: | --- |
 | Saqueador | 30 | 108 | 1 | 0 | Infantaria rápida |
 | Guardião | 50 | 230 | 2 | 0 | Linha de frente com escudo |
-| Arqueiro | 65 | 92 | 1 | 120 | Apoio à distância |
-| Ogro | 100 | 600 | 3 | 360 | Unidade pesada |
-| Cavaleiro javali | 90 | 330 | 2 | 240 | Tropa mais rápida, que ataca em investida |
+| Arqueiro | 65 | 92 | 1 | 300 | Apoio à distância |
+| Ogro | 100 | 600 | 3 | 900 | Unidade pesada |
+| Cavaleiro javali | 90 | 330 | 2 | 600 | Tropa mais rápida, que ataca em investida |
+| Dragão | 260 | 1500 | 5 | 2800 | Gigante de fim de jogo; a mordida mais forte do jogo, e passa pela própria linha até a frente |
 
 O **cavaleiro javali** é um goblin montado num javali: tem 30 de dano, a velocidade mais alta do
 exército (80) e alcance de lança (50). Depois de correr pelo menos 70 px, o próximo golpe é
 uma **investida**: dá o triplo do dano e empurra a tropa ou o chefe atingido 22 px para trás.
 Se ficar parado atrás da própria linha, ele perde o embalo. Contra a torre o golpe é sempre
 normal. A IA inimiga também o recruta, sobretudo para alcançar arqueiros.
+
+O **dragão** é a tropa de fim de partida: pede 2800 de XP, mais que qualquer tropa, magia
+ou o chefe, custa 260 de ouro e ocupa 5 de população. Tem 1500 de vida e anda devagar (30);
+curvado para a frente, ataca só com a mordida: 140 de dano em um alvo a cada 1,6 s. Como os
+arqueiros, ele não fica preso atrás da própria linha: passa pelos aliados até morder o
+inimigo, e as tropas que vêm atrás param nele. Ele tem uma melhoria só sua, **Dragão**, na aba
+Melhorias (veja abaixo). A IA inimiga o recruta contra ogros e outros dragões, responde a ele
+com arqueiros e, com dragões em campo, compra primeiro essa melhoria.
 
 Os chefes têm 250 de vida. A Fortaleza do Clã, torre padrão, tem 2000 de vida e seu canhão
 causa 20 de dano em área por bala. Um teste garante que um chefe sozinho não derruba essa
@@ -226,7 +243,11 @@ Android, o progresso vale apenas durante a sessão.
 ### Melhorias
 
 A aba **Melhorias** oferece três níveis de **Armas** (+20% de dano por nível) e
-**Armadura** (+20% de vida por nível, preservando a proporção de vida das tropas).
+**Armadura** (+20% de vida por nível, preservando a proporção de vida das tropas),
+ao custo de 100 / 210 / 320 de ouro, e três níveis de **Dragão**, só para o dragão e
+travada até ele ser liberado: a cada nível ele fica 15% maior (altura, largura e
+alcance) e ganha 25% de vida e de dano, a 350 / 600 / 850 de ouro. Os dragões que já
+estão em campo crescem na hora, mantendo a proporção de vida.
 A população permanece em 20; não há melhoria de mineração.
 
 A aba **Torre** oferece cinco melhorias independentes, com três níveis cada,
@@ -256,7 +277,7 @@ Os dois têm os mesmos números (vida, dano, alcance, velocidade e recarga) e as
 mesmas melhorias, com nomes do próprio estilo. A bola de fogo some se o alvo
 morrer antes de ela chegar. Por enquanto o mago não tem habilidades próprias.
 
-O **herói arqueiro** é liberado com 250 XP e não ocupa população. Ele ergue o arco
+O **herói arqueiro** é liberado com 650 XP e não ocupa população. Ele ergue o arco
 e dispara em arco, 15° acima da horizontal, mirando onde o alvo estará quando a
 flecha chegar, supondo que mantenha o passo. A flecha não corrige o voo: acerta
 quem estiver no ponto previsto. Se o inimigo parar ou começar a andar depois do
@@ -271,8 +292,8 @@ novamente com vida completa. A mesma espera vale após sua derrota.
 | Habilidade | Efeito | XP necessário | Recarga |
 | --- | --- | ---: | ---: |
 | Raio | Dano em área | 0 | 15 s |
-| Meteoro | Área maior; também danifica a torre rival | 500 | 32 s |
-| Aranha | Invoca na base uma aranha gigante que luta por 40 s | 650 | 60 s |
+| Meteoro | Área maior; também danifica a torre rival | 1250 | 32 s |
+| Aranha | Invoca na base uma aranha gigante que luta por 40 s | 1600 | 60 s |
 | Fúria | Dobra o dano do herói contra tropas por 8 s | Herói em campo | 28 s |
 
 Raio, Meteoro e Aranha ficam na aba Magias. Raio e Meteoro exigem selecionar um alvo no campo; a Aranha é invocada na hora, na base.
@@ -300,7 +321,7 @@ O nível seguinte exige 250 XP do herói, mais 100 a cada nível.
 ### Aranha gigante
 
 Uma magia que os dois exércitos podem usar ([spider.rs](src/game/spider.rs)).
-Com 650 XP, a aba Magias libera a **Aranha** (tecla `S`): ao usá-la, uma aranha
+Com 1600 XP, a aba Magias libera a **Aranha** (tecla `S`): ao usá-la, uma aranha
 gigante desce num fio de teia na base, onde as tropas saem, sem precisar de alvo.
 Enquanto desce, não pode ser atingida.
 
@@ -315,7 +336,7 @@ Enquanto desce, não pode ser atingida.
   fosse uma tropa, e as duas aranhas lutam entre si. Quem a derrota ganha 60 de
   ouro e XP; se for o jogador, também 2 de reputação.
 - Cada lado tem uma aranha por vez, e a magia recarrega em **60 s**.
-- **O inimigo** também invoca a sua, na base dele, quando junta 650 XP e o
+- **O inimigo** também invoca a sua, na base dele, quando junta 1600 XP e o
   jogador tem alguém em campo, com um aviso no topo. A recarga dele é maior no Batedor (96 s) e
   menor no Senhor da Guerra (45 s).
 
@@ -336,24 +357,42 @@ Cada efeito visual abaixo pode ser desligado na aba Efeitos das Configurações.
   quando elas chegam. O ouro entra na hora; as moedas são só visuais.
 - **Mortes:** cada tropa abatida toca sua animação de queda onde caiu, fica no
   chão por 1,4 s e some aos poucos. Os corpos ficam atrás das tropas vivas e não
-  bloqueiam nem recebem ataques. A queda do ogro e a do cavaleiro javali fazem um baque que treme o chão.
+  bloqueiam nem recebem ataques. A queda do ogro, a do cavaleiro javali e a do dragão fazem um baque que treme o chão.
 - **Queda da torre:** quando uma torre cai, a batalha segue em câmera lenta por
   2,2 s, com a câmera na ruína e explosões em sequência, antes do painel final.
 - **Sons:** explosão, golpe do ogro, corte de lâmina do saqueador, pancada de escudo
-  do guardião, estocada de lança com grunhido de javali do cavaleiro, raio, disparo de flecha (das tropas e do herói arqueiro), bola de fogo do mago, moeda a cada inimigo abatido, nível do herói, desbloqueio, queda da
+  do guardião, estocada de lança com grunhido de javali do cavaleiro, mordida com rosnado do dragão, raio, disparo de flecha (das tropas e do herói arqueiro), bola de fogo do mago, moeda a cada inimigo abatido, nível do herói, desbloqueio, queda da
   torre, o chiado e a mordida da aranha, um clique leve nos botões, abas e cartas da
   interface e o grito de cada tropa ao morrer. Saqueador, arqueiro e guardião dividem o
   grito de goblin, em tons do mais agudo ao mais grave; o ogro solta um gemido rouco antes
-  do baque, e o cavaleiro cai com o grito de goblin junto ao guincho do javali. Os sons dos chefes (disparo, bola de fogo e grito de morte) tocam mais graves
+  do baque, o cavaleiro cai com o grito de goblin junto ao guincho do javali e o dragão solta um rugido longo e grave. Os sons dos chefes (disparo, bola de fogo e grito de morte) tocam mais graves
   que os das tropas. Eles são gerados por [build_sounds.py](tools/build_sounds.py) em
   [assets/audio/](assets/audio/); rode `python3 tools/build_sounds.py` para
   refazê-los.
-- **Música:** uma dança medieval original em ré dórico, com bordão de sanfona, alaúde,
-  flauta doce e, ao fundo, tambor de moldura e pandeiro, toca em loop desde o menu, sob os sons da
-  batalha. São 32 compassos (77 s) que emendam sem corte. Ela é composta e sintetizada
-  por [build_music.py](tools/build_music.py) em `assets/audio/musica.ogg`; rode
-  `python3 tools/build_music.py` para refazê-la (precisa do `ffmpeg` com libvorbis, ou
-  use `--wav`). Ela tem volume próprio na aba Áudio das Configurações.
+- **Música:** as três músicas foram feitas no Suno e convertidas de MP3 para OGG Vorbis em
+  [assets/audio/](assets/audio/), pois o jogo só lê OGG Vorbis e WAV.
+
+  | Onde toca | Música | Arquivo | Duração | Volume |
+  | --- | --- | --- | ---: | ---: |
+  | Menu e escolha da fase | Sunlit Path | `sunlit_path.ogg` | 163 s | −19 LUFS |
+  | Batalhas de dia | March of the Sun | `march_of_the_sun.ogg` | 184 s | −16,7 LUFS |
+  | Batalhas da fase noturna | Contained Tension | `contained_tension.ogg` | 117 s | −16,6 LUFS |
+
+  O menu fica cerca de 2,5 dB abaixo das batalhas, para soar tranquilo. Cada uma toca em
+  loop; as músicas se cruzam em 2 s quando a batalha começa ou acaba, e as Configurações
+  mantêm a música da tela de onde foram abertas ([impact.rs](src/game/impact.rs)). A música
+  tem volume próprio na aba Áudio das Configurações. Para trocar uma delas, converta o MP3
+  ajustando o volume (`volume`) até o nível da tabela, com um fade curto nas pontas
+  para o loop não estalar. Exemplo para a música do dia (`st` é a duração menos 0,05 s):
+
+  ```sh
+  ffmpeg -i "March of the Sun.mp3" -map 0:a -map_metadata -1 \
+    -af "volume=-1.8dB,afade=t=in:d=0.02,afade=t=out:st=184.11:d=0.02" \
+    -ar 44100 -c:a libvorbis -q:a 4 assets/audio/march_of_the_sun.ogg
+  ```
+
+  "Contained Tension" termina ainda soando, então ela leva um fade de 1 s no fim
+  (`afade=t=out:st=116.2:d=1.0`) para não cortar seco quando volta ao início.
 
 ## Editar a arte no Blender
 
@@ -368,6 +407,7 @@ uma pasta por assunto. O que o jogo embute fica em [assets/](assets/), por categ
 | `torres/` | uma imagem por tipo e lado (`sprites.rs`); `armas/` tem as armas e os projéteis das torres (`armas.rs`) |
 | `projeteis/` | `flecha/` das tropas, `flecha_heroi/` e `bola_de_fogo/` do mago |
 | `cenario/floresta/` | fundo em faixas e o rio |
+| `cenario/floresta_noite/` | o mesmo fundo à noite, com meia-lua, estrelas e fogueiras |
 | `interface/icones/` | ícones da barra lateral |
 | `audio/` | efeitos e música |
 
@@ -375,18 +415,28 @@ Edite e salve as fontes antes de exportar:
 
 | Conteúdo | Fonte editável | Exportador em `tools/` |
 | --- | --- | --- |
-| Saqueador | [fontes/goblin_saqueador/soldado_de_campanha.blend](fontes/goblin_saqueador/soldado_de_campanha.blend) | [export_goblin_sprites.py](tools/export_goblin_sprites.py) |
-| Arqueiro goblin, guardião e ogro | [fontes/tropas/tropas_de_campanha.blend](fontes/tropas/tropas_de_campanha.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `troops` |
-| Herói arqueiro, Vigia da Mata | [fontes/arqueiro_heroi/vigia_da_mata.blend](fontes/arqueiro_heroi/vigia_da_mata.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
+| Saqueador | [fontes/goblin_saqueador/soldado_de_campanha.blend](fontes/goblin_saqueador/soldado_de_campanha.blend); o `Attack` é feito por [animate_troop_attacks.py](tools/animate_troop_attacks.py) e o `Idle` por [animate_troop_idles.py](tools/animate_troop_idles.py) (os dois com a opção `--save`) | [export_goblin_sprites.py](tools/export_goblin_sprites.py) |
+| Arqueiro goblin, guardião e ogro | [fontes/tropas/tropas_de_campanha.blend](fontes/tropas/tropas_de_campanha.blend); as ações `Ogro_Idle` e `Ogro_Attack` são feitas por [animate_ogre.py](tools/animate_ogre.py), `Arqueiro_Attack` e `Guardiao_Attack` por [animate_troop_attacks.py](tools/animate_troop_attacks.py), e `Arqueiro_Idle` e `Guardiao_Idle` por [animate_troop_idles.py](tools/animate_troop_idles.py) (todos com a opção `--save`) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `troops` |
+| Herói arqueiro, Vigia da Mata | [fontes/arqueiro_heroi/vigia_da_mata.blend](fontes/arqueiro_heroi/vigia_da_mata.blend); `Heroi_Idle` e o início e o fim de `Heroi_Attack` são virados para a direção da corrida por [animate_hero.py](tools/animate_hero.py) (opção `--save`, uma única vez) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `hero` |
+| Dragão (vida, corrida, ataque e queda) | [fontes/dragao/dragao.blend](fontes/dragao/dragao.blend), feito do zero por [build_dragon.py](tools/build_dragon.py); prévia em [fontes/dragao/dragao.png](fontes/dragao/dragao.png). O esqueleto usa os nomes de ossos dos goblins, mais `Jaw`, `Tail.0`–`Tail.6` e as asas `WingArm`/`WingTip`. [animate_dragon.py](tools/animate_dragon.py) grava `Dragao_Idle`, `Dragao_Run`, `Dragao_Attack` e `Dragao_Death` no arquivo (opção `--save`); rode-o de novo depois de refazer o modelo | [export_character_sprites.py](tools/export_character_sprites.py) `-- --group dragon --size 256`, que gera `frames.rs` e também `queda/death.rs` |
 | Mago das Cinzas | [fontes/mago/mago_animado.blend](fontes/mago/mago_animado.blend) | [export_character_sprites.py](tools/export_character_sprites.py), grupo `mage` |
 | Bola de fogo do mago | [fontes/mago/fogo.blend](fontes/mago/fogo.blend) | [export_fireball.py](tools/export_fireball.py) |
-| Cavaleiro javali (vida, corrida, ataque e queda) | [fontes/cavaleiro_javali/cavaleiro_javali.blend](fontes/cavaleiro_javali/cavaleiro_javali.blend), feito por [build_boar_knight.py](tools/build_boar_knight.py) | [export_boar_knight.py](tools/export_boar_knight.py) (quadros e `manifest.json`), depois `python3 tools/import_boar_knight.py` (gera `frames.rs` e `queda/death.rs`) |
+| Cavaleiro javali (vida, corrida, ataque e queda) | [fontes/cavaleiro_javali/cavaleiro_javali.blend](fontes/cavaleiro_javali/cavaleiro_javali.blend), feito por [build_boar_knight.py](tools/build_boar_knight.py); [animate_boar_knight.py](tools/animate_boar_knight.py) refaz só o `Attack` no arquivo salvo, a partir das poses de `build_boar_knight.py` (opção `--save`) | [export_boar_knight.py](tools/export_boar_knight.py) (quadros e `manifest.json`), depois `python3 tools/import_boar_knight.py` (gera `frames.rs` e `queda/death.rs`) |
 | Mortes das tropas | [fontes/tropas/quedas/quedas_de_campanha.blend](fontes/tropas/quedas/quedas_de_campanha.blend) | [animate_troop_deaths.py](tools/animate_troop_deaths.py), opção `--sprites` (quadros) ou `--rust` (só os `death.rs`) |
 | Aranha gigante | [fontes/aranha/aranha.blend](fontes/aranha/aranha.blend), feito por [animate_spider.py](tools/animate_spider.py) a partir da cena `Aranha - Dark` | [export_spider.py](tools/export_spider.py) |
 | Flecha dos arqueiros e do herói | [fontes/flecha/flecha.blend](fontes/flecha/flecha.blend) | [build_arrow.py](tools/build_arrow.py), opção `--export` (voo das tropas) |
 | Floresta (fundo, sem as torres) | [fontes/floresta/bosque_de_campanha.blend](fontes/floresta/bosque_de_campanha.blend) | [export_forest_sprites.py](tools/export_forest_sprites.py) |
+| Floresta à noite | a mesma cena; [export_night_forest.py](tools/export_night_forest.py) troca o céu, as luzes e o sol pela meia-lua, acrescenta estrelas e fogueiras só na memória e chama o exportador da floresta | [export_night_forest.py](tools/export_night_forest.py) |
 | Armas e projéteis das torres | [fontes/torres/armas.blend](fontes/torres/armas.blend), feito por [build_tower_weapons.py](tools/build_tower_weapons.py); o canhão da Fortaleza vem de [fontes/canhao/source.blend](fontes/canhao/source.blend) | [build_tower_weapons.py](tools/build_tower_weapons.py) |
 | Torres, uma por tipo | Fortaleza: as coleções `08 - Torre do cla` e `09 - Torre rival` de `bosque_de_campanha.blend`; demais tipos: [build_tower_kinds.py](tools/build_tower_kinds.py), com cópia editável em [fontes/torres/torres.blend](fontes/torres/torres.blend) | [build_tower_kinds.py](tools/build_tower_kinds.py) |
+
+Os goblins (saqueador, arqueiro, guardião e cavaleiro, com o javali) usam materiais
+procedurais `Goblins | ...` feitos por [style_troops.py](tools/style_troops.py), com a mesma
+receita dos materiais `Ogro | ...` do ogro: variação de tom, sombra nas cavidades, bordas gastas
+no metal e no couro, veio na madeira e trama no tecido e no pelo, a partir da cor de cada peça.
+Rode-o com `--save` em `soldado_de_campanha.blend`, `tropas_de_campanha.blend`,
+`quedas/quedas_de_campanha.blend` e `cavaleiro_javali.blend`; ele não muda o ogro. Ao refazer
+o cavaleiro do zero com `build_boar_knight.py`, rode-o de novo.
 
 Exporte apenas o conteúdo alterado. Para tropas e herói:
 
@@ -446,6 +496,10 @@ blender --background examples/unites_war/fontes/floresta/bosque_de_campanha.blen
   --python-exit-code 1 \
   --python examples/unites_war/tools/export_forest_sprites.py -- \
   --output examples/unites_war/assets/cenario/floresta
+blender --background examples/unites_war/fontes/floresta/bosque_de_campanha.blend \
+  --python-exit-code 1 \
+  --python examples/unites_war/tools/export_night_forest.py -- \
+  --output examples/unites_war/assets/cenario/floresta_noite
 ```
 
 Esses exportadores preservam o `.blend` e geram PNGs, manifestos e referências

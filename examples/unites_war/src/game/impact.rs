@@ -54,10 +54,14 @@ pub(super) enum Sfx {
     Lance,
     /// The boar knight's fall: the goblin's yelp and the boar's squeal.
     KnightDeath,
+    /// The dragon's claws tearing through, with a snarl.
+    DragonBite,
+    /// The dragon's dying roar.
+    DragonDeath,
 }
 
 impl Sfx {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 20] = [
         Self::Explosion,
         Self::Thud,
         Self::Zap,
@@ -76,6 +80,8 @@ impl Sfx {
         Self::OgreDeath,
         Self::Lance,
         Self::KnightDeath,
+        Self::DragonBite,
+        Self::DragonDeath,
     ];
 
     fn bytes(self) -> &'static [u8] {
@@ -98,6 +104,8 @@ impl Sfx {
             Self::OgreDeath => include_bytes!("../../assets/audio/morte_ogro.wav"),
             Self::Lance => include_bytes!("../../assets/audio/lanca.wav"),
             Self::KnightDeath => include_bytes!("../../assets/audio/morte_cavaleiro.wav"),
+            Self::DragonBite => include_bytes!("../../assets/audio/mordida_dragao.wav"),
+            Self::DragonDeath => include_bytes!("../../assets/audio/morte_dragao.wav"),
         }
     }
 
@@ -121,6 +129,8 @@ impl Sfx {
             Self::OgreDeath => 0.5,
             Self::Lance => 0.4,
             Self::KnightDeath => 0.42,
+            Self::DragonBite => 0.5,
+            Self::DragonDeath => 0.62,
         }
     }
 
@@ -143,29 +153,82 @@ impl Sfx {
             Self::OgreDeath => 0.2,
             Self::Lance => 0.08,
             Self::KnightDeath => 0.15,
+            Self::DragonBite => 0.12,
             _ => 0.25,
         }
     }
 }
 
-/// The medieval tune of tools/build_music.py, looped from the first screen on.
-const MUSIC: &[u8] = include_bytes!("../../assets/audio/musica.ogg");
+/// Songs made with Suno, by `Track`: "Sunlit Path" for the menus, "March of
+/// the Sun" for the battles by day and "Contained Tension" for the night.
+const MUSIC: [&[u8]; 3] = [
+    include_bytes!("../../assets/audio/sunlit_path.ogg"),
+    include_bytes!("../../assets/audio/march_of_the_sun.ogg"),
+    include_bytes!("../../assets/audio/contained_tension.ogg"),
+];
 /// Kept under the battle's sounds, which carry what is happening.
 const MUSIC_VOLUME: f32 = 0.45;
+/// How long the music fades in when the game starts.
+const FIRST_FADE_IN: f32 = 3.0;
+/// How long one track takes to give way to the other.
+const CROSSFADE: f32 = 2.0;
 
-/// Starts the background music. It fades in and loops for as long as the
-/// game runs, through the menus and every battle.
-pub(super) fn start_music(ctx: &mut dyn GameContext<Action>) {
-    let music = ctx.load_sound(MUSIC);
-    ctx.play_music_with(
-        music,
-        MusicOptions {
-            volume:            MUSIC_VOLUME,
-            fade_in:           3.0,
-            fade_out_previous: 0.0,
-            looped:            true,
-        },
-    );
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Track {
+    /// On the title menu and the stage select, before any battle.
+    Menu,
+    /// While a battle by day lasts.
+    Day,
+    /// Only while a battle on the night stage lasts.
+    Night,
+}
+
+impl Track {
+    /// What plays on `screen` when `stage` is chosen. Choosing the night
+    /// stage does not change the music until its battle starts. Settings
+    /// are not a screen of their own here: pass the one they came from.
+    pub(super) fn for_screen(screen: ScreenState, stage: Stage) -> Self {
+        match (screen, stage) {
+            (ScreenState::Battle, Stage::ForestNight) => Self::Night,
+            (ScreenState::Battle, _) => Self::Day,
+            _ => Self::Menu,
+        }
+    }
+}
+
+/// The background music: every track, and the one playing. A track loops
+/// for as long as it is wanted, and switching crossfades without a gap.
+#[derive(Clone, Copy)]
+pub(super) struct Jukebox {
+    tracks:  [SoundId; 3],
+    playing: Option<Track>,
+}
+
+impl Jukebox {
+    pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
+        Self {
+            tracks:  MUSIC.map(|bytes| ctx.load_sound(bytes)),
+            playing: None,
+        }
+    }
+
+    /// Starts `track` unless it is already playing.
+    pub(super) fn play(&mut self, ctx: &mut dyn GameContext<Action>, track: Track) {
+        if self.playing == Some(track) {
+            return;
+        }
+        let first = self.playing.is_none();
+        ctx.play_music_with(
+            self.tracks[track as usize],
+            MusicOptions {
+                volume:            MUSIC_VOLUME,
+                fade_in:           if first { FIRST_FADE_IN } else { CROSSFADE },
+                fade_out_previous: if first { 0.0 } else { CROSSFADE },
+                looped:            true,
+            },
+        );
+        self.playing = Some(track);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -227,6 +290,18 @@ pub(super) struct Impact {
 }
 
 impl UnitesWar {
+    /// The music for what is on screen: the menus have their calm track and
+    /// each stage's battle its own. The settings keep the music of the
+    /// screen they were opened from.
+    pub(super) fn track(&self) -> Track {
+        let screen = if self.screen == ScreenState::Settings {
+            self.settings_return
+        } else {
+            self.screen
+        };
+        Track::for_screen(screen, self.clan.stage)
+    }
+
     /// How strongly something at `x` is felt from the current view: 1 on
     /// screen, fading to 0 past its edge.
     fn felt(&self, x: f32) -> f32 {
@@ -661,6 +736,7 @@ mod tests {
             (UnitKind::Guard, Sfx::ShieldBash),
             (UnitKind::Brute, Sfx::Thud),
             (UnitKind::Knight, Sfx::Lance),
+            (UnitKind::Dragon, Sfx::DragonBite),
         ] {
             let mut game = UnitesWar::new();
             game.start_battle();

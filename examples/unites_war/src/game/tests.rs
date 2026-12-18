@@ -604,13 +604,13 @@ fn progression_unlocks_units_and_chief_without_spending_experience() {
     assert!(game.enqueue_player_recruit(UnitKind::Runner));
     assert!(!game.enqueue_player_recruit(UnitKind::Archer));
     assert!(!game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
-    game.clan.experience[0] = 120.0;
+    game.clan.experience[0] = UnitKind::Archer.unlock_xp();
     assert!(game.enqueue_player_recruit(UnitKind::Archer));
     assert!(!game.enqueue_player_recruit(UnitKind::Brute));
     game.clan.experience[0] = HERO_UNLOCK_XP;
     assert!(game.summon_hero(Faction::Player, WORLD_WIDTH, WORLD_HEIGHT));
     assert_eq!(game.clan.experience[0], HERO_UNLOCK_XP);
-    game.clan.experience[0] = 360.0;
+    game.clan.experience[0] = UnitKind::Brute.unlock_xp();
     assert!(game.enqueue_player_recruit(UnitKind::Brute));
 }
 
@@ -786,7 +786,7 @@ fn meteor_requires_xp_and_only_damages_enemies_in_area() {
     let mut game = UnitesWar::new();
     game.select_spell(Spell::Meteor);
     assert_eq!(game.clan.selected_spell, None);
-    game.clan.experience[0] = 500.0;
+    game.clan.experience[0] = METEOR_UNLOCK_XP;
     game.select_spell(Spell::Meteor);
     for (faction, x) in [
         (Faction::Enemy, 2300.0),
@@ -888,7 +888,7 @@ fn upgrades_tab_buys_research_and_ignores_removed_talent_slot() {
     let (pos, size) = UnitesWar::button_rect(4, 1280.0, 720.0);
     game.handle_war_click(pos + size * 0.5, 1280.0, 720.0);
     assert_eq!(game.sides[Faction::Player].coins, 1000.0);
-    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+    assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
     game.update_battle(0.1, WORLD_WIDTH, WORLD_HEIGHT);
     assert!(game.clan.elapsed > 0.0);
 
@@ -907,8 +907,8 @@ fn restart_preserves_preferences_and_clears_battle_progress() {
     game.clan.difficulty = Difficulty::Warlord;
     game.selected_resolution = 4;
     game.clan.experience[0] = 2000.0;
-    game.sides[Faction::Player].research = [2; 2];
-    game.sides[Faction::Enemy].research = [2; 2];
+    game.sides[Faction::Player].research = [2; Research::ALL.len()];
+    game.sides[Faction::Enemy].research = [2; Research::ALL.len()];
     game.clan.camera = 900.0;
     game.clan.paused = true;
     game.clan.selected_spell = Some(Spell::Meteor);
@@ -916,8 +916,8 @@ fn restart_preserves_preferences_and_clears_battle_progress() {
     assert_eq!(game.clan.difficulty, Difficulty::Warlord);
     assert_eq!(game.selected_resolution, 4);
     assert_eq!(game.clan.experience, [0.0; 2]);
-    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
-    assert_eq!(game.sides[Faction::Enemy].research, [0; 2]);
+    assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
+    assert_eq!(game.sides[Faction::Enemy].research, [0; Research::ALL.len()]);
     assert_eq!(game.clan.camera, CAMERA_MIN);
     assert!(!game.clan.paused);
     assert!(game.clan.selected_spell.is_none());
@@ -1102,20 +1102,72 @@ fn archers_can_fire_from_behind_a_fighting_front_line() {
 }
 
 #[test]
-fn overlapping_reinforcements_separate_when_front_enters_combat() {
-    let mut game = UnitesWar::new();
-    for (faction, x) in [
-        (Faction::Player, 500.0),
-        (Faction::Player, 495.0),
-        (Faction::Enemy, 540.0),
-    ] {
-        game.units
-            .push(Unit::new(UnitKind::Guard, faction, Vec2::new(x, 300.0)));
+fn overlapping_allies_keep_their_spot_when_the_front_enters_combat() {
+    for faction in [Faction::Player, Faction::Enemy] {
+        let d = faction.direction();
+        let mut game = UnitesWar::new();
+        for (owner, x) in [(faction, 1000.0), (faction, 1000.0 - d * 5.0), (faction.opposite(), 1000.0 + d * 40.0)] {
+            game.units.push(Unit::new(UnitKind::Guard, owner, Vec2::new(x, 300.0)));
+        }
+        for _ in 0..30 {
+            game.update_units(1.0 / 60.0, WORLD_WIDTH);
+            assert_eq!(game.units[0].pos.x, 1000.0, "{faction:?}: the front holds");
+            assert_eq!(game.units[1].pos.x, 1000.0 - d * 5.0, "{faction:?}: nobody is shoved back");
+        }
     }
-    game.update_units(0.1, WORLD_WIDTH);
-    assert!((game.units[0].pos.x - game.units[1].pos.x) >= 62.0 * 0.58 - 0.001);
-    assert!(!game.units[1].moving);
-    assert!(game.units[1].pending_attack.is_none());
+}
+
+#[test]
+fn a_troop_behind_a_fighting_ally_stops_without_stepping_back() {
+    for faction in [Faction::Player, Faction::Enemy] {
+        let d = faction.direction();
+        let mut game = UnitesWar::new();
+        // The runner already stands inside the guard when the fight starts,
+        // too far back to reach the enemy itself.
+        for (kind, owner, x) in [
+            (UnitKind::Guard, faction, 1000.0),
+            (UnitKind::Runner, faction, 1000.0 - d * 20.0),
+            (UnitKind::Runner, faction.opposite(), 1000.0 + d * 25.0),
+        ] {
+            game.units.push(Unit::new(kind, owner, Vec2::new(x, 300.0)));
+        }
+        let runner = game.units[1].pos.x;
+        for _ in 0..30 {
+            game.update_units(1.0 / 60.0, WORLD_WIDTH);
+            assert!((game.units[1].pos.x - runner) * d >= 0.0, "{faction:?}: never pushed back");
+            assert!((game.units[1].pos.x - runner).abs() < 0.001, "{faction:?}: and never steps through");
+        }
+    }
+}
+
+#[test]
+fn archers_walk_through_a_fighting_ally_without_being_pushed() {
+    for faction in [Faction::Player, Faction::Enemy] {
+        let d = faction.direction();
+        let mut game = UnitesWar::new();
+        // Scouts never make an enemy archer wait for cover.
+        game.clan.difficulty = Difficulty::Scout;
+        let range = UnitKind::Archer.stats().range;
+        let enemy = 1000.0 + d * (range + 120.0);
+        // The guard fights a foe of its own; the archer stands inside it.
+        for (kind, owner, x) in [
+            (UnitKind::Guard, faction, enemy - d * 40.0),
+            (UnitKind::Archer, faction, enemy - d * 42.0),
+            (UnitKind::Guard, faction.opposite(), enemy),
+        ] {
+            game.units.push(Unit::new(kind, owner, Vec2::new(x, 300.0)));
+        }
+        let archer = game.units[1].pos.x;
+        game.update_units(0.1, WORLD_WIDTH);
+        assert_eq!(game.units[1].pos.x, archer, "{faction:?}: an archer in range keeps its spot");
+        // Out of range behind the same fight, it walks on through its ally.
+        game.units[1].pos.x = enemy - d * (range + 60.0);
+        game.units.push(Unit::new(UnitKind::Guard, faction, Vec2::new(enemy - d * (range + 55.0), 300.0)));
+        game.units[3].attack_animation = 1.0;
+        let before = game.units[1].pos.x;
+        game.update_units(0.1, WORLD_WIDTH);
+        assert!((game.units[1].pos.x - before) * d > 0.0, "{faction:?}: allies never block an archer");
+    }
 }
 
 #[test]
@@ -1284,6 +1336,18 @@ fn ogre_offers_the_most_combat_value_per_population_slot() {
 }
 
 #[test]
+fn the_late_dragon_is_worth_more_per_slot_than_the_ogre() {
+    let value = |kind: UnitKind| {
+        let stats = kind.stats();
+        let slots = kind.population() as f32;
+        (stats.health / slots) * (stats.damage / stats.cooldown / slots)
+    };
+    assert!(value(UnitKind::Dragon) > value(UnitKind::Brute));
+    assert!(UnitKind::Dragon.population() > UnitKind::Brute.population());
+    assert!(UnitKind::Dragon.stats().cost > UnitKind::Brute.stats().cost);
+}
+
+#[test]
 fn research_cannot_be_bought_while_paused() {
     let mut game = UnitesWar::new();
     game.start_battle();
@@ -1291,7 +1355,7 @@ fn research_cannot_be_bought_while_paused() {
     game.clan.paused = true;
     assert!(!game.command(Order::Research(Research::Weapons)));
     assert_eq!(game.sides[Faction::Player].coins, 1000.0);
-    assert_eq!(game.sides[Faction::Player].research, [0; 2]);
+    assert_eq!(game.sides[Faction::Player].research, [0; Research::ALL.len()]);
     game.clan.paused = false;
     assert!(game.command(Order::Research(Research::Weapons)));
 }
@@ -1333,4 +1397,20 @@ fn a_finished_battle_banks_xp_for_its_tower_kind_only() {
     assert_eq!(game.profile.tower(TowerKind::Bastion).xp, 130);
     assert_eq!(game.sides[Faction::Player].coins, STARTING_COINS);
     assert_eq!(game.sides[Faction::Enemy].coins, STARTING_COINS);
+}
+
+#[test]
+fn a_standing_troop_keeps_its_idle_loop_running() {
+    let mut game = UnitesWar::new();
+    // Two guards face each other between blows: neither walks.
+    for (faction, x) in [(Faction::Player, 1000.0), (Faction::Enemy, 1030.0)] {
+        let mut unit = Unit::new(UnitKind::Guard, faction, Vec2::new(x, 300.0));
+        unit.attack_cooldown = 10.0;
+        game.units.push(unit);
+    }
+    for _ in 0..30 {
+        game.update_units(1.0 / 60.0, WORLD_WIDTH);
+        assert!(!game.units[0].moving);
+    }
+    assert!((game.units[0].animation_time - 0.5).abs() < 0.001, "the breathing loop runs on");
 }

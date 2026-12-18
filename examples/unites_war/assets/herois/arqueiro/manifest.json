@@ -1,12 +1,12 @@
 {
-  "source_sha256": "88c3e4116bf38af8be2443c5c24fe25cbd28dd4b1d4ba28cb5827f22b1b49025",
+  "source_sha256": "2d18be13981f7a11bf90e76e93d4b138ddfea20a2ea147dfc7e420b834f6939b",
   "blender_version": "5.2.1 LTS",
   "size": 192,
   "anchor_uv": [
-    0.47232419809874776,
-    0.9026278850259881
+    0.46941163283239273,
+    0.8998273930654737
   ],
-  "canvas_height_ratio": 1.6095104727404201,
+  "canvas_height_ratio": 1.6207835633427818,
   "stride_height_ratio": 0.5717257848301006,
   "run_seconds": 1.0666666666666667,
   "attack_seconds": 1.2,

@@ -2,8 +2,8 @@ use super::*;
 
 pub(super) const WORLD_WIDTH: f32 = 2400.0;
 pub(super) const WORLD_HEIGHT: f32 = 540.0;
-pub(super) const HERO_UNLOCK_XP: f32 = 250.0;
-pub(super) const METEOR_UNLOCK_XP: f32 = 500.0;
+pub(super) const HERO_UNLOCK_XP: f32 = 650.0;
+pub(super) const METEOR_UNLOCK_XP: f32 = 1250.0;
 pub(super) const METEOR_RADIUS: f32 = 160.0;
 pub(super) const METEOR_DAMAGE: f32 = 170.0;
 pub(super) const METEOR_TOWER_DAMAGE: f32 = 100.0;
@@ -11,6 +11,21 @@ pub(super) const METEOR_COOLDOWN: f32 = 32.0;
 pub(super) const FURY_DURATION: f32 = 8.0;
 pub(super) const FURY_COOLDOWN: f32 = 28.0;
 pub(super) const POPULATION_CAP: usize = 20;
+/// Each level of Research::Dragon makes the dragon this much taller and
+/// wider (and longer in reach)...
+pub(super) const DRAGON_GROWTH_PER_LEVEL: f32 = 0.15;
+/// ...and adds this share of its health and damage.
+pub(super) const DRAGON_POWER_PER_LEVEL: f32 = 0.25;
+
+/// A dragon's size and reach at a Research::Dragon level, over its kind's.
+pub(super) fn dragon_growth(level: u8) -> f32 {
+    1.0 + level as f32 * DRAGON_GROWTH_PER_LEVEL
+}
+
+/// A dragon's health and damage at a Research::Dragon level, over its kind's.
+pub(super) fn dragon_power(level: u8) -> f32 {
+    1.0 + level as f32 * DRAGON_POWER_PER_LEVEL
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Difficulty {
@@ -51,10 +66,13 @@ pub(super) enum CommandTab {
 pub(super) enum Research {
     Weapons,
     Armor,
+    /// The dragon's own: it grows, and gains health and damage. Locked
+    /// until the dragon is.
+    Dragon,
 }
 
 impl Research {
-    pub(super) const ALL: [Self; 2] = [Self::Weapons, Self::Armor];
+    pub(super) const ALL: [Self; 3] = [Self::Weapons, Self::Armor, Self::Dragon];
     pub(super) fn index(self) -> usize {
         self as usize
     }
@@ -62,12 +80,14 @@ impl Research {
         match self {
             Self::Weapons => "ARMAS",
             Self::Armor => "ARMADURA",
+            Self::Dragon => "DRAGAO",
         }
     }
     pub(super) fn description(self) -> &'static str {
         match self {
             Self::Weapons => "+20% DE DANO POR NIVEL",
             Self::Armor => "+20% DE VIDA POR NIVEL",
+            Self::Dragon => "SO PARA O DRAGAO: +15% DE TAMANHO E +25% DE VIDA E DANO POR NIVEL",
         }
     }
 }
@@ -94,6 +114,8 @@ pub(super) struct ClanWar {
     pub(super) experience:      [f32; 2],
     pub(super) reputation:      u32,
     pub(super) difficulty:      Difficulty,
+    /// The battlefield, chosen before the battle.
+    pub(super) stage:           Stage,
     /// The player's chief, chosen before the battle.
     pub(super) hero_kind:       HeroKind,
     /// The rival army's chief.
@@ -119,6 +141,7 @@ impl Default for ClanWar {
             experience:      [0.0; 2],
             reputation:      0,
             difficulty:      Difficulty::default(),
+            stage:           Stage::default(),
             hero_kind:       HeroKind::default(),
             rival_hero_kind: HeroKind::default(),
             tower_kind:       TowerKind::default(),
@@ -144,18 +167,22 @@ impl UnitKind {
             Self::Archer => "ARQUEIRO",
             Self::Brute => "OGRO",
             Self::Knight => "CAVALEIRO",
+            Self::Dragon => "DRAGAO",
         }
     }
     pub(super) fn unlock_xp(self) -> f32 {
         match self {
             Self::Runner | Self::Guard => 0.0,
-            Self::Archer => 120.0,
-            Self::Brute => 360.0,
-            Self::Knight => 240.0,
+            Self::Archer => 300.0,
+            Self::Brute => 900.0,
+            Self::Knight => 600.0,
+            // The most of any troop or spell: a battle has to be well along.
+            Self::Dragon => 2800.0,
         }
     }
     pub(super) fn population(self) -> usize {
         match self {
+            Self::Dragon => 5,
             Self::Brute => 3,
             Self::Guard | Self::Knight => 2,
             _ => 1,
@@ -195,7 +222,11 @@ impl UnitesWar {
     }
 
     pub(super) fn faction_research_cost(&self, faction: Faction, research: Research) -> f32 {
-        let base = 100.0 + self.research_level(faction, research) as f32 * 110.0;
+        let level = self.research_level(faction, research) as f32;
+        let base = match research {
+            Research::Dragon => 350.0 + level * 250.0,
+            Research::Weapons | Research::Armor => 100.0 + level * 110.0,
+        };
         // Raízes do saber, from the tower's tree.
         base * (1.0 - self.skills(faction).research_discount)
     }
@@ -207,7 +238,12 @@ impl UnitesWar {
     pub(super) fn buy_faction_research(&mut self, faction: Faction, research: Research) -> bool {
         let level = self.research_level(faction, research);
         let cost = self.faction_research_cost(faction, research);
-        if self.state != BattleState::Playing || self.clan.paused || level >= 3 || self.sides[faction].coins < cost {
+        if self.state != BattleState::Playing
+            || self.clan.paused
+            || level >= 3
+            || self.sides[faction].coins < cost
+            || (research == Research::Dragon && !self.unit_unlocked(UnitKind::Dragon, faction))
+        {
             return false;
         }
         let side = &mut self.sides[faction];
@@ -224,8 +260,24 @@ impl UnitesWar {
                 unit.health *= ratio;
             }
         }
+        if research == Research::Dragon {
+            // The dragons already in the field grow at once.
+            let ratio = dragon_power(level + 1) / dragon_power(level);
+            for unit in self
+                .units
+                .iter_mut()
+                .filter(|unit| unit.faction == faction && unit.alive() && unit.kind == UnitKind::Dragon)
+            {
+                unit.max_health *= ratio;
+                unit.health *= ratio;
+                unit.growth = dragon_growth(level + 1);
+            }
+        }
         if faction == Faction::Player {
-            self.announce(format!("{} MELHORADA", research.name()));
+            self.announce(match research {
+                Research::Dragon => format!("DRAGOES CRESCERAM - NIVEL {}", level + 1),
+                _ => format!("{} MELHORADA", research.name()),
+            });
         }
         true
     }
@@ -237,7 +289,7 @@ impl UnitesWar {
 
     pub(super) fn align_forest_units(&mut self) {
         for unit in &mut self.units {
-            unit.pos.y = Self::ground_at(unit.pos.x) - unit.kind.stats().size.y * 0.5;
+            unit.pos.y = Self::ground_at(unit.pos.x) - unit.size().y * 0.5;
         }
         for hero in self.sides.iter_mut().map(|side| &mut side.hero) {
             hero.pos.y = Self::ground_at(hero.pos.x) - HERO_SIZE.y * 0.5;

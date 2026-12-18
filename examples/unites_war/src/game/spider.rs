@@ -35,7 +35,7 @@ const DATA: SpiderData = include!("../../assets/criaturas/aranha/frames.rs");
 
 /// Its footprint: the width blocks the lane, the height sizes the sprite.
 pub(super) const SPIDER_SIZE: Vec2 = Vec2::new(96.0, 64.0);
-pub(super) const SPIDER_UNLOCK_XP: f32 = 650.0;
+pub(super) const SPIDER_UNLOCK_XP: f32 = 1600.0;
 pub(super) const SPIDER_SPELL_COOLDOWN: f32 = 60.0;
 /// Seconds in the battle before it climbs back up its thread.
 pub(super) const SPIDER_LIFETIME: f32 = 40.0;
@@ -292,7 +292,7 @@ impl UnitesWar {
             .iter()
             .enumerate()
             .filter(|(_, u)| u.alive() && u.faction != faction)
-            .map(|(i, u)| (AttackTarget::Unit(i), u.pos, u.kind.stats().size.x));
+            .map(|(i, u)| (AttackTarget::Unit(i), u.pos, u.size().x));
         let chief = self.hero(faction.opposite());
         let hero = chief
             .alive()
@@ -374,7 +374,7 @@ impl UnitesWar {
         self.units
             .iter()
             .filter(|u| u.alive() && u.faction != faction)
-            .map(|u| (u.pos.x, u.kind.stats().size.x))
+            .map(|u| (u.pos.x, u.size().x))
             .chain({
                 let chief = self.hero(faction.opposite());
                 chief.alive().then_some((chief.pos.x, HERO_SIZE.x))
@@ -569,7 +569,7 @@ impl UnitesWar {
         } else {
             Color::WHITE
         };
-        ctx.draw_sprite_tinted(pos, size, texture, tint.with_alpha(fade));
+        ctx.draw_sprite_tinted(pos, size, texture, light::lit(tint.with_alpha(fade)));
         if spider.targetable() {
             let bar = foot + Vec2::new(-36.0, -SPIDER_SIZE.y - 16.0) * scale;
             Self::draw_bar(ctx, bar, Vec2::new(72.0, 5.0) * scale, spider.health / spider.max_health, color);

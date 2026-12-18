@@ -22,6 +22,7 @@ const GUARD: DeathData = include!("../../assets/unidades/goblin_guardiao/queda/d
 const ARCHER: DeathData = include!("../../assets/unidades/goblin_arqueiro/queda/death.rs");
 const OGRE: DeathData = include!("../../assets/unidades/ogro/queda/death.rs");
 const KNIGHT: DeathData = include!("../../assets/unidades/cavaleiro_javali/queda/death.rs");
+const DRAGON: DeathData = include!("../../assets/unidades/dragao/queda/death.rs");
 
 /// The body stays on the ground this long after its clip ends...
 const REST_SECONDS: f32 = 1.4;
@@ -35,6 +36,7 @@ fn death_data(kind: UnitKind) -> &'static DeathData {
         UnitKind::Archer => &ARCHER,
         UnitKind::Brute => &OGRE,
         UnitKind::Knight => &KNIGHT,
+        UnitKind::Dragon => &DRAGON,
     }
 }
 
@@ -56,7 +58,7 @@ impl DeathData {
 }
 
 #[derive(Clone)]
-pub(super) struct DeathSprites([Vec<TextureId>; 5]);
+pub(super) struct DeathSprites([Vec<TextureId>; UnitKind::ALL.len()]);
 
 impl DeathSprites {
     pub(super) fn load(ctx: &mut dyn GameContext<Action>) -> Self {
@@ -80,6 +82,7 @@ fn death_cry(kind: UnitKind) -> (Sfx, f32) {
         UnitKind::Guard => (Sfx::Death, 0.86),
         UnitKind::Brute => (Sfx::OgreDeath, 1.0),
         UnitKind::Knight => (Sfx::KnightDeath, 1.0),
+        UnitKind::Dragon => (Sfx::DragonDeath, 1.0),
     }
 }
 
@@ -87,6 +90,8 @@ pub(super) struct Corpse {
     kind:    UnitKind,
     faction: Faction,
     x:       f32,
+    /// The troop's Unit::growth: a grown dragon falls as big as it stood.
+    growth:  f32,
     age:     f32,
     landed:  bool,
 }
@@ -99,13 +104,14 @@ impl UnitesWar {
             .units
             .iter()
             .filter(|unit| !unit.alive())
-            .map(|unit| (unit.kind, unit.faction, unit.pos.x))
+            .map(|unit| (unit.kind, unit.faction, unit.pos.x, unit.growth))
             .collect();
-        for (kind, faction, x) in fallen {
+        for (kind, faction, x, growth) in fallen {
             self.corpses.push(Corpse {
                 kind,
                 faction,
                 x,
+                growth,
                 age: 0.0,
                 landed: false,
             });
@@ -121,13 +127,13 @@ impl UnitesWar {
             let data = death_data(corpse.kind);
             if !corpse.landed && corpse.age >= data.impact_seconds() {
                 corpse.landed = true;
-                if matches!(corpse.kind, UnitKind::Brute | UnitKind::Knight) {
+                if matches!(corpse.kind, UnitKind::Brute | UnitKind::Knight | UnitKind::Dragon) {
                     thuds.push(corpse.x);
                 }
             }
         }
         self.corpses.retain(|c| c.age < death_data(c.kind).lifetime());
-        // A falling ogre or boar shakes the ground.
+        // A falling ogre, boar or dragon shakes the ground.
         for x in thuds {
             self.kick(x, 0.1, 0.0, Some(Sfx::Thud));
         }
@@ -148,11 +154,11 @@ impl UnitesWar {
                 Color::WHITE
             };
             let foot = Vec2::new(corpse.x - camera, Self::ground_at(corpse.x)) * scale;
-            let canvas = corpse.kind.stats().size.y * data.canvas_height_ratio * scale;
+            let canvas = corpse.kind.stats().size.y * corpse.growth * data.canvas_height_ratio * scale;
             let size = Vec2::new(canvas * corpse.faction.direction(), canvas);
             let pos = foot - Vec2::new(size.x * data.anchor[0], size.y * data.anchor[1]);
             let texture = sprites.0[corpse.kind as usize][data.frame(corpse.age)];
-            ctx.draw_sprite_tinted(pos, size, texture, base.with_alpha(fade));
+            ctx.draw_sprite_tinted(pos, size, texture, light::lit(base.with_alpha(fade)));
         }
     }
 }
@@ -186,6 +192,7 @@ mod tests {
             (UnitKind::Archer, Sfx::Death),
             (UnitKind::Brute, Sfx::OgreDeath),
             (UnitKind::Knight, Sfx::KnightDeath),
+            (UnitKind::Dragon, Sfx::DragonDeath),
         ] {
             let mut game = UnitesWar::new();
             game.start_battle();

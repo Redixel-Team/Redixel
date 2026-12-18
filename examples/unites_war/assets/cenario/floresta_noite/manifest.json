@@ -1,0 +1,71 @@
+{
+  "source": "bosque_de_campanha.blend",
+  "source_sha256": "f970d94dcc4e24e1e3f17ba83e37ed023476c2afbe99d76996a3bb8a1266fbc8",
+  "scene": "Unites War - Floresta 3D",
+  "blender_version": "5.2.1 LTS",
+  "world_size": [
+    2400,
+    540
+  ],
+  "tile_width": 800,
+  "bleed": 1,
+  "pixels_per_unit": 2,
+  "max_ground_projection_error": 0.0001327991485595703,
+  "samples": 32,
+  "dynamic_cannons": true,
+  "dynamic_towers": true,
+  "tiles": [
+    {
+      "file": "tile_00.png",
+      "world_x": -1,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "be92d2ba01da4062478a6b3dd38a836594e2c4ef1589c01f1e3d68a7655284ba"
+    },
+    {
+      "file": "tile_01.png",
+      "world_x": 799,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "56d592447f2f7485650a80b6ea6f0f62c8d0ce85c22ea03391544f8c8b16b206"
+    },
+    {
+      "file": "tile_02.png",
+      "world_x": 1599,
+      "world_width": 802,
+      "pixels": [
+        1604,
+        1080
+      ],
+      "sha256": "33dfcf4cd0fdc74593e110dc5373a19c1329394a18af9b20520fe79c1de4d183"
+    }
+  ],
+  "variant": "noite",
+  "night": {
+    "stars": 419,
+    "moon": [
+      18.0,
+      38.0,
+      4.03
+    ],
+    "sky_y": 47.7,
+    "campfires": [
+      [
+        5.23,
+        3.12,
+        3.38
+      ],
+      [
+        54.58,
+        3.12,
+        3.38
+      ]
+    ]
+  }
+}

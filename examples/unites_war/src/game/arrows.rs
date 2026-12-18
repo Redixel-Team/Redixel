@@ -102,7 +102,7 @@ impl ArrowSprites {
         // angle's tip at the simulation position, including after landing.
         let center = tip - Vec2::new(cos * flip.x, sin * flip.y) * (length * 0.5);
         let size = flip * (1.10 * length);
-        ctx.draw_sprite_tinted(center - size * 0.5, size, frames[index], tint);
+        ctx.draw_sprite_tinted(center - size * 0.5, size, frames[index], light::lit(tint));
     }
 }
 
@@ -275,7 +275,7 @@ impl UnitesWar {
     /// target that halts to fight.
     fn where_unit_halts(&self, index: usize, width: f32) -> f32 {
         let unit = &self.units[index];
-        let stats = unit.kind.stats();
+        let stats = unit.stats();
         let direction = unit.faction.direction();
         let ahead = |x: f32| (x - unit.pos.x) * direction;
         let rival = unit.faction.opposite();
@@ -285,10 +285,10 @@ impl UnitesWar {
             if other_index == index || !other.alive() || ahead(other.pos.x) <= 0.0 {
                 continue;
             }
-            let size = other.kind.stats().size.x;
+            let size = other.size().x;
             if other.faction == rival {
                 stops.push(ahead(other.pos.x) - stats.range - size * 0.5);
-            } else if !other.moving {
+            } else if !other.moving && !unit.kind.passes_allies() {
                 stops.push(ahead(other.pos.x) - (stats.size.x + size) * 0.58);
             }
         }
@@ -544,7 +544,7 @@ impl UnitesWar {
         let mut candidates: Vec<(ArrowTarget, f32)> = self
             .units
             .iter()
-            .filter(|unit| unit.alive() && unit.faction != shot.shooter && covers(unit.pos, unit.kind.stats().size))
+            .filter(|unit| unit.alive() && unit.faction != shot.shooter && covers(unit.pos, unit.size()))
             .map(|unit| (ArrowTarget::Unit(unit.id), (unit.pos.x - point.x).abs()))
             .collect();
         let rival = shot.shooter.opposite();

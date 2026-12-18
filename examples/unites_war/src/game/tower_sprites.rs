@@ -39,10 +39,11 @@ impl TowerSprites {
         scale: f32,
     ) {
         let (pos, size) = Self::rect(faction);
-        ctx.draw_sprite(
+        ctx.draw_sprite_tinted(
             Vec2::new(pos.x - camera, pos.y) * scale,
             size * scale,
             self.texture(kind, faction),
+            light::tint(),
         );
     }
 

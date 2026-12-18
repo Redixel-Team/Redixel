@@ -339,23 +339,28 @@ def pose_for(rig,rider_names,clip,f):
     run=clip=='Run'
     dying=clip=='Death'
     breathing=math.sin(phase) if clip=='Idle' else 0
-    wind=curve([(1,0),(10,1),(18,0),(37,0)],f) if clip=='Attack' else 0
-    thrust=curve([(1,0),(11,0),(19,1),(23,.78),(37,0)],f) if clip=='Attack' else 0
+    attack=clip=='Attack'
+    # The boar rears back and holds, then charges head-down into the blow;
+    # after the impact it tosses its tusks up and the whole mount shudders.
+    wind=curve([(1,0),(10,1),(14,1.05),(18,0),(37,0)],f) if attack else 0
+    thrust=curve([(1,0),(12,0),(19,1),(24,.85),(37,0)],f) if attack else 0
+    gore=curve([(1,0),(19,0),(22,1),(27,0),(37,0)],f) if attack else 0
+    shudder=.5*math.sin((f-19)*2.6)*math.exp(-(f-19)/2) if attack and f>19 else 0
     fall=ease((f-6)/24) if dying else 0
     slide=ease((f-14)/24) if dying else 0
     rest=ease((f-23)/20) if dying else 0
     rebound=(math.sin(math.pi*min(1,max(0,(f-30)/9))) if dying and 30<f<39 else 0)
     bob=.086*math.cos(phase*2)-.048 if run else .018*breathing
-    pitch=(.090*math.sin(phase) if run else .018*breathing)-.095*wind+.13*thrust
-    body=BODY+V((0,.14*wind-.34*thrust,bob+.05*wind-.08*thrust-.54*fall+.045*rebound))
+    pitch=(.090*math.sin(phase) if run else .018*breathing)-.16*wind+.20*thrust-.10*gore+.03*shudder
+    body=BODY+V((0,.22*wind-.42*thrust,bob+.10*wind-.12*thrust+.02*shudder-.54*fall+.045*rebound))
     rot=R(x=pitch-.10*fall,y=-1.48*fall+.07*rebound)
     p.place('Javali',body,rot)
-    nod=(.087*math.cos(phase+.4) if run else .055*breathing)+.20*wind-.22*thrust+.12*fall
+    nod=(.087*math.cos(phase+.4) if run else .055*breathing)+.28*wind-.42*thrust+.55*gore+.12*fall
     p.child('Focinho',rot@R(x=nod,z=.045*breathing))
     for s in (-1,1):
         twitch=.12*math.sin(phase+(s+1)*.6) if clip in ('Idle','Run') else 0
-        p.child(f'Orelha{s}',p.rots['Focinho']@R(x=twitch+fall*.18,y=s*.15*thrust))
-    p.child('Cauda',rot@R(x=.18*math.sin(phase) if clip in ('Idle','Run') else -.14*fall,z=.26*breathing))
+        p.child(f'Orelha{s}',p.rots['Focinho']@R(x=twitch+fall*.18-.20*wind,y=s*.25*thrust))
+    p.child('Cauda',rot@R(x=.18*math.sin(phase) if clip in ('Idle','Run') else .30*wind-.14*fall,z=.26*breathing))
     for key,offset in LEG_PHASE.items():
         hip,knee,ankle=leg_points(key)
         hip=body+rot@(hip-BODY)
@@ -369,6 +374,10 @@ def pose_for(rig,rider_names,clip,f):
                 swing=(stride-stance)/(1-stance)
                 ank.y+=.54-1.08*ease(swing)
                 ank.z+=.46*math.sin(math.pi*swing)**1.3
+        if attack and key[0]=='F':
+            # Rearing: the forelegs leave the ground, folded, and stamp down
+            # again before the charge.
+            ank=ank.lerp(body+rot@(ankle-BODY)+V((0,.14,.24)),min(1,wind))
         tucked=ankle+V((.06*(-1 if key[-1]=='L' else 1),.32 if key[0]=='F' else -.29,.43))
         ank=ank.lerp(body+rot@(tucked-BODY),fall)
         pole=rot@V((0,1 if key[0]=='F' else -1,0))
@@ -376,16 +385,16 @@ def pose_for(rig,rider_names,clip,f):
                R(y=-1.44*fall,x=.23*fall))
     # Author the humanoid in its native rest coordinates, then move that pose onto the saddle.
     sway=.10*math.sin(phase) if run else .025*breathing
-    p.torso(lean=.12+sway-.14*wind+.27*thrust,twist=.11*wind-.25*thrust)
-    p.child('Head',R(x=.055+sway*.36-.12*thrust,z=.05*breathing))
+    p.torso(lean=.12+sway-.22*wind+.40*thrust+.04*shudder,twist=.15*wind-.30*thrust)
+    p.child('Head',R(x=.055+sway*.36-.18*thrust,z=.05*breathing))
     for s,sign in [('L',-1),('R',1)]:
         top=p.child('Thigh.'+s)
         foot=V((sign*.755,.14,.53))
         foot=foot.lerp(V((sign*.43,.05,.25)),rest*.86)
         p.limb('Thigh.'+s,'Shin.'+s,'Foot.'+s,top,foot,(sign*.29,-1,.06),R(x=.13-.18*rest))
-    weapon_angle=.76+.09*breathing+(.15*math.sin(phase) if run else 0)-.63*wind+.78*thrust
+    weapon_angle=.76+.09*breathing+(.15*math.sin(phase) if run else 0)-.75*wind+.85*thrust
     weapon_angle=weapon_angle*(1-rest)-.07*rest
-    p.arm('L',(-.65,-.48+.30*wind-.30*thrust,1.62+.13*wind-.10*thrust),
+    p.arm('L',(-.65,-.48+.36*wind-.42*thrust,1.62+.22*wind-.14*thrust),
           R(x=weapon_angle,y=-.12+.13*rest),(-1,.34,-.42))
     p.arm('R',(.36,-.52,1.47+sway*.14),R(x=-.60),(.85,.32,-.30))
     p.child('Flamula',p.rots['Hand.L']@R(y=.15*math.sin(phase*2) if run else .08*breathing))

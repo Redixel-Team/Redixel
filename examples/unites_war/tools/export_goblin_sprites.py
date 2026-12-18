@@ -1,4 +1,4 @@
-"""Render the Blender Run and Attack actions for Unites War's side-view renderer.
+"""Render the Blender Idle, Run and Attack actions for Unites War's side-view renderer.
 
 Run with Blender in background mode; see ../README.md for the command.
 The source .blend is only read. Cameras and lighting are changed in memory.
@@ -28,6 +28,8 @@ def main():
     rig = bpy.data.objects["Rig Saqueador"]
     action = bpy.data.actions["Run"]
     attack = bpy.data.actions["Attack"]
+    # The breathing loop from animate_troop_idles.py; without it, the rest pose.
+    idle = bpy.data.actions.get("Idle")
 
     def activate(clip):
         rig.animation_data.action = clip
@@ -117,11 +119,25 @@ def main():
         foot_x.append(world_to_camera_view(scene, camera, foot).x * 256)
     ground_speed = abs(foot_x[1] - foot_x[0]) / (8 / fps)
 
-    rig.data.pose_position = "REST"
-    bpy.context.view_layer.update()
-    scene.render.filepath = str(output / "idle.png")
-    bpy.ops.render.render(write_still=True)
-    rig.data.pose_position = "POSE"
+    if idle:
+        activate(idle)
+        idle_first, idle_last = map(int, idle.frame_range)
+        # Every fifth frame; the last one repeats the first.
+        idle_frames = list(range(idle_first, idle_last, 5))
+        idle_duration = (idle_last - idle_first) / fps
+        for index, frame in enumerate(idle_frames):
+            scene.frame_set(frame)
+            scene.render.filepath = str(output / f"idle_{index:02}.png")
+            bpy.ops.render.render(write_still=True)
+            print(f"IDLE_FRAME {index + 1}/{len(idle_frames)}", flush=True)
+        activate(action)
+    else:
+        idle_frames, idle_duration = [None], 1.0
+        rig.data.pose_position = "REST"
+        bpy.context.view_layer.update()
+        scene.render.filepath = str(output / "idle_00.png")
+        bpy.ops.render.render(write_still=True)
+        rig.data.pose_position = "POSE"
     for index, frame in enumerate(frames):
         scene.frame_set(frame)
         scene.render.filepath = str(output / f"run_{index:02}.png")
@@ -147,7 +163,12 @@ def main():
         "anchor_uv": [anchor.x, 1 - anchor.y],
         "facing": "right",
         "ground_speed_pixels_per_second": ground_speed,
-        "idle": "rest pose",
+        "idle": {
+            "action": idle.name if idle else "rest pose",
+            "frames": len(idle_frames),
+            "duration_seconds": idle_duration,
+            "loop": True,
+        },
         "attack": {
             "action": attack.name,
             "frames": len(attack_frames),
@@ -166,7 +187,11 @@ def main():
         f"pub(super) const ATTACK_HIT_FRACTION: f32 = {hit_fraction:.7g};",
         f"const GROUND_SPEED_PIXELS: f32 = {ground_speed:.7g};",
         f"const ANCHOR_UV: [f32; 2] = [{anchor.x:.7g}, {1 - anchor.y:.7g}];",
-        'const IDLE_PNG: &[u8] = include_bytes!("idle.png");',
+        # Rust needs a float literal: 2.0, not 2.
+        f"const IDLE_SECONDS: f32 = {float(f'{idle_duration:.7g}')!r};",
+        f"const IDLE_PNG: [&[u8]; {len(idle_frames)}] = [",
+        *[f'    include_bytes!("idle_{i:02}.png"),' for i in range(len(idle_frames))],
+        "];",
         f"const RUN_PNG: [&[u8]; {len(frames)}] = [",
         *[f'    include_bytes!("run_{i:02}.png"),' for i in range(len(frames))],
         "];",

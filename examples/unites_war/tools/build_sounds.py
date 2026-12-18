@@ -287,6 +287,43 @@ def knight_death(rng):
     return mix(out, boar_grunt(rng, 0.3, 110), at=0.5, gain=0.5)
 
 
+def dragon_snarl(rng, seconds, hz, fall):
+    # A dragon's throat: deeper and rougher than the ogre's, with a hiss of
+    # breath over it, its pitch sinking by `fall` across the sound.
+    def pitch(x):
+        return hz * (1 + 0.18 * min(1.0, x / 0.15)) * (fall ** x)
+    harmonics = tuple((n, 1 / n ** 0.6) for n in range(1, 12))
+    out = voice(seconds, pitch, harmonics, (5, 0.05), (28, 0.55), 0.04, rng, 0.55)
+    return mix(out, noise(seconds, rng, 2600, 700, 2.5), gain=0.35)
+
+
+def dragon_bite(rng):
+    # The dragon's bite: a rush of breath on the lunge, the great jaws
+    # slamming shut (deeper clicks than the spider's), a crunch of bone, a
+    # deep knock, and a short snarl as it tears.
+    out, low = [], 0.0
+    count = int(RATE * 0.14)
+    for i in range(count):
+        t = i / count
+        alpha = 1 - math.exp(-TAU * (500 + 1600 * t) / RATE)
+        low += alpha * (rng.uniform(-1, 1) - low)
+        out.append(low * math.sin(math.pi * t) ** 1.3)
+    out = mix(out, silence(0.45))
+    for at in (0.14, 0.165):
+        mix(out, noise(0.022, rng, 6000, 2500, 180), at=at, gain=0.9)
+        mix(out, tone(0.04, 900, 520, 90), at=at, gain=0.45)
+    mix(out, noise(0.2, rng, 1800, 400, 16), at=0.17, gain=0.8)
+    mix(out, tone(0.25, 105, 45, 14, ((1, 1.0), (2, 0.45), (3, 0.2))), at=0.15, gain=0.9)
+    return mix(out, dragon_snarl(rng, 0.34, 95, 0.8), at=0.12, gain=0.5)
+
+
+def dragon_death(rng):
+    # The dragon's dying roar: long and deep, breaking as it sinks to the
+    # ground. The thud of the body is its own sound.
+    out = dragon_snarl(rng, 1.3, 120, 0.4)
+    return mix(out, dragon_snarl(rng, 0.9, 180, 0.35), at=0.1, gain=0.35)
+
+
 def tower_fall(rng):
     out = noise(1.8, rng, 900, 120, 1.6)
     mix(out, tone(1.4, 60, 32, 2.2), gain=0.8)
@@ -314,6 +351,8 @@ SOUNDS = {
     'morte_ogro': (ogre_death, 0.75),
     'lanca': (lance, 0.75),
     'morte_cavaleiro': (knight_death, 0.65),
+    'mordida_dragao': (dragon_bite, 0.8),
+    'morte_dragao': (dragon_death, 0.8),
 }
 
 

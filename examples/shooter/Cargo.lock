@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "redixel"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "android_logger",
  "console_error_panic_hook",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-audio"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "cpal",
  "js-sys",
@@ -1629,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-core"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "log",
  "redixel-math",
@@ -1642,14 +1642,14 @@ dependencies = [
 
 [[package]]
 name = "redixel-math"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "wgpu-types",
 ]
 
 [[package]]
 name = "redixel-platform"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "js-sys",
  "libc",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-profile"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "log",
  "redixel-core",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-renderer"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "ash",
  "bytemuck",
@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-runtime"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "ab_glyph",
  "image",

@@ -1,17 +1,28 @@
 # Multiplayer
 
-Redixel supports an **authoritative server** architecture via WebTransport (QUIC over UDP). The headless server owns all simulation; clients send input and render server snapshots. Works on LAN out of the box. For internet play, forward **UDP 5000** on the server's router.
+Redixel supports an **authoritative server** architecture via WebTransport (QUIC over UDP). The headless server owns all simulation; clients send input and render server snapshots. Works on LAN out of the box. The game chooses the port, in the address it gives `NetConfig`; for internet play, forward that **UDP** port on the server's router.
+
+With the `net` feature, a game starts as a server or a client through its `RuntimeConfig`:
+
+```rust
+// Server, listening on every interface
+let config: RuntimeConfig = redixel::build_config().with_net(NetConfig::server("0.0.0.0:5000".parse().unwrap()));
+
+// Client, with the server's address and the 10-character code it logs on startup
+let config: RuntimeConfig = redixel::build_config().with_net(NetConfig::client(address).with_server_code(code));
+```
+
+The `shooter_mp` example takes both from the command line, on port 5000 unless told otherwise:
 
 ```bash
-# Server — binds to 0.0.0.0:5000 by default, or pass [bind_addr:port]
+# Server, or pass [bind_addr:port]
 cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- server [bind_addr:port]
 
-# Client — connects to 127.0.0.1:5000 by default, or pass [server_addr:port].
-# CODE is the 10-character code the server logs on startup
+# Client, or pass [server_addr:port]
 cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- client [server_addr:port] --code=CODE
 ```
 
-> If clients on other machines can't connect, check that **UDP 5000** is open on the server's firewall.
+> If clients on other machines can't connect, check that the server's UDP port is open on its firewall.
 
 **Cross-play:** every platform — Windows, Linux, macOS, Android, iOS, and the browser — shares the exact same `NetworkManager`/WebTransport wire protocol; only the transport binding differs (`wtransport` natively, `web-sys` in the browser). A headless server on Linux, a windowed client on Windows, and a client running in a browser tab can all join the same match interchangeably.
 
@@ -78,7 +89,7 @@ config.peer_limits.messages_per_tick = 64;
 
 - A quarter of `send_queue_bytes` is QUIC's own buffers. Keep the other three quarters above the largest burst of reliable messages the game sends at once, such as the state of the world to a player who just joined, or that player is disconnected. The minimum is 64 KiB.
 - Half of `receive_queue_bytes` is the queue itself; the rest is QUIC's buffers and the messages still arriving. The minimum is 256 KiB. `max_message_bytes` can be at most an eighth of it, so raise both for larger messages, up to 4 MiB for a reliable one and 1 MiB for an unreliable one. A message takes up memory as it arrives, not when it is announced.
-- The two rates count each channel on its own, so a large reliable upload does not cost a player its unreliable inputs. Nobody is disconnected for going over them. For scale, a `shooter_mp` client sends one input of a few dozen bytes per tick, 60 times a second.
+- The two rates count each channel on its own, so a large reliable upload does not cost a player its unreliable inputs. Nobody is disconnected for going over them. For scale, a client that sends one input of a few dozen bytes per tick sends 60 messages a second at the default tickrate.
 - For the whole server, count on up to `send_queue_bytes` plus `receive_queue_bytes` for each of the `max_clients` peers, plus `send_queue_bytes` once more for the messages the game has just sent. QUIC counts its buffers by their contents, so a hostile peer sending nearly empty packets can take up somewhat more.
 - When a peer leaves with more than one tick's worth of messages still waiting, the game receives one last share and then `Disconnected`; the rest is discarded.
 
@@ -95,21 +106,26 @@ The page has to be served over HTTPS, since browsers only allow WebTransport the
 
 ## Playing from the browser
 
-The browser client needs the WASM toolchain from [Running on Web](./platforms/web.md) installed first. Connecting to a self-signed LAN server requires **pinning its certificate hash**:
+The browser client needs the WASM toolchain and project configuration from [Running on Web](./platforms/web.md) first. Connecting to a self-signed LAN server requires **pinning its certificate hash**:
 
 1. **Start the server** and copy the hash it logs on startup:
 
-   ```bash
-   cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- server [bind_addr:port]
-   # WebTransport server certificate hash (sha-256): <64 hex characters>
+   ```text
+   WebTransport server certificate hash (sha-256): <64 hex characters>
    ```
 
-2. **Paste it** into `SERVER_CERT_HASH_HEX` in `examples/shooter_mp/src/preset.rs`, replacing the `"SERVER_CERT_HASH_HEX"` placeholder. If the server binds to anything other than `127.0.0.1:5000`, also update `SERVER_ADDR` in the same file — the browser client has no argv, so the address is fixed at build time.
+2. **Give it to the client**, as the 32 bytes the hex spells:
+
+   ```rust
+   let net: NetConfig = NetConfig::client(address).with_server_cert_hash(hash);
+   ```
 
 3. **Run the client:**
 
    ```bash
-   cargo run --release --manifest-path examples/shooter_mp/Cargo.toml --target wasm32-unknown-unknown
+   cargo run --release --target wasm32-unknown-unknown
    ```
 
-> Restart the server and the pinned hash goes stale — a fresh self-signed certificate is generated each run, so re-copy it and rebuild the client. Connecting to a CA-trusted `server_name` deployment needs no pinning: leave `SERVER_CERT_HASH_HEX` empty. The Android and iOS clients have no argv either, and take the address and the hash from the same file.
+A browser has no command line, so a build either fixes the address and the hash in its code or reads them from the page's link with `launch_parameter`, as in [Inviting players from a browser](#inviting-players-from-a-browser). The `shooter_mp` example fixes them: paste the hash into `SERVER_CERT_HASH_HEX` in its `src/preset.rs`, change `SERVER_ADDR` there if the server is not on `127.0.0.1:5000`, and run it with `--manifest-path examples/shooter_mp/Cargo.toml`. Its Android and iOS clients take both from the same file.
+
+> Restart the server and the pinned hash goes stale — a fresh self-signed certificate is generated each run, so the client needs the new one. Connecting to a CA-trusted `server_name` deployment needs no pinning.

@@ -1,0 +1,44 @@
+name: Version & Changelog
+
+on:
+  pull_request:
+    branches: ['main', 'develop', 'dev-*']
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check Version & Changelog
+    runs-on: ubuntu-latest
+
+    steps:
+      # A pull request checks out its merge commit; depth 2 brings the base it is compared to
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Test the Check
+        run: .github/scripts/test-check-version.sh
+
+      - name: Check Pull Request
+        if: github.event_name == 'pull_request'
+        run: .github/scripts/check-version.sh pr HEAD^1 "$BASE_BRANCH" "$HEAD_BRANCH"
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          SKIP_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'skip-changelog') }}
+
+      - name: Check Tag
+        if: github.event_name == 'push'
+        run: .github/scripts/check-version.sh tag "$TAG"
+        env:
+          TAG: ${{ github.ref_name }}

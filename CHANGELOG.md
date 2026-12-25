@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Examples:** the full game that lives in its own repository. `examples/` now holds only small demos of the engine's features.
 
+### Fixed
+
+- **Workspace:** the crates carry the version of the release they belong to; those of 0.7.0 still said 0.6.0, in profiling reports too. `Cargo.toml` is now the only place that states it, and the outdated `VERSION` file is gone.
+
 ## [0.7.0]
 
 ### Added

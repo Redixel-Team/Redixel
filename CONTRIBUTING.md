@@ -151,6 +151,7 @@ All changes must go through a Pull Request (PR).
   - A breaking change goes under **Changed** and ends with who it breaks (`Breaking for out-of-tree implementors.`).
   - A fix states the symptom users saw and what happens now, not the investigation.
   - Group related items as sub-bullets instead of one long sentence.
+- **CI check:** a PR that changes `crates/` or `tools/` without changing `CHANGELOG.md` fails. If the change means nothing to users, such as a refactor or a test, add the `skip-changelog` label to the PR.
 
 ### 4\. Examples
 
@@ -161,7 +162,21 @@ All changes must go through a Pull Request (PR).
 
 A full game lives in its own repository, even when it uses the engine.
 
-### 5\. Pull Request (PR) Process
+### 5\. Version & Releases
+
+- **Source:** `version` under `[workspace.package]` in the root `Cargo.toml` is the engine's only version number. Do not write it anywhere else.
+- **Starting a version:** a branch `dev-X.Y.Z` needs that version set to `X.Y.Z` and a `## [X.Y.Z]` section in `CHANGELOG.md`. CI requires both in every PR into the branch, and in the PR that takes it to `develop` or `main`.
+- **Lockfiles:** after changing the version, run `cargo metadata --format-version 1 > /dev/null` in the root and in each `examples/<name>`, and commit the updated `Cargo.lock` files.
+- **Tagging:** a tag `vX.Y.Z` must match the version in `Cargo.toml`, and its `CHANGELOG.md` section must have at least one entry. CI fails on the tag otherwise.
+
+To run the same checks locally:
+
+```sh
+.github/scripts/check-version.sh pr origin/dev-X.Y.Z dev-X.Y.Z my-branch
+.github/scripts/check-version.sh tag vX.Y.Z
+```
+
+### 6\. Pull Request (PR) Process
 
 1.  Push your feature branch to the repository.
 2.  Open a Pull Request targeting the relevant version branch (e.g., `dev-0.6.0`).
@@ -170,6 +185,7 @@ A full game lives in its own repository, even when it uses the engine.
     - Linter (`cargo clippy -- -D warnings` - no warnings allowed)
     - Tests (`cargo test`, with and without the `net` feature)
     - Build (`cargo build`, plus `cargo apk build` for Android)
+    - Version and changelog (`.github/scripts/check-version.sh`)
 4.  **Code Review:** Request a review from a team member. You cannot merge your own code.
 5.  Once approved and the pipeline is green, the PR can be merged.
 

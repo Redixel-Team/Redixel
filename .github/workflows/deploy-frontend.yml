@@ -14,6 +14,11 @@ jobs:
       - name: Checkout Engine Code
         uses: actions/checkout@v4
 
+      - name: Install Linux Audio Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev
+
       - name: Setup Rust
         run: rustup target add wasm32-unknown-unknown
 
@@ -36,6 +41,18 @@ jobs:
       - name: Generate Manifest JSON
         run: cargo run -p builder --release
 
+      # rustdoc only links to a crate whose directory exists; one job at a time, since cargo deletes each one to rebuild it
+      - name: Build API Reference
+        run: |
+          rm -rf target/doc
+          for CRATE_PATH in crates/*; do
+            mkdir -p "target/doc/$(basename "$CRATE_PATH" | tr - _)"
+          done
+
+          cargo doc -j1 --no-deps -p 'redixel*' --all-features
+          rm -f target/doc/.lock
+          echo '<!DOCTYPE html><title>Redixel API</title><meta http-equiv="refresh" content="0; url=/api/redixel/index.html">' > target/doc/index.html
+
       - name: Checkout Frontend Repository
         uses: actions/checkout@v4
         with:
@@ -49,13 +66,16 @@ jobs:
           cp -r dist/* frontend-repo/public/static/
 
           find frontend-repo/public/static -name ".gitignore" -type f -delete
+
+          rm -rf frontend-repo/public/api
+          cp -r target/doc frontend-repo/public/api
           cd frontend-repo
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           if [ -n "$(git status --porcelain)" ]; then
-            git add public/static/
-            git commit -m "chore(engine): sync WASM artifacts and games manifest"
+            git add public/static/ public/api/
+            git commit -m "chore(engine): sync WASM artifacts, games manifest and API reference"
             git push origin main
           fi

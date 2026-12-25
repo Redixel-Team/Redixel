@@ -153,7 +153,16 @@ All changes must go through a Pull Request (PR).
   - Group related items as sub-bullets instead of one long sentence.
 - **CI check:** a PR that changes `crates/` or `tools/` without changing `CHANGELOG.md` fails. If the change means nothing to users, such as a refactor or a test, add the `skip-changelog` label to the PR.
 
-### 4\. Version & Releases
+### 4\. Examples
+
+`examples/` is for demos, not for games. A new example must:
+
+- Be small and show specific features of the engine.
+- Have its code and assets under the engine's Apache License 2.0. The one exception is a third-party font whose license allows redistribution, bundled with its license file next to it.
+
+A full game lives in its own repository, even when it uses the engine.
+
+### 5\. Version & Releases
 
 - **Source:** `version` under `[workspace.package]` in the root `Cargo.toml` is the engine's only version number. Do not write it anywhere else.
 - **Starting a version:** a branch `dev-X.Y.Z` needs that version set to `X.Y.Z` and a `## [X.Y.Z]` section in `CHANGELOG.md`. CI requires both in every PR into the branch, and in the PR that takes it to `develop` or `main`.
@@ -167,7 +176,7 @@ To run the same checks locally:
 .github/scripts/check-version.sh tag vX.Y.Z
 ```
 
-### 5\. Pull Request (PR) Process
+### 6\. Pull Request (PR) Process
 
 1.  Push your feature branch to the repository.
 2.  Open a Pull Request targeting the relevant version branch (e.g., `dev-0.6.0`).

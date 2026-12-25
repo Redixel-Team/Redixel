@@ -15,8 +15,8 @@ publish = false
 
 [package.metadata.game]
 title = "Sprite"
-description = "A texture pipeline test: a PNG-mapped crate spinning head-on, its faces UV-mapped and resolved by the depth buffer."
-tags = ["3D", "Rendering", "Textures"]
+description = "Tinted 2D sprites, one animated from a spritesheet, drawn over a textured crate spinning in experimental 3D."
+tags = ["2D", "3D", "Textures"]
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]

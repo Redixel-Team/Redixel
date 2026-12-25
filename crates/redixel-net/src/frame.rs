@@ -37,8 +37,8 @@ pub(crate) fn payload_len(header: [u8; 4], limit: usize) -> Result<usize, FrameT
 /// sent immediately after a client's hello — into the assigned id and the
 /// server's authoritative tickrate. Pure and platform-agnostic so every
 /// backend (native, wasm) shares one parser for the wire format. `None` if
-/// `bytes` is too short to contain both fields, or the tickrate isn't finite
-/// and positive (a malformed or hostile server must not be able to wedge the
+/// `bytes` is too short to contain both fields, or the tickrate or its step isn't
+/// finite and positive (a malformed or hostile server must not be able to wedge the
 /// fixed-update loop with a non-positive or NaN/infinite step).
 pub(crate) fn parse_welcome(bytes: &[u8]) -> Option<(ClientId, f64)> {
     let id: ClientId = bytes
@@ -50,7 +50,8 @@ pub(crate) fn parse_welcome(bytes: &[u8]) -> Option<(ClientId, f64)> {
         .get(8..16)
         .and_then(|b: &[u8]| b.try_into().ok())
         .map(f64::from_le_bytes)?;
-    (tickrate.is_finite() && tickrate > 0.0).then_some((id, tickrate))
+    // The step of a subnormal tickrate overflows to infinity
+    (tickrate.is_finite() && tickrate > 0.0 && (1.0 / tickrate).is_finite()).then_some((id, tickrate))
 }
 
 #[cfg(test)]
@@ -90,6 +91,14 @@ mod tests {
         let mut bytes: Vec<u8> = Vec::new();
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&0.0f64.to_le_bytes());
+        assert_eq!(parse_welcome(&bytes), None);
+    }
+
+    #[test]
+    fn parse_welcome_rejects_a_tickrate_too_small_to_have_a_finite_step() {
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&1e-309f64.to_le_bytes());
         assert_eq!(parse_welcome(&bytes), None);
     }
 }

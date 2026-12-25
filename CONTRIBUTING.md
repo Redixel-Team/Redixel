@@ -152,7 +152,16 @@ All changes must go through a Pull Request (PR).
   - A fix states the symptom users saw and what happens now, not the investigation.
   - Group related items as sub-bullets instead of one long sentence.
 
-### 4\. Pull Request (PR) Process
+### 4\. Examples
+
+`examples/` is for demos, not for games. A new example must:
+
+- Be small and show specific features of the engine.
+- Have its code and assets under the engine's Apache License 2.0. The one exception is a third-party font whose license allows redistribution, bundled with its license file next to it.
+
+A full game lives in its own repository, even when it uses the engine.
+
+### 5\. Pull Request (PR) Process
 
 1.  Push your feature branch to the repository.
 2.  Open a Pull Request targeting the relevant version branch (e.g., `dev-0.6.0`).

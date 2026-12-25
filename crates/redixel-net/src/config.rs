@@ -40,11 +40,41 @@ pub enum CertSource {
     },
 }
 
+/// What a server lets a single peer cost it, so that one that stops reading or
+/// floods it hurts nobody else. Clients ignore these.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerLimits {
+    /// Most bytes of outgoing messages held in memory for one peer, QUIC's own
+    /// send buffers included (a quarter of it). Unreliable messages that do not fit
+    /// are dropped. A **reliable** one that does not fit disconnects the peer: it
+    /// stopped reading, or cannot keep up, and a reliable stream cannot skip a
+    /// message.
+    ///
+    /// Keep three quarters of it above the largest reliable burst the game sends,
+    /// such as the state of the world to a player who just joined. Clamped to a
+    /// minimum of 64 KiB. 8 MiB by default.
+    pub send_queue_bytes:  usize,
+    /// Most messages from one peer handed to the game in one tick; the rest wait,
+    /// in order, for the next ones. Clamped to a minimum of 1. 256 by default.
+    pub messages_per_tick: usize,
+}
+
+impl Default for PeerLimits {
+    fn default() -> Self {
+        Self {
+            send_queue_bytes:  8 * 1024 * 1024,
+            messages_per_tick: 256,
+        }
+    }
+}
+
 /// Declarative networking configuration consumed by [`build`].
 ///
 /// - `max_clients` (server only): peers admitted simultaneously. Further
 ///   sessions are turned away during the handshake, before the game ever sees
 ///   them. Clamped to a minimum of 1.
+/// - `peer_limits` (server only): the memory and tick time each of those peers
+///   may take up. See [`PeerLimits`].
 /// - `protocol_id`: rejects a peer whose id differs, closing the connection
 ///   during the handshake. Both sides must agree — bump it per game (and per
 ///   wire-format change) so mismatched builds fail loudly instead of exchanging
@@ -60,6 +90,7 @@ pub enum CertSource {
 pub struct NetConfig {
     pub mode:             NetMode,
     pub max_clients:      usize,
+    pub peer_limits:      PeerLimits,
     pub protocol_id:      u64,
     pub cert:             CertSource,
     pub server_name:      Option<String>,
@@ -72,6 +103,7 @@ impl NetConfig {
         Self {
             mode:             NetMode::Server { bind },
             max_clients:      64,
+            peer_limits:      PeerLimits::default(),
             protocol_id:      DEFAULT_PROTOCOL_ID,
             cert:             CertSource::default(),
             server_name:      None,
@@ -84,6 +116,7 @@ impl NetConfig {
         Self {
             mode:             NetMode::Client { connect },
             max_clients:      1,
+            peer_limits:      PeerLimits::default(),
             protocol_id:      DEFAULT_PROTOCOL_ID,
             cert:             CertSource::default(),
             server_name:      None,

@@ -14,10 +14,14 @@ use bytes::Bytes;
 use redixel_core::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID};
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    sync::{
+        Semaphore,
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    },
 };
 use wtransport::{
     ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt,
+    config::QuicTransportConfig,
     datagram::Datagram,
     endpoint::{IncomingSession, SessionRequest, endpoint_side},
     error::StreamWriteError,
@@ -29,9 +33,10 @@ use wtransport::{
 };
 
 use crate::{
-    config::{CertSource, HANDSHAKE_TIMEOUT, NetConfig, NetMode},
+    config::{CertSource, HANDSHAKE_TIMEOUT, NetConfig, NetMode, PeerLimits},
     frame::parse_welcome,
     inbound::{Inbound, InboundQueue},
+    peer_queue::{ByteQueue, InboundPeer, Queued},
     seq,
 };
 
@@ -51,6 +56,14 @@ const WELCOME_LEN: usize = 16;
 
 /// QUIC application error code sent when a peer fails the protocol handshake.
 const PROTOCOL_MISMATCH_CODE: u32 = 1;
+
+/// QUIC application error code sent to a peer disconnected for not keeping up
+/// with the reliable messages sent to it.
+const TOO_SLOW_CODE: u32 = 2;
+
+/// Least memory a peer's send queue may be configured to, below which QUIC's
+/// share of it would hold only a handful of packets.
+const MIN_SEND_QUEUE_BYTES: usize = 64 * 1024;
 
 /// Worker threads backing a server's transport runtime.
 ///
@@ -112,11 +125,11 @@ async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
 
 /// Spawns the reliable writer and the reliable/datagram readers for one
 /// connection, tagging inbound messages with `msg_client`.
-fn spawn_connection_tasks(
+fn spawn_connection_tasks<P: AsRef<[u8]> + Send + Sync + 'static>(
     conn: Arc<Connection>,
     send: SendStream,
     recv: RecvStream,
-    reliable_rx: UnboundedReceiver<Bytes>,
+    reliable_rx: UnboundedReceiver<P>,
     msg_client: ClientId,
     inbound_tx: UnboundedSender<InboundEvent>,
 ) {
@@ -125,18 +138,26 @@ fn spawn_connection_tasks(
     tokio::spawn(datagram_reader(conn, msg_client, inbound_tx));
 }
 
+/// Whether a reliable message fits in one frame, reporting it if not.
+fn fits_frame(payload: &[u8]) -> bool {
+    let fits: bool = payload.len() <= MAX_FRAME_LEN;
+    if !fits {
+        log::error!(
+            "Dropping a {}-byte reliable message over the {MAX_FRAME_LEN}-byte frame limit.",
+            payload.len()
+        );
+    }
+    fits
+}
+
 /// Drains the reliable-send channel onto the connection's stream.
-async fn reliable_writer(mut send: SendStream, mut rx: UnboundedReceiver<Bytes>) {
+async fn reliable_writer<P: AsRef<[u8]>>(mut send: SendStream, mut rx: UnboundedReceiver<P>) {
     while let Some(payload) = rx.recv().await {
-        if payload.len() > MAX_FRAME_LEN {
-            log::error!(
-                "Dropping a {}-byte reliable message over the {MAX_FRAME_LEN}-byte frame limit.",
-                payload.len()
-            );
+        if !fits_frame(payload.as_ref()) {
             continue;
         }
 
-        if write_frame(&mut send, &payload).await.is_err() {
+        if write_frame(&mut send, payload.as_ref()).await.is_err() {
             break;
         }
     }
@@ -245,17 +266,16 @@ async fn make_identity(cert: &CertSource) -> io::Result<Identity> {
 
 /// Server-internal control: connection lifecycle events for the dispatcher's peer map.
 ///
-/// Both `Connected` and `Disconnected` are announced to the game from the arms
-/// handling these variants, not from the connection tasks directly, so the two
-/// lifecycle events share one channel and one ordering: a peer's `Ready` is
-/// always sent before its `Closed` (the watcher that could send `Closed` is
-/// spawned only after the `Ready`), so the game sees `Connected` before
-/// `Disconnected`, and never a `Disconnected` for a peer that failed handshake.
+/// A peer's `Ready` is always sent before its `Closed` (the watcher that could
+/// send `Closed` is spawned only after the `Ready`), and only `Ready` hands the
+/// peer's [`InboundPeer`] to the game's side, which announces both `Connected` and
+/// `Disconnected` from it. So the game sees one before the other, each exactly
+/// once, and neither for a peer that failed handshake.
 enum Ctrl {
     Ready {
-        client:      ClientId,
-        conn:        Arc<Connection>,
-        reliable_tx: UnboundedSender<Bytes>,
+        client: ClientId,
+        handle: ConnHandle,
+        peer:   InboundPeer,
     },
     Closed {
         client: ClientId,
@@ -264,10 +284,31 @@ enum Ctrl {
 
 /// A live peer as seen by the server's dispatcher. `send_seq` is per-peer so one
 /// client's targeted traffic never advances another's sequence.
+///
+/// `reliable` is `None` once the peer fell behind and is being disconnected.
+///
+/// `_inbound_tx` keeps the peer's inbound channel open for as long as the peer
+/// holds its slot, so the game hears `Disconnected` only once the slot is free.
 struct ConnHandle {
     conn:        Arc<Connection>,
-    reliable_tx: UnboundedSender<Bytes>,
+    reliable:    Option<ByteQueue<Bytes>>,
     send_seq:    u32,
+    _inbound_tx: UnboundedSender<InboundEvent>,
+}
+
+/// Queues a reliable message for one peer, disconnecting it if it does not fit.
+/// Never waits, so a peer that stopped reading cannot hold up the others.
+fn send_reliable(client: ClientId, handle: &mut ConnHandle, payload: Bytes) {
+    let Some(queue): Option<&ByteQueue<Bytes>> = handle.reliable.as_ref() else {
+        return;
+    };
+
+    let len: usize = payload.len();
+    if queue.try_push(payload, len).is_err() {
+        log::warn!("Disconnecting client {client}: no room in its send queue for a {len}-byte reliable message.");
+        handle.reliable = None;
+        handle.conn.close(VarInt::from_u32(TOO_SLOW_CODE), b"too slow");
+    }
 }
 
 /// Routes one outbound command to the addressed peer(s), reusing `scratch` to
@@ -276,13 +317,13 @@ fn route_outbound(conns: &mut HashMap<ClientId, ConnHandle>, out: Outgoing, scra
     match out.channel {
         NetworkChannel::ReliableOrdered => match out.target {
             Target::One(client) => {
-                if let Some(handle) = conns.get(&client) {
-                    handle.reliable_tx.send(out.payload).ok();
+                if let Some(handle) = conns.get_mut(&client) {
+                    send_reliable(client, handle, out.payload);
                 }
             }
             Target::All => {
-                for handle in conns.values() {
-                    handle.reliable_tx.send(out.payload.clone()).ok();
+                for (client, handle) in conns.iter_mut() {
+                    send_reliable(*client, handle, out.payload.clone());
                 }
             }
         },
@@ -303,14 +344,16 @@ fn route_outbound(conns: &mut HashMap<ClientId, ConnHandle>, out: Outgoing, scra
 
 /// Server event loop: accepts connections up to `max_clients` and dispatches
 /// outbound commands.
+#[allow(clippy::too_many_arguments)]
 async fn run_server(
     endpoint: Endpoint<endpoint_side::Server>,
     tickrate: f64,
     protocol_id: u64,
     max_clients: usize,
+    reliable_bytes: usize,
     handshake_timeout: Duration,
-    inbound_tx: UnboundedSender<InboundEvent>,
-    mut outbound_rx: UnboundedReceiver<Outgoing>,
+    peers_tx: UnboundedSender<InboundPeer>,
+    mut outbound_rx: UnboundedReceiver<Queued<Outgoing>>,
 ) {
     let mut conns: HashMap<ClientId, ConnHandle> = HashMap::new();
     let (ctrl_tx, mut ctrl_rx): (UnboundedSender<Ctrl>, UnboundedReceiver<Ctrl>) = unbounded_channel();
@@ -338,26 +381,22 @@ async fn run_server(
                     id,
                     tickrate,
                     protocol_id,
+                    reliable_bytes,
                     handshake_timeout,
-                    inbound_tx.clone(),
                     ctrl_tx.clone(),
                 ));
             }
             Some(ctrl) = ctrl_rx.recv() => match ctrl {
-                Ctrl::Ready { client, conn, reliable_tx } => {
-                    conns.insert(client, ConnHandle { conn, reliable_tx, send_seq: 0 });
-                    inbound_tx.send(Inbound::Connected(client)).ok();
+                Ctrl::Ready { client, handle, peer } => {
+                    conns.insert(client, handle);
+                    peers_tx.send(peer).ok();
                 }
                 Ctrl::Closed { client } => {
-                    let was_connected: bool = conns.remove(&client).is_some();
                     active = active.saturating_sub(1);
-
-                    if was_connected {
-                        inbound_tx.send(Inbound::Disconnected(client)).ok();
-                    }
+                    conns.remove(&client);
                 }
             },
-            Some(out) = outbound_rx.recv() => route_outbound(&mut conns, out, &mut scratch),
+            Some(out) = outbound_rx.recv() => route_outbound(&mut conns, out.item, &mut scratch),
             else => break,
         }
     }
@@ -454,8 +493,8 @@ async fn handshake_server(
     id: ClientId,
     tickrate: f64,
     protocol_id: u64,
+    reliable_bytes: usize,
     handshake_timeout: Duration,
-    inbound_tx: UnboundedSender<InboundEvent>,
     ctrl_tx: UnboundedSender<Ctrl>,
 ) {
     let established: Option<(Arc<Connection>, SendStream, RecvStream)> =
@@ -472,16 +511,23 @@ async fn handshake_server(
         return;
     };
 
-    let (reliable_tx, reliable_rx): (UnboundedSender<Bytes>, UnboundedReceiver<Bytes>) = unbounded_channel();
+    let (reliable, reliable_rx): (ByteQueue<Bytes>, UnboundedReceiver<Queued<Bytes>>) = ByteQueue::new(reliable_bytes);
+    let (inbound_tx, inbound_rx): (UnboundedSender<InboundEvent>, UnboundedReceiver<InboundEvent>) =
+        unbounded_channel();
     ctrl_tx
         .send(Ctrl::Ready {
             client: id,
-            conn: conn.clone(),
-            reliable_tx,
+            handle: ConnHandle {
+                conn:        conn.clone(),
+                reliable:    Some(reliable),
+                send_seq:    0,
+                _inbound_tx: inbound_tx.clone(),
+            },
+            peer:   InboundPeer::new(id, inbound_rx),
         })
         .ok();
 
-    spawn_connection_tasks(conn.clone(), send, recv, reliable_rx, id, inbound_tx.clone());
+    spawn_connection_tasks(conn.clone(), send, recv, reliable_rx, id, inbound_tx);
 
     tokio::spawn(async move {
         conn.closed().await;
@@ -493,12 +539,14 @@ async fn handshake_server(
 /// via [`wtransport`]. Owns a background tokio runtime bridging its async API
 /// to the engine's synchronous [`redixel_core::NetworkManager`].
 pub struct WebTransportServer {
-    _runtime:    Runtime,
-    local_addr:  SocketAddr,
-    cert_hash:   Option<[u8; 32]>,
-    inbound_rx:  UnboundedReceiver<InboundEvent>,
-    outbound_tx: UnboundedSender<Outgoing>,
-    queue:       InboundQueue<Vec<u8>>,
+    runtime:           Runtime,
+    local_addr:        SocketAddr,
+    cert_hash:         Option<[u8; 32]>,
+    new_peers_rx:      UnboundedReceiver<InboundPeer>,
+    peers:             Vec<InboundPeer>,
+    messages_per_tick: usize,
+    outbound:          ByteQueue<Outgoing>,
+    queue:             InboundQueue<Vec<u8>>,
 }
 
 impl WebTransportServer {
@@ -510,6 +558,9 @@ impl WebTransportServer {
     /// frame, or the connection is closed before it is ever announced to the
     /// game. At most `max_clients` peers are admitted; further sessions are
     /// turned away with an HTTP 429.
+    ///
+    /// Peers get the default [`PeerLimits`]; [`try_build`] takes others from
+    /// [`NetConfig::peer_limits`].
     pub fn new(
         bind: SocketAddr,
         cert: &CertSource,
@@ -517,26 +568,37 @@ impl WebTransportServer {
         protocol_id: u64,
         max_clients: usize,
     ) -> io::Result<Self> {
-        Self::with_handshake_timeout(bind, cert, tickrate, protocol_id, max_clients, HANDSHAKE_TIMEOUT)
+        let limits: PeerLimits = PeerLimits::default();
+        Self::with_limits(bind, cert, tickrate, protocol_id, max_clients, limits, HANDSHAKE_TIMEOUT)
     }
 
-    /// [`new`](Self::new) with an explicit handshake timeout, so tests can drive
-    /// the slot-reclaim path in milliseconds instead of the production 10 s.
-    fn with_handshake_timeout(
+    /// [`new`](Self::new) with explicit limits, and an explicit handshake timeout,
+    /// so tests can drive the slot-reclaim path in milliseconds instead of the
+    /// production 10 s.
+    fn with_limits(
         bind: SocketAddr,
         cert: &CertSource,
         tickrate: f64,
         protocol_id: u64,
         max_clients: usize,
+        limits: PeerLimits,
         handshake_timeout: Duration,
     ) -> io::Result<Self> {
         let runtime: Runtime = Builder::new_multi_thread()
             .worker_threads(SERVER_WORKER_THREADS)
             .enable_all()
             .build()?;
-        let (inbound_tx, inbound_rx): (UnboundedSender<InboundEvent>, UnboundedReceiver<InboundEvent>) =
+        let (peers_tx, new_peers_rx): (UnboundedSender<InboundPeer>, UnboundedReceiver<InboundPeer>) =
             unbounded_channel();
-        let (outbound_tx, outbound_rx): (UnboundedSender<Outgoing>, UnboundedReceiver<Outgoing>) = unbounded_channel();
+
+        let send_queue_bytes: usize = limits
+            .send_queue_bytes
+            .clamp(MIN_SEND_QUEUE_BYTES, Semaphore::MAX_PERMITS);
+        // One eighth for QUIC's stream buffer and one for its datagram buffer,
+        // which drops its oldest datagrams by itself when full.
+        let quic_buffer: usize = send_queue_bytes / 8;
+        let (outbound, outbound_rx): (ByteQueue<Outgoing>, UnboundedReceiver<Queued<Outgoing>>) =
+            ByteQueue::new(send_queue_bytes);
 
         let cert: CertSource = cert.clone();
         let (endpoint, cert_hash): (Endpoint<endpoint_side::Server>, Option<[u8; 32]>) =
@@ -551,10 +613,16 @@ impl WebTransportServer {
                     CertSource::Pem { .. } => None,
                 };
 
-                let config: ServerConfig = ServerConfig::builder()
+                let mut transport: QuicTransportConfig = QuicTransportConfig::default();
+                transport
+                    .send_window(quic_buffer as u64)
+                    .datagram_send_buffer_size(quic_buffer);
+
+                let mut config: ServerConfig = ServerConfig::builder()
                     .with_bind_address(bind)
                     .with_identity(identity)
                     .build();
+                config.quic_config_mut().transport_config(Arc::new(transport));
 
                 io::Result::Ok((Endpoint::server(config)?, cert_hash))
             })?;
@@ -565,17 +633,20 @@ impl WebTransportServer {
             tickrate,
             protocol_id,
             max_clients.max(1),
+            send_queue_bytes - 2 * quic_buffer,
             handshake_timeout,
-            inbound_tx,
+            peers_tx,
             outbound_rx,
         ));
 
         Ok(Self {
-            _runtime: runtime,
+            runtime,
             local_addr,
             cert_hash,
-            inbound_rx,
-            outbound_tx,
+            new_peers_rx,
+            peers: Vec::new(),
+            messages_per_tick: limits.messages_per_tick.max(1),
+            outbound,
             queue: InboundQueue::new(),
         })
     }
@@ -591,6 +662,29 @@ impl WebTransportServer {
     pub fn cert_hash(&self) -> Option<[u8; 32]> {
         self.cert_hash
     }
+
+    /// Hands a message to the dispatcher. It never waits for a peer, so this
+    /// queue only fills when the transport's threads lag behind the game: an
+    /// unreliable message is then dropped, and a reliable one, which cannot be
+    /// blamed on any peer, waits for room.
+    fn dispatch(&self, target: Target, channel: NetworkChannel, payload: &[u8]) {
+        let reliable: bool = channel == NetworkChannel::ReliableOrdered;
+        if reliable && !fits_frame(payload) {
+            return;
+        }
+
+        let out: Outgoing = Outgoing {
+            target,
+            channel,
+            payload: Bytes::copy_from_slice(payload),
+        };
+
+        if let Err(out) = self.outbound.try_push(out, payload.len())
+            && reliable
+        {
+            self.runtime.block_on(self.outbound.push(out, payload.len()));
+        }
+    }
 }
 
 impl NetworkManager for WebTransportServer {
@@ -599,23 +693,11 @@ impl NetworkManager for WebTransportServer {
     }
 
     fn send(&mut self, client: ClientId, channel: NetworkChannel, payload: &[u8]) {
-        self.outbound_tx
-            .send(Outgoing {
-                target: Target::One(client),
-                channel,
-                payload: Bytes::copy_from_slice(payload),
-            })
-            .ok();
+        self.dispatch(Target::One(client), channel, payload);
     }
 
     fn broadcast(&mut self, channel: NetworkChannel, payload: &[u8]) {
-        self.outbound_tx
-            .send(Outgoing {
-                target: Target::All,
-                channel,
-                payload: Bytes::copy_from_slice(payload),
-            })
-            .ok();
+        self.dispatch(Target::All, channel, payload);
     }
 
     fn is_server(&self) -> bool {
@@ -636,9 +718,12 @@ impl NetworkManager for WebTransportServer {
 
     fn update(&mut self) {
         self.queue.reset();
-        while let Ok(msg) = self.inbound_rx.try_recv() {
-            self.queue.push(msg);
+        while let Ok(peer) = self.new_peers_rx.try_recv() {
+            self.peers.push(peer);
         }
+
+        self.peers
+            .retain_mut(|peer: &mut InboundPeer| peer.drain(self.messages_per_tick, &mut self.queue));
     }
 
     fn flush(&mut self) {}
@@ -949,8 +1034,15 @@ fn to_hex(bytes: &[u8]) -> String {
 pub fn try_build(config: &NetConfig, tickrate: f64) -> io::Result<Box<dyn NetworkManager>> {
     match &config.mode {
         NetMode::Server { bind } => {
-            let server: WebTransportServer =
-                WebTransportServer::new(*bind, &config.cert, tickrate, config.protocol_id, config.max_clients)?;
+            let server: WebTransportServer = WebTransportServer::with_limits(
+                *bind,
+                &config.cert,
+                tickrate,
+                config.protocol_id,
+                config.max_clients,
+                config.peer_limits,
+                HANDSHAKE_TIMEOUT,
+            )?;
             log::info!(
                 "WebTransport server listening on {} (max {} clients).",
                 server.local_addr(),
@@ -979,19 +1071,21 @@ mod tests {
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
+            mpsc::{Receiver, Sender, channel},
         },
         thread::sleep,
         time::{Duration, Instant},
     };
 
-    use redixel_core::{NetworkChannel, NetworkEvent, NetworkManager, SERVER_ID};
+    use redixel_core::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, SERVER_ID};
     use wtransport::{
         ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig,
+        config::QuicTransportConfig,
         endpoint::{IncomingSession, endpoint_side},
     };
 
-    use super::{WebTransportClient, WebTransportServer, try_build};
-    use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, build};
+    use super::{MIN_SEND_QUEUE_BYTES, WebTransportClient, WebTransportServer, read_frame, try_build, write_frame};
+    use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, PeerLimits, build};
 
     const SETTLE_BUDGET: Duration = Duration::from_secs(HANDSHAKE_TIMEOUT.as_secs() * 3);
     const REJECT_BUDGET: Duration = Duration::from_secs(3);
@@ -1172,10 +1266,16 @@ mod tests {
 
         let (endpoint, connection, streams): (Endpoint<endpoint_side::Client>, Connection, (SendStream, RecvStream)) =
             runtime.block_on(async move {
-                let config: ClientConfig = ClientConfig::builder()
+                // A window far past any limit under test, as a hostile peer would announce.
+                let mut transport: QuicTransportConfig = QuicTransportConfig::default();
+                transport.stream_receive_window((64u32 * 1024 * 1024).into());
+
+                let mut config: ClientConfig = ClientConfig::builder()
                     .with_bind_default()
                     .with_no_cert_validation()
                     .build();
+                config.quic_config_mut().transport_config(Arc::new(transport));
+
                 let endpoint: Endpoint<endpoint_side::Client> = Endpoint::client(config).expect("stall endpoint");
                 let connection: Connection = endpoint
                     .connect(format!("https://{addr}"))
@@ -1204,12 +1304,13 @@ mod tests {
     fn stalled_handshake_frees_its_slot_after_the_timeout() {
         let handshake_timeout: Duration = Duration::from_millis(500);
         let bind: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
-        let mut server: WebTransportServer = WebTransportServer::with_handshake_timeout(
+        let mut server: WebTransportServer = WebTransportServer::with_limits(
             bind,
             &CertSource::SelfSigned,
             60.0,
             DEFAULT_PROTOCOL_ID,
             1,
+            PeerLimits::default(),
             handshake_timeout,
         )
         .expect("server binds");
@@ -1230,6 +1331,161 @@ mod tests {
         assert!(connected, "the slot was never reclaimed after the stalled handshake timed out");
 
         drop(stalled);
+    }
+
+    fn server_with_limits(max_clients: usize, limits: PeerLimits) -> WebTransportServer {
+        let bind: SocketAddr = "127.0.0.1:0".parse().expect("valid address");
+        WebTransportServer::with_limits(
+            bind,
+            &CertSource::SelfSigned,
+            60.0,
+            DEFAULT_PROTOCOL_ID,
+            max_clients,
+            limits,
+            HANDSHAKE_TIMEOUT,
+        )
+        .expect("server binds")
+    }
+
+    /// A peer that joins and then goes silent, not even acknowledging what it is
+    /// sent, until the returned sender is dropped.
+    fn connect_and_freeze(addr: SocketAddr) -> (StalledPeer, ClientId, Sender<()>) {
+        let mut peer: StalledPeer = stall_handshake(addr);
+        let (send, recv): (&mut SendStream, &mut RecvStream) = (&mut peer.streams.0, &mut peer.streams.1);
+
+        let welcome: Vec<u8> = peer.runtime.block_on(async move {
+            write_frame(send, &DEFAULT_PROTOCOL_ID.to_le_bytes())
+                .await
+                .expect("hello is sent");
+            read_frame(recv).await.expect("server welcomes the peer")
+        });
+
+        let id: ClientId = ClientId::from_le_bytes(welcome[..8].try_into().expect("welcome starts with the id"));
+        let (thaw, frozen): (Sender<()>, Receiver<()>) = channel();
+        peer.runtime.spawn(async move { frozen.recv().is_ok() });
+        (peer, id, thaw)
+    }
+
+    fn collect_lost(server: &mut WebTransportServer, lost: &mut Vec<ClientId>) {
+        while let Some(event) = server.poll() {
+            if let NetworkEvent::Disconnected(id) = event {
+                lost.push(id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_peer_that_never_reads_is_dropped_and_frees_its_slot() {
+        const MESSAGE_LEN: usize = 64 * 1024;
+        const MESSAGES: u8 = 16;
+
+        let limits: PeerLimits = PeerLimits {
+            send_queue_bytes: 4 * MESSAGE_LEN,
+            ..PeerLimits::default()
+        };
+        let mut server: WebTransportServer = server_with_limits(2, limits);
+        let addr: SocketAddr = server.local_addr();
+        let (_stalled, stalled_id, _thaw): (StalledPeer, ClientId, Sender<()>) = connect_and_freeze(addr);
+        let mut healthy: WebTransportClient =
+            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+
+        let mut lost: Vec<ClientId> = Vec::new();
+        let mut connected: usize = 0;
+        assert!(
+            pump(&mut server, &mut healthy, SETTLE_BUDGET, |s, c| {
+                while let Some(event) = s.poll() {
+                    connected += usize::from(matches!(event, NetworkEvent::Connected(..)));
+                }
+                connected == 2 && c.is_connected()
+            }),
+            "both peers must connect"
+        );
+
+        // One at a time, each once the healthy peer has the one before, so that only
+        // the stalled peer's queue can grow. Together they are four times the limit.
+        for number in 0..MESSAGES {
+            server.broadcast(NetworkChannel::ReliableOrdered, &[number; MESSAGE_LEN]);
+
+            let delivered: bool = pump(&mut server, &mut healthy, SETTLE_BUDGET, |s, c| {
+                collect_lost(s, &mut lost);
+
+                let mut delivered: bool = false;
+                while let Some(event) = c.poll() {
+                    if let NetworkEvent::Message(_, _, payload) = event {
+                        assert_eq!(payload, [number; MESSAGE_LEN]);
+                        delivered = true;
+                    }
+                }
+                delivered
+            });
+            assert!(delivered, "the stalled peer held up message {number} to the healthy one");
+        }
+
+        // Well before QUIC's own 30-second idle timeout, which would drop it anyway.
+        pump(&mut server, &mut healthy, HANDSHAKE_TIMEOUT, |s, _c| {
+            collect_lost(s, &mut lost);
+            !lost.is_empty()
+        });
+        assert_eq!(lost, [stalled_id], "the stalled peer is over its limit and must be dropped");
+
+        let mut next: WebTransportClient =
+            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        assert!(
+            pump(&mut server, &mut next, SETTLE_BUDGET, |s, c| {
+                collect_lost(s, &mut lost);
+                c.is_connected()
+            }),
+            "the dropped peer's slot was never freed"
+        );
+        assert_eq!(lost, [stalled_id], "only the stalled peer is dropped, and reported once");
+    }
+
+    #[test]
+    fn a_reliable_message_larger_than_the_outbound_queue_does_not_hang_the_game() {
+        let limits: PeerLimits = PeerLimits {
+            send_queue_bytes: 0,
+            ..PeerLimits::default()
+        };
+        let mut server: WebTransportServer = server_with_limits(1, limits);
+        let payload: Vec<u8> = vec![0; MIN_SEND_QUEUE_BYTES * 4];
+
+        for _ in 0..8 {
+            server.broadcast(NetworkChannel::ReliableOrdered, &payload);
+        }
+    }
+
+    #[test]
+    fn a_flooding_client_gets_its_budget_each_tick_and_loses_nothing() {
+        const BUDGET: usize = 10;
+        const FLOOD: u32 = 500;
+
+        let limits: PeerLimits = PeerLimits {
+            messages_per_tick: BUDGET,
+            ..PeerLimits::default()
+        };
+        let mut server: WebTransportServer = server_with_limits(2, limits);
+        let addr: SocketAddr = server.local_addr();
+        let mut flooder: WebTransportClient =
+            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        assert!(pump(&mut server, &mut flooder, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        for number in 0..FLOOD {
+            flooder.send(SERVER_ID, NetworkChannel::ReliableOrdered, &number.to_le_bytes());
+        }
+
+        let mut received: Vec<u32> = Vec::new();
+        pump(&mut server, &mut flooder, SETTLE_BUDGET, |s, _c| {
+            let before: usize = received.len();
+            while let Some(event) = s.poll() {
+                if let NetworkEvent::Message(_, _, payload) = event {
+                    received.push(u32::from_le_bytes(payload.try_into().expect("four bytes")));
+                }
+            }
+            assert!(received.len() - before <= BUDGET, "one tick took more than the budget");
+            received.len() == FLOOD as usize
+        });
+
+        assert!(received.iter().copied().eq(0..FLOOD), "{received:?}");
     }
 
     struct MuteServer {

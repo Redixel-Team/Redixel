@@ -15,7 +15,7 @@ redixel-core = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wtransport = { workspace = true, features = ["dangerous-configuration"] }
+wtransport = { workspace = true, features = ["dangerous-configuration", "quinn"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "net"] }
 bytes = { workspace = true }
 

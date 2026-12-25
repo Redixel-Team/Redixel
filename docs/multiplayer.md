@@ -28,6 +28,24 @@ match try_build(&NetConfig::server("0.0.0.0:5000".parse().unwrap()), tickrate) {
 
 The hosting game is the server: it owns the simulation and plays its own character straight from it, with no connection to itself. Other players join with `NetConfig::client`. `ctx.set_network(Box::new(NoOpNetwork))` leaves the match, dropping every connection. A browser can join but never host: `try_build` reports that instead of falling back to `NoOpNetwork`.
 
+### Limits per player
+
+A server bounds what each connected peer can cost it, so that one that stops reading or floods it does not slow down or crash the match for the others. The limits are in `NetConfig::peer_limits`, and only servers use them:
+
+```rust
+let mut config: NetConfig = NetConfig::server("0.0.0.0:5000".parse().unwrap());
+config.peer_limits.messages_per_tick = 64;
+```
+
+| Limit               | Default | What it bounds                                                                       | When it is reached                                                                                          |
+| ------------------- | ------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `send_queue_bytes`  | 8 MiB   | Memory held by the messages waiting to reach one peer, QUIC's send buffers included. | Unreliable messages are dropped. A reliable one disconnects the peer, and the game gets its `Disconnected`. |
+| `messages_per_tick` | 256     | Messages from one peer the game receives in one tick.                                | The rest arrive in the next ticks, in order. Other peers still get their own full share of every tick.      |
+
+- A quarter of `send_queue_bytes` is QUIC's own buffers. Keep the other three quarters above the largest burst of reliable messages the game sends at once, such as the state of the world to a player who just joined, or that player is disconnected. The minimum is 64 KiB.
+- For the whole server, count on up to `send_queue_bytes` for each of the `max_clients` peers, plus once more for the messages the game has just sent.
+- When a peer leaves with more than one tick's worth of messages still waiting, the game receives one last share and then `Disconnected`; the rest is discarded.
+
 ### Inviting players from a browser
 
 A browser can join a game hosting from its menus too, given the hash of that game's certificate. `ctx.network().certificate_hash()` has it while hosting; it changes every time hosting starts. Put it in a link to the page the game runs on, with the address to join, and read both back on the browser's side with `launch_parameter`:

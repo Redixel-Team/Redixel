@@ -7,12 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.8.0]
 
+### Added
+
+- **Net:** `NetConfig::peer_limits`, a `PeerLimits` with the memory a server holds for messages waiting to reach one peer (`send_queue_bytes`, 8 MiB by default) and the messages from one peer it hands to the game each tick (`messages_per_tick`, 256 by default). See `docs/multiplayer.md`.
+
+### Changed
+
+- **Net:** `NetConfig` gains the public `peer_limits` field. Breaking for code that builds it with a struct literal instead of `server`/`client`.
+- **Net:** a server disconnects a peer whose queue has no room for a reliable message, instead of queueing them without end. Raise `send_queue_bytes` if your game sends several megabytes at once.
+
 ### Removed
 
 - **Examples:** the full game that lives in its own repository. `examples/` now holds only small demos of the engine's features.
 
 ### Fixed
 
+- **Net:** a client that stops reading no longer grows a server's memory without limit, and one that floods it with messages no longer lengthens every player's tick.
 - **Workspace:** the crates carry the version of the release they belong to; those of 0.7.0 still said 0.6.0, in profiling reports too. `Cargo.toml` is now the only place that states it, and the outdated `VERSION` file is gone.
 
 ## [0.7.0]

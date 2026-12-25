@@ -69,7 +69,7 @@ pub mod __private {
 /// # Short form
 ///
 /// ```rust,ignore
-/// redixel::entry_point!(Pong::new());
+/// redixel::entry_point!(MyGame::new());
 /// ```
 ///
 /// # Named form
@@ -81,7 +81,7 @@ pub mod __private {
 ///     game: preset::client(),
 ///     config: preset::config(),
 ///     desktop: native::run,
-///     log_tag: "SHOOTER_MP",
+///     log_tag: "MY_GAME",
 /// }
 /// ```
 ///

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Docs:** the guides explain a game of your own instead of an example, with the `Cargo.toml` and `.cargo/config.toml` settings it needs on Android, iOS and the web.
 - **Net:** `NetConfig` gains the public `peer_limits` field. Breaking for code that builds it with a struct literal instead of `server`/`client`.
 - **Net:** a server disconnects a peer whose queue has no room for a reliable message, instead of queueing them without end. Raise `send_queue_bytes` if your game sends several megabytes at once.
 - **Net:** a server disconnects a client that sends a reliable message over 256 KiB, and drops an unreliable one; the limits were 4 MiB and 1 MiB. Raise `max_message_bytes` and `receive_queue_bytes` if your clients send larger ones.

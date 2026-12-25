@@ -1,6 +1,6 @@
 # Redixel Configuration Guide
 
-This document details the configuration options available for the **Redixel** engine. The configuration is read at startup from `config/config.json`, resolved **relative to the process's working directory** — so run games from the repository root. Any missing or malformed key falls back to its default.
+This document details the configuration options available for the **Redixel** engine. The configuration is read at startup from `config/config.json`, resolved **relative to the process's working directory** — so run a game from the directory that holds its `config/` folder. Any missing or malformed key falls back to its default.
 
 > **Desktop only.** The browser has no filesystem and mobile apps start in their own working directory, so on Web, Android and iOS the file is never found and every value below uses its default.
 

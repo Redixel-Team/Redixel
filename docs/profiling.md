@@ -6,12 +6,14 @@ It is **off by default** and compiled out entirely unless the `profiling` featur
 
 ## Running a measurement
 
-Run from the repository root, so `config/config.json` is found. The examples are separate workspaces, so point cargo at the one to measure:
+Run from your game's directory, so that its `config/config.json` is found:
 
 ```sh
 REDIXEL_PROFILE=1 REDIXEL_PROFILE_VARIANT=before REDIXEL_PROFILE_OUT=before.json \
-  cargo run --release --manifest-path examples/shooter/Cargo.toml --features redixel/profiling
+  cargo run --release --features redixel/profiling
 ```
+
+An example of the engine is measured the same way, from the repository root, by adding `--manifest-path examples/<name>/Cargo.toml`.
 
 The app opens, discards the warmup frames, samples, writes the report, and **exits by itself**. The last thing on stderr is the line
 
@@ -63,7 +65,7 @@ A phase can be absent from a frame (an empty 3D batch records no `buffer_upload`
   "schema": 1,
   "meta": {
     "app": "Redixel",
-    "binary": "shooter",
+    "binary": "my_game",
     "variant": "before",
     "adapter": { "name": "...", "backend": "Vulkan", "device_type": "DiscreteGpu", "driver": "..." },
     "present_mode": "Immediate",
@@ -78,9 +80,11 @@ A phase can be absent from a frame (an empty 3D batch records no `buffer_upload`
 }
 ```
 
-Times are in milliseconds. `frame` spans one pass of the engine's frame function, from `input` to the end of `frame_end`; window events handled between frames are not in it. `app` is `config.json`'s `app.name`, which every example run from the repository root shares, so `binary` (the executable's name) is what identifies the game.
+Times are in milliseconds. `frame` spans one pass of the engine's frame function, from `input` to the end of `frame_end`; window events handled between frames are not in it. `app` is `config.json`'s `app.name`, which two games run from the same directory share, so `binary` (the executable's name) is what identifies the game.
 
 ## Comparing two runs
+
+`profile-compare` is one of the engine's tools. From the root of a clone of the repository:
 
 ```sh
 cargo run --release -p profile-compare -- before.json after.json

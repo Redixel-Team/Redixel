@@ -73,9 +73,9 @@ mod tests {
 
     #[test]
     fn a_query_gives_the_value_asked_for_decoded() {
-        let query: &str = "?play=voidstrike&join=192.168.0.12%3A5000&note=a+b";
+        let query: &str = "?play=demo&join=192.168.0.12%3A5000&note=a+b";
         assert_eq!(find_in_query(query, "join").as_deref(), Some("192.168.0.12:5000"));
-        assert_eq!(find_in_query(query, "play").as_deref(), Some("voidstrike"));
+        assert_eq!(find_in_query(query, "play").as_deref(), Some("demo"));
         assert_eq!(find_in_query(query, "note").as_deref(), Some("a b"));
         assert_eq!(find_in_query(query, "cert"), None);
         assert_eq!(find_in_query("", "join"), None);

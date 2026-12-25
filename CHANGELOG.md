@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- **Net:** `NetConfig::peer_limits`, a `PeerLimits` with the memory a server holds for messages waiting to reach one peer (`send_queue_bytes`, 8 MiB by default) and the messages from one peer it hands to the game each tick (`messages_per_tick`, 256 by default). See `docs/multiplayer.md`.
+- **Net:** `NetConfig::peer_limits`, a `PeerLimits` with what each peer may cost a server. See `docs/multiplayer.md`.
+  - `send_queue_bytes`: memory for the messages waiting to reach it, 8 MiB by default.
+  - `receive_queue_bytes`: memory for the messages arriving from it, 2 MiB by default.
+  - `max_message_bytes`: the largest message taken from it, 256 KiB by default.
+  - `messages_per_second` and `bytes_per_second`: how fast it is listened to, 2000 and 1 MiB by default.
+  - `messages_per_tick`: its messages handed to the game each tick, 256 by default.
 - **Net:** `NetConfig::with_server_code` and `NetworkManager::certificate_code`: a player joins a self-signed server by typing its 10-character code. Native only; browsers still need the whole hash.
 - **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
 - **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error.
@@ -19,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Net:** `NetConfig` gains the public `peer_limits` field. Breaking for code that builds it with a struct literal instead of `server`/`client`.
 - **Net:** a server disconnects a peer whose queue has no room for a reliable message, instead of queueing them without end. Raise `send_queue_bytes` if your game sends several megabytes at once.
+- **Net:** a server disconnects a client that sends a reliable message over 256 KiB, and drops an unreliable one; the limits were 4 MiB and 1 MiB. Raise `max_message_bytes` and `receive_queue_bytes` if your clients send larger ones.
 - **Net:** a native client connecting by IP with nothing to verify the server by is now refused. Give it the server's code or certificate hash, or `NetConfig::with_insecure_skip_verify` in development. Breaking.
 - **Net:** `NetConfig` gains the public fields `server_code` and `insecure_skip_verify`, `WebTransportClient::new` takes a `NetConfig`, and `WasmWebTransportClient::new` returns an `io::Error`. Breaking for code using them directly.
 - **Net:** a self-signed certificate is dated a day back, so that players whose clock is behind can join. Clients given its hash refuse it after 13 days instead of 14.
@@ -30,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- **Net:** a client that stops reading no longer grows a server's memory without limit, and one that floods it with messages no longer lengthens every player's tick.
+- **Net:** a client that stops reading, floods a server with messages or announces large ones it never sends no longer grows the server's memory without limit, and a flood no longer lengthens every player's tick.
 - **Workspace:** the crates carry the version of the release they belong to; those of 0.7.0 still said 0.6.0, in profiling reports too. `Cargo.toml` is now the only place that states it, and the outdated `VERSION` file is gone.
 - **Net:** native clients ignored `NetConfig::server_cert_hash` and accepted any server when connecting by IP, so anyone on the network could pose as it. The hash is now enforced on every platform.
 

@@ -184,10 +184,11 @@ pub fn split(msg: &[u8]) -> Option<(u32, u16, u16, &[u8])> {
 /// sequence — are ignored, so an at-most-once delivery holds per sequence.
 ///
 /// Both the fragment count and the accumulated payload are bounded
-/// ([`MAX_FRAGMENTS`], [`MAX_MESSAGE_LEN`]): the counts come straight off the
-/// wire, so a peer must not be able to size our allocations for us.
-#[derive(Debug, Default)]
+/// ([`MAX_FRAGMENTS`], and [`MAX_MESSAGE_LEN`] or less): the counts come straight
+/// off the wire, so a peer must not be able to size our allocations for us.
+#[derive(Debug)]
 pub struct Reassembler {
+    max_len:      usize,
     seq:          Option<u32>,
     parts:        Vec<Option<Vec<u8>>>,
     remaining:    usize,
@@ -196,7 +197,19 @@ pub struct Reassembler {
 
 impl Reassembler {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max_len(MAX_MESSAGE_LEN)
+    }
+
+    /// A reassembler that drops messages over `max_len` bytes, itself at most
+    /// [`MAX_MESSAGE_LEN`].
+    pub fn with_max_len(max_len: usize) -> Self {
+        Self {
+            max_len:      max_len.min(MAX_MESSAGE_LEN),
+            seq:          None,
+            parts:        Vec::new(),
+            remaining:    0,
+            received_len: 0,
+        }
     }
 
     /// Drops the in-flight sequence and releases its buffers, marking it done
@@ -242,7 +255,7 @@ impl Reassembler {
             return None;
         }
 
-        if self.received_len + payload.len() > MAX_MESSAGE_LEN {
+        if self.received_len + payload.len() > self.max_len {
             self.abandon();
             return None;
         }
@@ -319,6 +332,15 @@ mod tests {
     #[test]
     fn split_rejects_short_message() {
         assert!(split(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn a_reassembler_drops_messages_over_its_own_limit() {
+        let mut r: Reassembler = Reassembler::with_max_len(8);
+        assert_eq!(r.push(1, 0, 2, b"12345"), None);
+        assert_eq!(r.push(1, 1, 2, b"6789"), None);
+        assert_eq!(r.push(2, 0, 2, b"1234"), None);
+        assert_eq!(r.push(2, 1, 2, b"5678"), Some(b"12345678".to_vec()));
     }
 
     #[test]

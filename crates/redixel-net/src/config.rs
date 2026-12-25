@@ -58,17 +58,44 @@ pub struct PeerLimits {
     /// Keep three quarters of it above the largest reliable burst the game sends,
     /// such as the state of the world to a player who just joined. Clamped to a
     /// minimum of 64 KiB. 8 MiB by default.
-    pub send_queue_bytes:  usize,
+    pub send_queue_bytes:    usize,
     /// Most messages from one peer handed to the game in one tick; the rest wait,
     /// in order, for the next ones. Clamped to a minimum of 1. 256 by default.
-    pub messages_per_tick: usize,
+    pub messages_per_tick:   usize,
+    /// Most bytes of incoming messages held in memory for one peer: those waiting
+    /// for the game (half of it), those still arriving, and QUIC's own receive
+    /// buffers. With no room left, unreliable messages are dropped and reliable ones
+    /// wait on the peer's side of the connection, in order, until the game catches
+    /// up. Clamped to a minimum of 256 KiB. 2 MiB by default.
+    pub receive_queue_bytes: usize,
+    /// Largest message the server takes from a peer. A **reliable** one over it
+    /// disconnects the peer, since it was announced and cannot be skipped; an
+    /// unreliable one is dropped. What the server itself sends is not affected.
+    ///
+    /// Clamped between 1 KiB and an eighth of `receive_queue_bytes`, and never over
+    /// 4 MiB, or 1 MiB for unreliable messages. 256 KiB by default.
+    pub max_message_bytes:   usize,
+    /// Most messages per second taken from one peer, with up to one second's worth
+    /// at once. Past it, unreliable messages are dropped and reliable ones are read
+    /// more slowly, which makes the peer wait to send more; nobody is disconnected
+    /// for it. Each channel is counted on its own, so that a large reliable transfer
+    /// does not cost a player its unreliable inputs. Clamped to a minimum of 1.
+    /// 2000 by default.
+    pub messages_per_second: usize,
+    /// Most bytes per second taken from one peer, limited in the same way as
+    /// `messages_per_second`. Clamped to a minimum of 16 KiB. 1 MiB by default.
+    pub bytes_per_second:    usize,
 }
 
 impl Default for PeerLimits {
     fn default() -> Self {
         Self {
-            send_queue_bytes:  8 * 1024 * 1024,
-            messages_per_tick: 256,
+            send_queue_bytes:    8 * 1024 * 1024,
+            messages_per_tick:   256,
+            receive_queue_bytes: 2 * 1024 * 1024,
+            max_message_bytes:   256 * 1024,
+            messages_per_second: 2000,
+            bytes_per_second:    1024 * 1024,
         }
     }
 }
@@ -79,7 +106,7 @@ impl Default for PeerLimits {
 ///   sessions are turned away during the handshake, before the game ever sees
 ///   them. Clamped to a minimum of 1.
 /// - `peer_limits` (server only): the memory and tick time each of those peers
-///   may take up. See [`PeerLimits`].
+///   may take up, and how fast it may send. See [`PeerLimits`].
 /// - `protocol_id`: rejects a peer whose id differs, closing the connection
 ///   during the handshake. Both sides must agree — bump it per game (and per
 ///   wire-format change) so mismatched builds fail loudly instead of exchanging

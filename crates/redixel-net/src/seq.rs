@@ -444,8 +444,8 @@ mod tests {
     #[test]
     fn plan_rejects_a_message_past_the_reassembly_limit() {
         let max_datagram: usize = HEADER_LEN + MAX_MESSAGE_LEN.div_ceil(MAX_FRAGMENTS as usize);
-        let at_limit: Vec<u8> = mock_payload(MAX_MESSAGE_LEN);
-        let over_limit: Vec<u8> = mock_payload(MAX_MESSAGE_LEN + 1);
+        let at_limit: Vec<u8> = vec![0; MAX_MESSAGE_LEN];
+        let over_limit: Vec<u8> = vec![0; MAX_MESSAGE_LEN + 1];
 
         assert!(Plan::new(max_datagram, &at_limit).is_ok(), "the limit itself is allowed");
         assert_eq!(

@@ -18,7 +18,7 @@ Before you can build and run the project, you'll need to have the Rust compiler 
    rustc --version
    ```
 
-> This should output the installed version of the Rust compiler.
+> This should output the installed version of the Rust compiler, which must be at least the [minimum toolchain](./stability.md#minimum-toolchain).
 
 > **Linux only:** with the `audio` feature enabled (the `Shooter` game enables it), the native audio backend links against ALSA, so install its development headers before building:
 >

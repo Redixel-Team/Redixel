@@ -4,7 +4,7 @@ The engine adheres to a strict **Layered Architecture** divided into isolated cr
 
 ## 1\. Public API Facade (`redixel`)
 
-The outermost layer. It re-exports the essential types and traits from the internal crates via a unified `prelude`, providing a clean and ergonomic interface for the end-user.
+The outermost layer. It re-exports the essential types and traits from the internal crates via a unified `prelude`, providing a clean and ergonomic interface for the end-user. It is the engine's only public API: used directly, the crates below are internal and may change in any version. See [API Stability](./stability.md).
 
 - **Entry Point:** `redixel::entry_point!` generates every platform entry point (desktop, Android, iOS, and web) from a single invocation, so a game never writes its own `#[cfg]` bootstrap.
 
@@ -79,7 +79,7 @@ redixel/
 │   ├── redixel-net/            # NetworkManager transports (WebTransport, loopback)
 │   ├── redixel-audio/          # AudioManager backends (cpal+symphonia, Web Audio API)
 │   └── redixel/                # Public facade API (pub use ..., entry_point!)
-├── docs/                       # Platform, multiplayer and architecture guides
+├── docs/                       # Platform, multiplayer, architecture and stability guides
 ├── examples/
 │   ├── pong/                   # Classic 2D game demonstrating input and collision
 │   ├── shooter/                # 2D top-down shooter with AI, weapons, and particles

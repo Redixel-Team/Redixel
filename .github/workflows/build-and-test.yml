@@ -92,6 +92,13 @@ jobs:
           args: '--features redixel-runtime/profiling,redixel/profiling --all-targets -- -D warnings'
           skip-examples: 'true'
 
+      # The same crates and features deploy-frontend.yml publishes
+      - name: Check Documentation Links (Linux)
+        if: runner.os == 'Linux'
+        run: cargo doc --no-deps -p 'redixel*' --all-features
+        env:
+          RUSTDOCFLAGS: '-D warnings'
+
       - name: Run Tests (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/cargo-each

@@ -827,7 +827,7 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
         self.on_window_event(event_loop, event);
     }
 
-    /// When [`polls`], renders frames back to back until the configured
+    /// When `polls`, renders frames back to back until the configured
     /// interval has passed, then lets the event loop dispatch window events
     /// again. A frame longer than the interval still gets one dispatch per
     /// frame.

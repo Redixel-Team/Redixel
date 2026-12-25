@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Net:** `NetConfig::with_server_code` and `NetworkManager::certificate_code`: a player joins a self-signed server by typing its 10-character code. Native only; browsers still need the whole hash.
 - **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
 - **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error.
+- **Docs:** the [API reference](https://redixel-web.vercel.app/api/redixel/index.html) of every engine crate, with all features, published with each release.
 
 ### Changed
 

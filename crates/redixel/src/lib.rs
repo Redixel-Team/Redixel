@@ -1,5 +1,7 @@
 //! Public façade of the Redixel 2D & 3D game engine: the `prelude`, the `entry_point!` macro and the per-platform `run_*` functions.
 
+#![warn(missing_docs)]
+
 use std::{sync::RwLockReadGuard, time::Duration};
 
 use redixel_core::{AudioConfig, Game, InternalResolution, RedixelError, ScaleFilter, ScaleMode};
@@ -18,6 +20,7 @@ mod entry_point;
 #[doc(hidden)]
 pub use entry_point::__private;
 
+/// Everything a game usually needs, in one import: `use redixel::prelude::*;`.
 pub mod prelude {
     pub use redixel_core::{
         AudioChannel, Blend, Bloom, Camera2d, Camera3d, ClientId, ConnectError, FontId, Game, GameContext, InputAction,

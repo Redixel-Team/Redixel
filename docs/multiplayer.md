@@ -67,13 +67,19 @@ let mut config: NetConfig = NetConfig::server("0.0.0.0:5000".parse().unwrap());
 config.peer_limits.messages_per_tick = 64;
 ```
 
-| Limit               | Default | What it bounds                                                                       | When it is reached                                                                                          |
-| ------------------- | ------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `send_queue_bytes`  | 8 MiB   | Memory held by the messages waiting to reach one peer, QUIC's send buffers included. | Unreliable messages are dropped. A reliable one disconnects the peer, and the game gets its `Disconnected`. |
-| `messages_per_tick` | 256     | Messages from one peer the game receives in one tick.                                | The rest arrive in the next ticks, in order. Other peers still get their own full share of every tick.      |
+| Limit                 | Default | What it bounds                                                                                               | When it is reached                                                                                           |
+| --------------------- | ------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `send_queue_bytes`    | 8 MiB   | Memory held by the messages waiting to reach one peer, QUIC's send buffers included.                         | Unreliable messages are dropped. A reliable one disconnects the peer, and the game gets its `Disconnected`.  |
+| `messages_per_tick`   | 256     | Messages from one peer the game receives in one tick.                                                        | The rest arrive in the next ticks, in order. Other peers still get their own full share of every tick.       |
+| `receive_queue_bytes` | 2 MiB   | Memory held by the messages arriving from one peer or waiting for the game, QUIC's receive buffers included. | Unreliable messages are dropped. Reliable ones wait on the peer's side, in order, until the game catches up. |
+| `max_message_bytes`   | 256 KiB | The largest message the server takes from a peer. It can still send larger ones.                             | An unreliable message is dropped. A reliable one disconnects the peer, and the server logs its size.         |
+| `messages_per_second` | 2000    | Messages taken from one peer per second, with up to one second's worth at once.                              | Unreliable messages are dropped. Reliable ones are read more slowly, so the peer waits to send more.         |
+| `bytes_per_second`    | 1 MiB   | Bytes taken from one peer per second, in the same way.                                                       | The same as `messages_per_second`.                                                                           |
 
 - A quarter of `send_queue_bytes` is QUIC's own buffers. Keep the other three quarters above the largest burst of reliable messages the game sends at once, such as the state of the world to a player who just joined, or that player is disconnected. The minimum is 64 KiB.
-- For the whole server, count on up to `send_queue_bytes` for each of the `max_clients` peers, plus once more for the messages the game has just sent.
+- Half of `receive_queue_bytes` is the queue itself; the rest is QUIC's buffers and the messages still arriving. The minimum is 256 KiB. `max_message_bytes` can be at most an eighth of it, so raise both for larger messages, up to 4 MiB for a reliable one and 1 MiB for an unreliable one. A message takes up memory as it arrives, not when it is announced.
+- The two rates count each channel on its own, so a large reliable upload does not cost a player its unreliable inputs. Nobody is disconnected for going over them. For scale, a `shooter_mp` client sends one input of a few dozen bytes per tick, 60 times a second.
+- For the whole server, count on up to `send_queue_bytes` plus `receive_queue_bytes` for each of the `max_clients` peers, plus `send_queue_bytes` once more for the messages the game has just sent. QUIC counts its buffers by their contents, so a hostile peer sending nearly empty packets can take up somewhat more.
 - When a peer leaves with more than one tick's worth of messages still waiting, the game receives one last share and then `Disconnected`; the rest is discarded.
 
 ### Inviting players from a browser

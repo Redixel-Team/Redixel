@@ -174,6 +174,8 @@ All changes must go through a Pull Request (PR).
 
 A full game lives in its own repository, even when it uses the engine.
 
+The documentation explains the engine for the reader's own game. An example may illustrate it, but no rule, requirement or default is explained only through one.
+
 ### 5\. Version & Releases
 
 - **Source:** `version` under `[workspace.package]` in the root `Cargo.toml` is the engine's only version number. Do not write it anywhere else.

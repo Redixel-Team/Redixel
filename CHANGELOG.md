@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
 - **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error.
 - **Docs:** the [API reference](https://redixel-web.vercel.app/api/redixel/index.html) of every engine crate, with all features, published with each release.
+- **Docs:** `docs/stability.md`: what the public API is, which changes are breaking and which versions may have them, the platforms CI checks and the minimum toolchain, Rust 1.89, now set as `rust-version`.
 
 ### Changed
 

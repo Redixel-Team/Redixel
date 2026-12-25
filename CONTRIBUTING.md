@@ -160,7 +160,7 @@ All changes must go through a Pull Request (PR).
 - **Write for the people upgrading**, not the people reviewing:
   - One bullet per change, led by its area (`**Renderer:**`, `**Core:**`, ...) and the item's name. Aim for one sentence, about 25 words; add a second only for something a user must know, such as a cost or a caveat.
   - Say what changed and what it means for a game, not how it works inside. Internal design, data structures and the reasoning behind them belong in doc comments, `docs/architecture.md` or the PR.
-  - A breaking change goes under **Changed** and ends with who it breaks (`Breaking for out-of-tree implementors.`).
+  - A breaking change goes under **Changed**, or **Removed**, and ends with who it breaks (`Breaking for out-of-tree implementors.`). [API Stability](./docs/stability.md) says which changes are breaking and which versions may have them.
   - A fix states the symptom users saw and what happens now, not the investigation.
   - Group related items as sub-bullets instead of one long sentence.
 - **CI check:** a PR that changes `crates/` or `tools/` without changing `CHANGELOG.md` fails. If the change means nothing to users, such as a refactor or a test, add the `skip-changelog` label to the PR.

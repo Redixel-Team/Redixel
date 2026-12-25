@@ -699,7 +699,7 @@ impl<G: Game> Runtime<G> {
 /// pacing settings that decide whether its numbers mean anything.
 ///
 /// `binary` is the executable's name. It is what tells two games apart: `app` comes from
-/// `config.json`'s `app.name`, which every example run from the repository root shares.
+/// `config.json`'s `app.name`, which two games run from the same directory share.
 /// Tells the page a browser game runs in that the engine stopped, over the
 /// error `message`, through a [`FATAL_EVENT`] on its window.
 #[cfg(target_arch = "wasm32")]

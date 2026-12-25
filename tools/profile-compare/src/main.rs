@@ -86,7 +86,7 @@ fn verdict(a: &Stats, b: &Stats) -> Verdict {
 
 /// Change from `a` to `b` in percent, or `None` when `a` is zero and no ratio exists.
 fn delta_percent(a: f64, b: f64) -> Option<f64> {
-    (a.abs() > f64::EPSILON).then(|| (b - a) / a * 100.0)
+    (a.abs() > f64::EPSILON).then_some((b - a) / a * 100.0)
 }
 
 fn percent(delta: Option<f64>) -> String {

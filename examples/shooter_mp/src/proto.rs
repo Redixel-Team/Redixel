@@ -260,8 +260,8 @@ pub fn send_encoded<T: Serialize>(
 }
 
 /// Decodes the SHA-256 certificate digest the native server logs on startup —
-/// exactly 64 hex characters (the server logs lowercase), no separators — into the 32 raw bytes a
-/// browser pins via `WebTransportOptions.serverCertificateHashes`.
+/// exactly 64 hex characters (the server logs lowercase), no separators — into the 32 raw bytes
+/// a client pins via `NetConfig::with_server_cert_hash`.
 ///
 /// `None` for anything that is not 64 hex characters (a truncated paste, a
 /// doubled paste, or an unfilled placeholder). Returning `None` rather than

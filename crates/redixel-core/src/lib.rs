@@ -24,7 +24,9 @@ pub use font::FontId;
 pub use game::{Game, GameContext, InputBind, InputQuery};
 pub use input::{InputAction, InputSource, KeyCode, KeyState, MouseButton, Touch, TouchId, TouchPhase};
 pub use layer::Layer;
-pub use net::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, SequenceBuffer};
+pub use net::{
+    ClientId, ConnectError, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, SequenceBuffer,
+};
 pub use rect::Rect;
 pub use resolution::{InternalResolution, ScaleFilter, ScaleMode, Viewport};
 pub use texture::{TextureId, TextureRegion};

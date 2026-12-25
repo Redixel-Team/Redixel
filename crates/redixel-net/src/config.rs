@@ -1,6 +1,9 @@
 use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
 
-use redixel_core::{NetworkManager, NoOpNetwork};
+use redixel_core::{
+    NetworkManager, NoOpNetwork,
+    net::{certificate_code, parse_certificate_code},
+};
 
 /// Default netcode protocol id. Override per game to reject clients built
 /// against a mismatched version early.
@@ -28,8 +31,10 @@ pub enum NetMode {
 }
 
 /// TLS certificate source for the server. `SelfSigned` (default) works for
-/// LAN/self-host, since native clients skip validation; use `Pem` with a real
-/// domain certificate for public/online hosting.
+/// LAN/self-host: clients are given its hash or its code to recognize it by. It
+/// lasts as long as the server runs, but clients given the hash refuse it once it
+/// is 13 days old. Use `Pem` with a real domain certificate for public/online
+/// hosting.
 #[derive(Debug, Clone, Default)]
 pub enum CertSource {
     #[default]
@@ -79,56 +84,113 @@ impl Default for PeerLimits {
 ///   during the handshake. Both sides must agree — bump it per game (and per
 ///   wire-format change) so mismatched builds fail loudly instead of exchanging
 ///   garbage.
-/// - `server_name` (client only) selects TLS mode: `Some` validates against a
-///   real domain cert (online), `None` connects by IP with validation disabled
-///   (LAN).
-/// - `server_cert_hash`: SHA-256 digest of the server's self-signed
-///   certificate, pinned via `WebTransportOptions.serverCertificateHashes`.
-///   Consumed only by the wasm client (browsers require it to trust a
-///   self-signed cert); native and mobile clients ignore this field entirely.
+///
+/// The rest is how a client knows the server is the one it means to join. A
+/// native client given none of it refuses to connect.
+/// - `server_name`: the server's domain, connected to instead of the IP, whose
+///   certificate a trusted authority must have signed (online).
+/// - `server_cert_hash`: SHA-256 digest of the server's self-signed certificate,
+///   from [`NetworkManager::certificate_hash`]. No other certificate is accepted.
+/// - `server_code`: that hash as a short code a player can type, from
+///   [`NetworkManager::certificate_code`]. Native only: a browser does not show
+///   the certificate, so it is given the hash, and refuses a code on its own.
+/// - `insecure_skip_verify`: accepts **any** server, so anyone on the network can
+///   pose as it. For development only. Browsers ignore it and always verify.
+///
+/// When several are set, `server_cert_hash` replaces the authority's signature
+/// `server_name` asks for, `server_code` must match on top of either, and
+/// `insecure_skip_verify` counts only with none of the others. A check that
+/// fails is never retried with a weaker one.
 #[derive(Debug, Clone)]
 pub struct NetConfig {
-    pub mode:             NetMode,
-    pub max_clients:      usize,
-    pub peer_limits:      PeerLimits,
-    pub protocol_id:      u64,
-    pub cert:             CertSource,
-    pub server_name:      Option<String>,
-    pub server_cert_hash: Option<[u8; 32]>,
+    pub mode:                 NetMode,
+    pub max_clients:          usize,
+    pub peer_limits:          PeerLimits,
+    pub protocol_id:          u64,
+    pub cert:                 CertSource,
+    pub server_name:          Option<String>,
+    pub server_cert_hash:     Option<[u8; 32]>,
+    pub server_code:          Option<String>,
+    pub insecure_skip_verify: bool,
 }
 
 impl NetConfig {
     /// A server bound to `bind` with sensible defaults.
     pub fn server(bind: SocketAddr) -> Self {
         Self {
-            mode:             NetMode::Server { bind },
-            max_clients:      64,
-            peer_limits:      PeerLimits::default(),
-            protocol_id:      DEFAULT_PROTOCOL_ID,
-            cert:             CertSource::default(),
-            server_name:      None,
-            server_cert_hash: None,
+            mode:                 NetMode::Server { bind },
+            max_clients:          64,
+            peer_limits:          PeerLimits::default(),
+            protocol_id:          DEFAULT_PROTOCOL_ID,
+            cert:                 CertSource::default(),
+            server_name:          None,
+            server_cert_hash:     None,
+            server_code:          None,
+            insecure_skip_verify: false,
         }
     }
 
-    /// A client connecting to `connect` with sensible defaults.
+    /// A client connecting to `connect` with sensible defaults. It still has to be
+    /// told how to verify the server (see [`NetConfig`]).
     pub fn client(connect: SocketAddr) -> Self {
         Self {
-            mode:             NetMode::Client { connect },
-            max_clients:      1,
-            peer_limits:      PeerLimits::default(),
-            protocol_id:      DEFAULT_PROTOCOL_ID,
-            cert:             CertSource::default(),
-            server_name:      None,
-            server_cert_hash: None,
+            mode:                 NetMode::Client { connect },
+            max_clients:          1,
+            peer_limits:          PeerLimits::default(),
+            protocol_id:          DEFAULT_PROTOCOL_ID,
+            cert:                 CertSource::default(),
+            server_name:          None,
+            server_cert_hash:     None,
+            server_code:          None,
+            insecure_skip_verify: false,
         }
     }
 
-    /// Pins the server's self-signed certificate hash for the wasm client
-    /// (see [`NetConfig::server_cert_hash`]).
+    /// Accepts only the server whose certificate has this SHA-256 hash.
     pub fn with_server_cert_hash(mut self, hash: [u8; 32]) -> Self {
         self.server_cert_hash = Some(hash);
         self
+    }
+
+    /// Accepts only the server whose certificate has this code, as the player
+    /// typed it. Native clients only.
+    pub fn with_server_code(mut self, code: impl Into<String>) -> Self {
+        self.server_code = Some(code.into());
+        self
+    }
+
+    /// Connects to whatever answers, with nothing to tell the server from
+    /// somebody posing as it. For development only.
+    pub fn with_insecure_skip_verify(mut self) -> Self {
+        self.insecure_skip_verify = true;
+        self
+    }
+
+    /// `server_code` in the form [`certificate_code`] gives, or an error if it is
+    /// malformed or of another certificate than `server_cert_hash`.
+    pub(crate) fn parsed_server_code(&self) -> io::Result<Option<String>> {
+        let Some(text): Option<&String> = self.server_code.as_ref() else {
+            return Ok(None);
+        };
+
+        let code: String = parse_certificate_code(text).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{text:?} is not a server code, which is 10 letters and digits"),
+            )
+        })?;
+
+        if self
+            .server_cert_hash
+            .is_some_and(|hash: [u8; 32]| certificate_code(&hash) != code)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the server code and the certificate hash are of different certificates",
+            ));
+        }
+
+        Ok(Some(code))
     }
 }
 
@@ -177,5 +239,29 @@ mod tests {
         let hash: [u8; 32] = [7; 32];
         let config: NetConfig = NetConfig::client("127.0.0.1:0".parse().unwrap()).with_server_cert_hash(hash);
         assert_eq!(config.server_cert_hash, Some(hash));
+    }
+
+    #[test]
+    fn a_server_code_is_checked_before_connecting() {
+        let hash: [u8; 32] = [7; 32];
+        let code: String = certificate_code(&hash);
+        let client: NetConfig = NetConfig::client("127.0.0.1:0".parse().unwrap());
+        assert_eq!(client.parsed_server_code().unwrap(), None);
+
+        let typed: NetConfig = client.clone().with_server_code(code.to_lowercase());
+        assert_eq!(typed.parsed_server_code().unwrap(), Some(code.clone()));
+        assert_eq!(
+            typed.with_server_cert_hash(hash).parsed_server_code().unwrap(),
+            Some(code.clone())
+        );
+
+        let short: NetConfig = client.clone().with_server_code(&code[..9]);
+        assert_eq!(short.parsed_server_code().unwrap_err().kind(), io::ErrorKind::InvalidInput);
+
+        let contradictory: NetConfig = client.with_server_code(code).with_server_cert_hash([8; 32]);
+        assert_eq!(
+            contradictory.parsed_server_code().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

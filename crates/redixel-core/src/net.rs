@@ -44,6 +44,58 @@ pub enum NetworkEvent<'a> {
     Message(ClientId, NetworkChannel, &'a [u8]),
 }
 
+/// Why a client never got to its server, from
+/// [`NetworkManager::connect_error`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ConnectError {
+    /// Something answered, but its certificate is not the one the client was
+    /// told to expect: a mistyped or outdated code or hash, or somebody posing as
+    /// the server.
+    ServerNotVerified,
+    /// Anything else: no answer, a full server, another protocol id.
+    Failed,
+}
+
+/// Characters in the code [`certificate_code`] makes: 50 bits. Anyone who can
+/// reach a server sees its certificate and can search for another with the same
+/// code, so fewer would make posing as it practical.
+const CERTIFICATE_CODE_LEN: usize = 10;
+
+/// Base32 without I, L, O and U, which are easily taken for 1, 0 and V.
+const CERTIFICATE_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// The verification code of the certificate whose SHA-256 is `hash`: its first
+/// 50 bits as 10 characters, short enough to read aloud and type.
+pub fn certificate_code(hash: &[u8; 32]) -> String {
+    (0..CERTIFICATE_CODE_LEN)
+        .map(|i: usize| {
+            let bit: usize = i * 5;
+            let pair: u16 = u16::from_be_bytes([hash[bit / 8], hash[bit / 8 + 1]]);
+            CERTIFICATE_CODE_ALPHABET[usize::from(pair >> (11 - bit % 8)) & 31] as char
+        })
+        .collect()
+}
+
+/// `text`, as a player typed it, in the form [`certificate_code`] gives, or
+/// `None` if it is not a whole code. Case, spaces and hyphens do not matter, and
+/// O, I and L are read as the digits they look like.
+pub fn parse_certificate_code(text: &str) -> Option<String> {
+    let code: String = text
+        .chars()
+        .filter(|c: &char| !c.is_whitespace() && *c != '-')
+        .map(|c: char| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        })
+        .collect();
+
+    let whole: bool =
+        code.len() == CERTIFICATE_CODE_LEN && code.bytes().all(|b: u8| CERTIFICATE_CODE_ALPHABET.contains(&b));
+    whole.then_some(code)
+}
+
 /// The unified transport interface exposed to game code via
 /// [`GameContext::network`](crate::game::GameContext::network).
 ///
@@ -120,13 +172,26 @@ pub trait NetworkManager {
         None
     }
 
+    /// Why this client failed to connect, or `None` while it is still trying,
+    /// once it has connected, and on anything but a client. A failure is final.
+    fn connect_error(&self) -> Option<ConnectError> {
+        None
+    }
+
     /// The SHA-256 hash of this server's self-signed certificate, which a
     /// browser has to be given to connect to it, or `None` when there is none to
-    /// give: on a client, offline, or for a certificate browsers already trust.
+    /// give: on a client, offline, or for a certificate clients already trust.
     /// A new one is made every time a server starts, so it is only good for as
-    /// long as that server runs.
+    /// long as that server runs, and for no more than 13 days.
     fn certificate_hash(&self) -> Option<[u8; 32]> {
         None
+    }
+
+    /// [`certificate_hash`](Self::certificate_hash) as a code of 10 characters
+    /// for a player to read out and another to type, which a native client can be
+    /// given instead of the hash. A browser cannot.
+    fn certificate_code(&self) -> Option<String> {
+        self.certificate_hash().map(|hash: [u8; 32]| certificate_code(&hash))
     }
 
     /// Receives pending packets into the internal buffer that
@@ -352,12 +417,43 @@ mod tests {
     }
 
     #[test]
+    fn certificate_code_is_the_first_50_bits_in_base32() {
+        assert_eq!(certificate_code(&[0; 32]), "0000000000");
+        assert_eq!(certificate_code(&[0xFF; 32]), "ZZZZZZZZZZ");
+
+        let mut hash: [u8; 32] = [0xFF; 32];
+        hash[..7].copy_from_slice(&[0x00, 0x44, 0x32, 0x14, 0xC7, 0x42, 0x54]);
+        assert_eq!(certificate_code(&hash), "0123456789");
+
+        hash[6] ^= 0x40;
+        assert_ne!(certificate_code(&hash), "0123456789", "the 50th bit counts");
+    }
+
+    #[test]
+    fn parse_certificate_code_forgives_how_a_code_is_typed() {
+        let code: String = certificate_code(&[0xA7; 32]);
+        assert_eq!(parse_certificate_code(&code).as_ref(), Some(&code));
+        assert_eq!(parse_certificate_code(&code.to_lowercase()), Some(code));
+        assert_eq!(parse_certificate_code(" abcde-fgh jk\n").as_deref(), Some("ABCDEFGHJK"));
+        assert_eq!(parse_certificate_code("oOiIlL2345").as_deref(), Some("0011112345"));
+    }
+
+    #[test]
+    fn parse_certificate_code_rejects_anything_but_a_whole_code() {
+        for text in ["", "ABCDEFGHJ", "ABCDEFGHJKM", "ABCDEFGHJU", "ABCDEFGHJ!", "ABCDEFGHÉ"] {
+            assert_eq!(parse_certificate_code(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn noop_network_yields_nothing() {
         let mut net: NoOpNetwork = NoOpNetwork;
         assert!(net.poll().is_none());
         assert!(!net.is_server());
         assert!(!net.is_connected());
         assert_eq!(net.local_client(), None);
+        assert_eq!(net.connect_error(), None);
+        assert_eq!(net.certificate_code(), None);
         net.send(1, NetworkChannel::ReliableOrdered, &[1, 2, 3]);
         net.broadcast(NetworkChannel::UnreliableSequenced, &[4, 5]);
         net.update();

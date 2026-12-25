@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 
-use redixel::prelude::{HeadlessRuntime, NetConfig, RedixelError, RuntimeConfig};
+use redixel::prelude::{HeadlessRuntime, NetConfig, RedixelError, RuntimeConfig, launch_parameter};
 
 use crate::{client::Client, server::Server};
 
@@ -15,11 +15,13 @@ pub fn run() -> Result<(), RedixelError> {
 
     match mode.map(String::as_str) {
         Some("server") => run_server(args.get(2)),
-        Some("client") => run_client(args.get(2)),
+        Some("client") => run_client(&args[2..]),
         _ => {
             eprintln!("usage:");
             eprintln!("  shooter_mp server [BIND_ADDR]     (default 0.0.0.0:5000)");
-            eprintln!("  shooter_mp client [SERVER_ADDR]   (default 127.0.0.1:5000)");
+            eprintln!("  shooter_mp client [SERVER_ADDR] --code=CODE   (default 127.0.0.1:5000)");
+            eprintln!("      CODE is what the server logs on startup; for development,");
+            eprintln!("      --insecure connects without verifying the server.");
             std::process::exit(2);
         }
     }
@@ -32,9 +34,15 @@ fn run_server(addr_arg: Option<&String>) -> Result<(), RedixelError> {
     HeadlessRuntime::new(Server::new(), config).run()
 }
 
-fn run_client(addr_arg: Option<&String>) -> Result<(), RedixelError> {
+fn run_client(args: &[String]) -> Result<(), RedixelError> {
+    let addr_arg: Option<&String> = args.iter().find(|arg: &&String| !arg.starts_with("--"));
     let connect: SocketAddr = parse_addr(addr_arg, [127, 0, 0, 1]);
-    let config: RuntimeConfig = redixel::build_config().with_net(NetConfig::client(connect));
+
+    let mut net: NetConfig = NetConfig::client(connect);
+    net.server_code = launch_parameter("code");
+    net.insecure_skip_verify = args.iter().any(|arg: &String| arg == "--insecure");
+
+    let config: RuntimeConfig = redixel::build_config().with_net(net);
     log::info!("Connecting to {connect} ...");
     redixel::run_desktop_with(Client::new(), config)
 }

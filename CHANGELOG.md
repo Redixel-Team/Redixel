@@ -10,11 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - **Net:** `NetConfig::peer_limits`, a `PeerLimits` with the memory a server holds for messages waiting to reach one peer (`send_queue_bytes`, 8 MiB by default) and the messages from one peer it hands to the game each tick (`messages_per_tick`, 256 by default). See `docs/multiplayer.md`.
+- **Net:** `NetConfig::with_server_code` and `NetworkManager::certificate_code`: a player joins a self-signed server by typing its 10-character code. Native only; browsers still need the whole hash.
+- **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
 
 ### Changed
 
 - **Net:** `NetConfig` gains the public `peer_limits` field. Breaking for code that builds it with a struct literal instead of `server`/`client`.
 - **Net:** a server disconnects a peer whose queue has no room for a reliable message, instead of queueing them without end. Raise `send_queue_bytes` if your game sends several megabytes at once.
+- **Net:** a native client connecting by IP with nothing to verify the server by is now refused. Give it the server's code or certificate hash, or `NetConfig::with_insecure_skip_verify` in development. Breaking.
+- **Net:** `NetConfig` gains the public fields `server_code` and `insecure_skip_verify`, `WebTransportClient::new` takes a `NetConfig`, and `WasmWebTransportClient::new` returns an `io::Error`. Breaking for code using them directly.
+- **Net:** a self-signed certificate is dated a day back, so that players whose clock is behind can join. Clients given its hash refuse it after 13 days instead of 14.
+- **`shooter_mp`:** the desktop client takes the server's code as `--code=CODE`, or `--insecure`; the Android and iOS ones need `SERVER_CERT_HASH_HEX`, like the browser's.
 
 ### Removed
 
@@ -24,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Net:** a client that stops reading no longer grows a server's memory without limit, and one that floods it with messages no longer lengthens every player's tick.
 - **Workspace:** the crates carry the version of the release they belong to; those of 0.7.0 still said 0.6.0, in profiling reports too. `Cargo.toml` is now the only place that states it, and the outdated `VERSION` file is gone.
+- **Net:** native clients ignored `NetConfig::server_cert_hash` and accepted any server when connecting by IP, so anyone on the network could pose as it. The hash is now enforced on every platform.
 
 ## [0.7.0]
 

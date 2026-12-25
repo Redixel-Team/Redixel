@@ -55,26 +55,34 @@ Make sure you have accepted all licenses (you can do this in Android Studio or b
    rustup target add aarch64-linux-android
    ```
 
-3. **Run on your device:**
+3. **Set up your game's `Cargo.toml`:**
+   Android loads the game as a shared library, so `crate-type` needs `cdylib` (see [your game's project](../getting-started.md#your-games-project)). The `audio` feature needs Android 8.0 (API level 26) or newer on the device, which the build has to be told:
+
+   ```toml
+   [package.metadata.android.sdk]
+   min_sdk_version = 26
+   ```
+
+4. **Run on your device:**
    Before executing the command, ensure your phone has "Developer Options" enabled, turn on "USB Debugging", and accept the RSA key fingerprint prompt on your screen when connected via USB.
 
    ```sh
-   cargo apk run --manifest-path examples/shooter/Cargo.toml --lib
+   cargo apk run --lib
    ```
 
-> **Note:** Logs can be inspected in real-time using `adb logcat -s REDIXEL_ENGINE`.
+   To try an example instead, add `--manifest-path examples/<name>/Cargo.toml` and run it from the repository root.
 
-> **Note:** the `Shooter` example plays audio, which needs Android 8.0 (API level 26) or newer on the device.
+> **Note:** Logs can be inspected in real-time using `adb logcat -s REDIXEL_ENGINE`.
 
 ## Manual Installation
 
 If you prefer to install the compiled APK manually without using USB Debugging, you can build it and find the output in the `target` directory:
 
 ```sh
-cargo apk build --manifest-path examples/shooter/Cargo.toml --lib
+cargo apk build --lib
 ```
 
-_The generated `.apk` will be located at `examples/shooter/target/debug/apk/shooter.apk`. You can transfer this file to your device and install it directly._
+_For a package named `my_game`, the generated `.apk` will be located at `target/debug/apk/my_game.apk`. You can transfer this file to your device and install it directly._
 
 ## Keeping the screen on
 

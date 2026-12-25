@@ -9,9 +9,18 @@ Redixel uses a pure-Rust pipeline for WebAssembly, requiring no manual HTML or J
     cargo install wasm-server-runner
     ```
 
-2.  **Run the example:**
+2.  **Configure your game's project** in `.cargo/config.toml`, so that `cargo run` serves the build. The `net` feature does not compile for the browser without the flag:
+
+    ```toml
+    [target.wasm32-unknown-unknown]
+    runner = "wasm-server-runner"
+    rustflags = ["--cfg=web_sys_unstable_apis"]
+    ```
+
+3.  **Run your game:**
+
     ```sh
-    cargo run --release --manifest-path examples/shooter/Cargo.toml --target wasm32-unknown-unknown
+    cargo run --release --target wasm32-unknown-unknown
     ```
 
 > This will automatically compile, generate bindings and start a local server at `http://127.0.0.1:1334`.
@@ -61,7 +70,7 @@ await init();
 A page that shows one game after another, rather than one per page, stops each before the next. The module exports `shutdown`, which ends the engine's loop, removes its listeners and gives the GPU back, returning a promise that settles once it has, and `restart`, which starts the engine again afterwards. Initialising a module a second time does not start its engine again, so a game shown again is restarted rather than loaded anew, and its `.wasm` is not downloaded twice:
 
 ```js
-const game = await import("./pong.js");
+const game = await import("./my_game.js");
 await game.default();      // starts the engine
 await game.shutdown();     // stops it
 game.restart();            // starts it again

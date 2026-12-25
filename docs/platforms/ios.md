@@ -10,13 +10,15 @@ Redixel supports iOS through the same `Game`/`GameContext` API as every other pl
    rustup target add aarch64-apple-ios
    ```
 
-2. **Build the library:**
+2. **Set up your game's `Cargo.toml`:** Xcode links the game as a static library, so `crate-type` needs `staticlib` (see [your game's project](../getting-started.md#your-games-project)).
+
+3. **Build the library:**
 
    ```sh
-   cargo build --release --manifest-path examples/shooter/Cargo.toml --target aarch64-apple-ios --lib
+   cargo build --release --target aarch64-apple-ios --lib
    ```
 
-3. **Embed it in an Xcode project:** link the static library (`libshooter.a`, in `examples/shooter/target/aarch64-apple-ios/release/`) into an Xcode app target with no competing `main.swift`/`AppDelegate`, set `ios_main` as that target's entry point, then build/run from Xcode as usual.
+4. **Embed it in an Xcode project:** link the static library (`libmy_game.a` for a package named `my_game`, in `target/aarch64-apple-ios/release/`) into an Xcode app target with no competing `main.swift`/`AppDelegate`, set `ios_main` as that target's entry point, then build/run from Xcode as usual.
 
 > **Note:** Redixel doesn't generate the `.xcodeproj`/`.ipa` itself — that project lives in Xcode.
 

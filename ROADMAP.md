@@ -1,5 +1,7 @@
 # **Redixel Roadmap**
 
+Redixel is a 2D engine first. Its 3D is experimental: [Phase 4](#phase-4--experimental-3d) lists what it does and does not do today.
+
 Phases are grouped by area, not a strict sequence: work lands where it is needed, so later phases can be further along than earlier ones. Items link to their story on the [project board](https://github.com/orgs/Redixel-Team/projects/1) where one exists, and partially done items stay unchecked with a note on what is missing.
 
 ## **Phase 1 — Foundation & Lifecycle**
@@ -47,16 +49,24 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 - [ ] **Particle System:** Implement a lightweight engine-level structure to process and render thousands of ephemeral quads efficiently. The `shooter` and `shooter_mp` examples each carry their own copy today.
 - [ ] **Primitive Rendering:** Implement logic to draw debug shapes (lines, wireframe rectangles) for physics visualization.
 
-## **Phase 4 — The 3D Renderer**
+## **Phase 4 — Experimental 3D**
 
 **Goal:** Move from immediate-mode triangles to real 3D scenes.
 
-- [x] **3D Triangles:** `MeshBatch` draws flat-coloured and textured 3D triangles through a perspective projection, occluded by the depth buffer.
-- [ ] **Meshes & Model Transforms:** Upload indexed meshes once and transform them on the GPU with a per-model matrix, instead of re-sending CPU-transformed vertices every frame.
+The checked items are all that 3D does today, natively and on the web alike. The others it does not do yet.
+
+- [x] **3D Triangles:** Games draw unlit triangles one by one, in a flat colour or with a tinted texture. There are no mesh objects: the game moves the vertices itself, on the CPU, and all of them are sent to the GPU every frame.
+- [x] **3D Camera:** `Camera3d` sees the scene in perspective or orthographic, and gives the ray under the cursor ([#42]).
+- [x] **Occlusion:** The depth buffer hides what is behind opaque triangles. Translucent ones are not sorted, so the game draws them last, from back to front ([#68]).
+- [x] **Mixing With 2D:** 2D layers go behind or in front of the 3D scene, which also takes additive blending and bloom ([#122], [#136]).
+- [ ] **Meshes & Model Transforms:** Upload indexed meshes once and transform them on the GPU with a per-model matrix ([#179]).
 - [ ] **Lighting:** Vertex normals and basic shading ([#71]).
+- [ ] **Shadows:** A shadow map for one directional light ([#183]).
+- [ ] **Materials:** Shaders and materials of the game's own ([#84]).
 - [ ] **Model Loading:** Load 3D models from glTF ([#70]).
+- [ ] **Skeletal Animation:** Play the skins and animations of glTF models ([#184]).
 - [ ] **GPU Instancing:** Draw many copies of one mesh in a single draw call ([#69]).
-- [ ] **Back-Face Culling & MSAA:** Cull hidden faces and smooth geometry edges.
+- [ ] **Back-Face Culling & MSAA:** Cull hidden faces and smooth geometry edges ([#182]).
 
 ## **Phase 5 — Input & Camera Control**
 
@@ -158,3 +168,7 @@ Phases are grouped by area, not a strict sequence: work lands where it is needed
 [#122]: https://github.com/Redixel-Team/Redixel/issues/122
 [#136]: https://github.com/Redixel-Team/Redixel/issues/136
 [#144]: https://github.com/Redixel-Team/Redixel/issues/144
+[#179]: https://github.com/Redixel-Team/Redixel/issues/179
+[#182]: https://github.com/Redixel-Team/Redixel/issues/182
+[#183]: https://github.com/Redixel-Team/Redixel/issues/183
+[#184]: https://github.com/Redixel-Team/Redixel/issues/184

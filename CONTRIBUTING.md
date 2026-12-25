@@ -187,7 +187,7 @@ To run the same checks locally:
     - Build (`cargo build`, plus `cargo apk build` for Android)
     - Version and changelog (`.github/scripts/check-version.sh`)
 4.  **Code Review:** Request a review from a team member. You cannot merge your own code.
-5.  Once approved and the pipeline is green, the PR can be merged.
+5.  Once approved and the pipeline is green, the PR can be merged. The pipeline, except the version and changelog check, runs again on the target branch after the merge.
 
 ## License
 

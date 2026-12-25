@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `messages_per_tick`: its messages handed to the game each tick, 256 by default.
 - **Net:** `NetConfig::with_server_code` and `NetworkManager::certificate_code`: a player joins a self-signed server by typing its 10-character code. Native only; browsers still need the whole hash.
 - **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
-- **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error.
+- **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error. It also fuzzes the network parsers.
 - **Docs:** the [API reference](https://redixel-web.vercel.app/api/redixel/index.html) of every engine crate, with all features, published with each release.
 - **Docs:** `docs/stability.md`: what the public API is, which changes are breaking and which versions may have them, the platforms CI checks and the minimum toolchain, Rust 1.89, now set as `rust-version`.
 
@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - **Net:** a client that stops reading, floods a server with messages or announces large ones it never sends no longer grows the server's memory without limit, and a flood no longer lengthens every player's tick.
 - **Workspace:** the crates carry the version of the release they belong to; those of 0.7.0 still said 0.6.0, in profiling reports too. `Cargo.toml` is now the only place that states it, and the outdated `VERSION` file is gone.
+- **Net:** a client no longer joins a server that announces a tickrate too close to zero to use, which stopped its fixed updates.
 - **Net:** native clients ignored `NetConfig::server_cert_hash` and accepted any server when connecting by IP, so anyone on the network could pose as it. The hash is now enforced on every platform.
 
 ## [0.7.0]

@@ -87,6 +87,7 @@ redixel/
 │   ├── sprite/                 # Tinted 2D sprites, one animated from a spritesheet, over a textured crate in experimental 3D
 │   ├── triangle/               # Basic 2D rendering example
 │   └── triangle_3d/            # Experimental 3D: a rotating, unlit tetrahedron
+├── fuzz/                       # cargo-fuzz targets for the network parsers
 └── tools/
     ├── builder/                # Generates the games manifest for the web playground
     └── fps-bench/              # Frame-time and allocation benchmark run in CI

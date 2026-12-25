@@ -35,7 +35,7 @@ Then format with:
 cargo +nightly fmt
 ```
 
-Each example is its own Cargo workspace, so format them too: `cargo +nightly fmt --manifest-path examples/<name>/Cargo.toml`.
+Each example, and `fuzz`, is its own Cargo workspace, so format them too: `cargo +nightly fmt --manifest-path examples/<name>/Cargo.toml`.
 
 To format on save in VS Code, point rust-analyzer at the nightly formatter:
 
@@ -153,6 +153,16 @@ All changes must go through a Pull Request (PR).
   FPS_BENCH_QUADS=500 .github/scripts/vulkan-validated.sh target/x86_64-unknown-linux-gnu/debug/fps-bench /dev/null
   ```
 
+- **Fuzzing:** the targets in `fuzz/` feed random input to the network parsers. CI runs them for a short time on every PR that touches `redixel-net`, and for longer every week. To run one on Linux, with the nightly named in `.github/workflows/fuzz.yml`:
+
+  ```sh
+  cargo install cargo-fuzz --version 0.13.2 --locked
+  cargo +nightly-YYYY-MM-DD fuzz list
+  cargo +nightly-YYYY-MM-DD fuzz run frames -- -max_total_time=300 -max_len=65536 -timeout=10 -rss_limit_mb=1024 -malloc_limit_mb=8
+  ```
+
+  A failing input is saved in `fuzz/artifacts/`; in CI, it is an artifact of the run. Pass its path to `fuzz run frames` to repeat the failure. Fix the cause and add the case to the tests of `redixel-net`.
+
 ### 3\. Changelog
 
 - **Requirement:** You must update the `CHANGELOG.md` file for every substantive change.
@@ -178,7 +188,7 @@ A full game lives in its own repository, even when it uses the engine.
 
 - **Source:** `version` under `[workspace.package]` in the root `Cargo.toml` is the engine's only version number. Do not write it anywhere else.
 - **Starting a version:** a branch `dev-X.Y.Z` needs that version set to `X.Y.Z` and a `## [X.Y.Z]` section in `CHANGELOG.md`. CI requires both in every PR into the branch, and in the PR that takes it to `develop` or `main`.
-- **Lockfiles:** after changing the version, run `cargo metadata --format-version 1 > /dev/null` in the root and in each `examples/<name>`, and commit the updated `Cargo.lock` files.
+- **Lockfiles:** after changing the version, run `cargo metadata --format-version 1 > /dev/null` in the root, in each `examples/<name>` and in `fuzz`, and commit the updated `Cargo.lock` files.
 - **Tagging:** a tag `vX.Y.Z` must match the version in `Cargo.toml`, and its `CHANGELOG.md` section must have at least one entry. CI fails on the tag otherwise.
 
 To run the same checks locally:
@@ -200,6 +210,7 @@ To run the same checks locally:
     - Documentation (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p 'redixel*' --all-features` - no broken links)
     - Version and changelog (`.github/scripts/check-version.sh`)
     - AddressSanitizer, Vulkan validation layers and Miri (Linux only)
+    - Fuzzing, when the PR touches `redixel-net` (Linux only)
 4.  **Code Review:** Request a review from a team member. You cannot merge your own code.
 5.  Once approved and the pipeline is green, the PR can be merged. The pipeline, except the version and changelog check, runs again on the target branch after the merge.
 

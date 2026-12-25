@@ -15,6 +15,7 @@ use redixel_core::{
     ClientId, ConnectError, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, net::certificate_code,
 };
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
     runtime::{Builder, Runtime},
     sync::{
         OwnedSemaphorePermit, Semaphore,
@@ -40,7 +41,7 @@ use wtransport::{
 
 use crate::{
     config::{CertSource, HANDSHAKE_TIMEOUT, NetConfig, NetMode, PeerLimits},
-    frame::{FrameTooLarge, MAX_FRAME_LEN, parse_welcome, payload_len},
+    frame::{FrameTooLarge, MAX_FRAME_LEN, parse_hello, parse_welcome, payload_len},
     inbound::{Inbound, InboundQueue},
     peer_queue::{ByteQueue, InboundPeer, Queued, Received},
     rate::RateLimit,
@@ -52,9 +53,6 @@ const RTT_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Memory set aside for a reliable frame's payload before any of it arrives.
 const FIRST_READ_LEN: usize = 16 * 1024;
-
-/// Bytes of the handshake hello frame: `[u64 protocol_id]`.
-const HELLO_LEN: usize = 8;
 
 /// Bytes of the handshake welcome frame: `[u64 client_id][f64 tickrate]`.
 const WELCOME_LEN: usize = 16;
@@ -143,7 +141,7 @@ async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), Stream
 }
 
 /// Reads the header of the next frame, or `None` once the stream ends or errors.
-async fn read_header(recv: &mut RecvStream, limit: usize) -> Option<Result<usize, FrameTooLarge>> {
+async fn read_header(recv: &mut (impl AsyncRead + Unpin), limit: usize) -> Option<Result<usize, FrameTooLarge>> {
     let mut header: [u8; 4] = [0; 4];
     recv.read_exact(&mut header).await.ok()?;
     Some(payload_len(header, limit))
@@ -158,7 +156,7 @@ fn next_read_len(received: usize, len: usize) -> usize {
 
 /// Reads the `len`-byte payload that follows a header, or `None` if the stream
 /// ends or errors before all of it arrives.
-async fn read_payload(recv: &mut RecvStream, len: usize) -> Option<Vec<u8>> {
+async fn read_payload(recv: &mut (impl AsyncRead + Unpin), len: usize) -> Option<Vec<u8>> {
     let mut payload: Vec<u8> = Vec::new();
 
     while payload.len() < len {
@@ -174,7 +172,7 @@ async fn read_payload(recv: &mut RecvStream, len: usize) -> Option<Vec<u8>> {
 
 /// Reads one length-prefixed frame, or `None` once the stream ends, errors, or
 /// announces a payload larger than `limit`.
-async fn read_frame(recv: &mut RecvStream, limit: usize) -> Option<Vec<u8>> {
+pub(crate) async fn read_frame(recv: &mut (impl AsyncRead + Unpin), limit: usize) -> Option<Vec<u8>> {
     let len: usize = read_header(recv, limit)
         .await?
         .inspect_err(|e: &FrameTooLarge| log::warn!("Dropping a peer's stream: {e}."))
@@ -584,13 +582,8 @@ async fn establish(
     };
 
     let hello: Option<Vec<u8>> = read_frame(&mut recv, max_message_bytes).await;
-    let peer_protocol: Option<u64> = hello
-        .as_ref()
-        .and_then(|frame: &Vec<u8>| frame.get(0..HELLO_LEN))
-        .and_then(|bytes: &[u8]| bytes.try_into().ok())
-        .map(u64::from_le_bytes);
 
-    match peer_protocol {
+    match hello.as_deref().and_then(parse_hello) {
         Some(peer) if peer == protocol_id => {}
         Some(peer) => {
             log::warn!("Rejecting client {id}: protocol id {peer:#018x} != {protocol_id:#018x}.");

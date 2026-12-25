@@ -258,8 +258,8 @@ impl NetworkManager for NoOpNetwork {
 ///
 /// This is the storage primitive only. Reconciliation on top of it also needs
 /// the client to reproduce the server's simulation step for step — the engine
-/// does not guarantee that today, and no shipped example depends on it. Treat
-/// the pattern below as the shape of the solution, not a turnkey one.
+/// does not guarantee that today. Treat the pattern below as the shape of the
+/// solution, not a turnkey one.
 ///
 /// # Prediction / reconciliation pattern
 /// Tag everything with the fixed tick from

@@ -197,6 +197,7 @@ To run the same checks locally:
     - Linter (`cargo clippy -- -D warnings` - no warnings allowed)
     - Tests (`cargo test`, with and without the `net` feature)
     - Build (`cargo build`, plus `cargo apk build` for Android)
+    - Documentation (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p 'redixel*' --all-features` - no broken links)
     - Version and changelog (`.github/scripts/check-version.sh`)
     - AddressSanitizer, Vulkan validation layers and Miri (Linux only)
 4.  **Code Review:** Request a review from a team member. You cannot merge your own code.

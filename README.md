@@ -60,6 +60,7 @@ Most of them also run in the [online playground](https://redixel-web.vercel.app/
 | [Profiling](./docs/profiling.md)             | Per-phase frame timings and comparing two runs              |
 | [Architecture](./docs/architecture.md)       | Crate layers and directory structure                        |
 | [Configuration](./config/CONFIG.md)          | `config.json` options                                       |
+| [API Reference](https://redixel-web.vercel.app/api/redixel/index.html) | Every public type and function of the latest release |
 | [Roadmap](./ROADMAP.md)                      | What is done and what is planned, phase by phase            |
 | [Changelog](./CHANGELOG.md)                  | Release history                                             |
 

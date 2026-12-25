@@ -1,0 +1,72 @@
+name: Fuzz
+
+on:
+  pull_request:
+    branches: ['main', 'develop', 'dev-*']
+    paths:
+      - 'crates/redixel-net/**'
+      - 'fuzz/**'
+      - '.github/workflows/fuzz.yml'
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new commit in a PR cancels its previous run; each other run has its own group
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Fuzzing needs nightly; the same date as sanitizers.yml
+  RUSTUP_TOOLCHAIN: nightly-2026-07-28
+
+jobs:
+  fuzz:
+    name: Network Parsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Build Targets
+        run: cargo fuzz build
+
+      # Every target runs, even after one has failed
+      - name: Run Targets
+        run: |
+          targets=$(cargo fuzz list)
+          failed=0
+          for target in $targets; do
+            echo "::group::$target"
+            cargo fuzz run "$target" -- -max_total_time="$TARGET_SECONDS" -max_len=65536 \
+              -timeout=10 -rss_limit_mb=1024 -malloc_limit_mb=8 || failed=1
+            echo "::endgroup::"
+          done
+          exit "$failed"
+        env:
+          TARGET_SECONDS: ${{ github.event_name == 'pull_request' && 30 || 1200 }}
+
+      - name: Upload Failing Inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failing-inputs
+          path: fuzz/artifacts
+          if-no-files-found: ignore

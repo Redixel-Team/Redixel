@@ -7,7 +7,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -17,7 +17,7 @@ use redixel_core::{
 use tokio::{
     runtime::{Builder, Runtime},
     sync::{
-        Semaphore,
+        OwnedSemaphorePermit, Semaphore,
         mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     },
 };
@@ -40,19 +40,18 @@ use wtransport::{
 
 use crate::{
     config::{CertSource, HANDSHAKE_TIMEOUT, NetConfig, NetMode, PeerLimits},
-    frame::parse_welcome,
+    frame::{FrameTooLarge, MAX_FRAME_LEN, parse_welcome, payload_len},
     inbound::{Inbound, InboundQueue},
-    peer_queue::{ByteQueue, InboundPeer, Queued},
+    peer_queue::{ByteQueue, InboundPeer, Queued, Received},
+    rate::RateLimit,
     seq,
 };
 
 /// How often the client refreshes its RTT reading from the connection.
 const RTT_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Hard cap on a single reliable frame. The receiver allocates exactly the
-/// length a peer announces, so this bounds that allocation: without it a corrupt
-/// or hostile peer could request a 4 GiB reservation with four bytes.
-const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
+/// Memory set aside for a reliable frame's payload before any of it arrives.
+const FIRST_READ_LEN: usize = 16 * 1024;
 
 /// Bytes of the handshake hello frame: `[u64 protocol_id]`.
 const HELLO_LEN: usize = 8;
@@ -70,6 +69,33 @@ const TOO_SLOW_CODE: u32 = 2;
 /// Least memory a peer's send queue may be configured to, below which QUIC's
 /// share of it would hold only a handful of packets.
 const MIN_SEND_QUEUE_BYTES: usize = 64 * 1024;
+
+/// Least memory a peer's incoming messages may be configured to, below which
+/// QUIC's share of it would hold only a handful of packets.
+const MIN_RECEIVE_QUEUE_BYTES: usize = 256 * 1024;
+
+/// Most memory they may be configured to: what the semaphore behind the queue and
+/// QUIC's windows can both count.
+const MAX_RECEIVE_QUEUE_BYTES: usize = if Semaphore::MAX_PERMITS < u32::MAX as usize {
+    Semaphore::MAX_PERMITS
+} else {
+    u32::MAX as usize
+};
+
+/// Least the largest message a peer may send can be configured to.
+const MIN_MAX_MESSAGE_BYTES: usize = 1024;
+
+/// Least bytes per second a peer may be held to.
+const MIN_BYTES_PER_SECOND: usize = 16 * 1024;
+
+/// Streams of each kind a peer may have open at once. A session needs two
+/// bidirectional ones, and HTTP/3 three unidirectional; each costs the server some
+/// memory of its own, whatever the receive window.
+const MAX_PEER_STREAMS: u32 = 8;
+
+/// QUIC application error code sent to a peer disconnected for announcing a
+/// message larger than the server takes.
+const MESSAGE_TOO_LARGE_CODE: u32 = 4;
 
 /// QUIC application error code sent to a server whose certificate does not match
 /// the code the client was given.
@@ -116,36 +142,44 @@ async fn write_frame(send: &mut SendStream, payload: &[u8]) -> Result<(), Stream
     Ok(())
 }
 
-/// Reads one length-prefixed frame, or `None` once the stream ends, errors, or
-/// announces a frame larger than [`MAX_FRAME_LEN`].
-async fn read_frame(recv: &mut RecvStream) -> Option<Vec<u8>> {
-    let mut len_buf: [u8; 4] = [0; 4];
-    recv.read_exact(&mut len_buf).await.ok()?;
-
-    let len: usize = u32::from_le_bytes(len_buf) as usize;
-    if len > MAX_FRAME_LEN {
-        log::warn!("Peer announced a {len}-byte frame over the {MAX_FRAME_LEN}-byte limit; dropping the stream.");
-        return None;
-    }
-
-    let mut buf: Vec<u8> = vec![0; len];
-    recv.read_exact(&mut buf).await.ok()?;
-    Some(buf)
+/// Reads the header of the next frame, or `None` once the stream ends or errors.
+async fn read_header(recv: &mut RecvStream, limit: usize) -> Option<Result<usize, FrameTooLarge>> {
+    let mut header: [u8; 4] = [0; 4];
+    recv.read_exact(&mut header).await.ok()?;
+    Some(payload_len(header, limit))
 }
 
-/// Spawns the reliable writer and the reliable/datagram readers for one
-/// connection, tagging inbound messages with `msg_client`.
-fn spawn_connection_tasks<P: AsRef<[u8]> + Send + Sync + 'static>(
-    conn: Arc<Connection>,
-    send: SendStream,
-    recv: RecvStream,
-    reliable_rx: UnboundedReceiver<P>,
-    msg_client: ClientId,
-    inbound_tx: UnboundedSender<InboundEvent>,
-) {
-    tokio::spawn(reliable_writer(send, reliable_rx));
-    tokio::spawn(reliable_reader(recv, msg_client, inbound_tx.clone()));
-    tokio::spawn(datagram_reader(conn, msg_client, inbound_tx));
+/// How much more of a `len`-byte payload to make room for once `received` of it is
+/// here: as much again, so that a peer has to send a payload to have it take up
+/// memory, however long it says it is.
+fn next_read_len(received: usize, len: usize) -> usize {
+    received.max(FIRST_READ_LEN).min(len - received)
+}
+
+/// Reads the `len`-byte payload that follows a header, or `None` if the stream
+/// ends or errors before all of it arrives.
+async fn read_payload(recv: &mut RecvStream, len: usize) -> Option<Vec<u8>> {
+    let mut payload: Vec<u8> = Vec::new();
+
+    while payload.len() < len {
+        let received: usize = payload.len();
+        let more: usize = next_read_len(received, len);
+        payload.reserve_exact(more);
+        payload.resize(received + more, 0);
+        recv.read_exact(&mut payload[received..]).await.ok()?;
+    }
+
+    Some(payload)
+}
+
+/// Reads one length-prefixed frame, or `None` once the stream ends, errors, or
+/// announces a payload larger than `limit`.
+async fn read_frame(recv: &mut RecvStream, limit: usize) -> Option<Vec<u8>> {
+    let len: usize = read_header(recv, limit)
+        .await?
+        .inspect_err(|e: &FrameTooLarge| log::warn!("Dropping a peer's stream: {e}."))
+        .ok()?;
+    read_payload(recv, len).await
 }
 
 /// Whether a reliable message fits in one frame, reporting it if not.
@@ -175,12 +209,12 @@ async fn reliable_writer<P: AsRef<[u8]>>(mut send: SendStream, mut rx: Unbounded
     send.finish().await.ok();
 }
 
-/// Forwards inbound reliable frames as [`Inbound::Message`]s.
-async fn reliable_reader(mut recv: RecvStream, client: ClientId, tx: UnboundedSender<InboundEvent>) {
-    while let Some(payload) = read_frame(&mut recv).await {
+/// Forwards the server's reliable frames to the client as [`Inbound::Message`]s.
+async fn reliable_reader(mut recv: RecvStream, tx: UnboundedSender<InboundEvent>) {
+    while let Some(payload) = read_frame(&mut recv, MAX_FRAME_LEN).await {
         let sent: bool = tx
             .send(Inbound::Message {
-                client,
+                client: SERVER_ID,
                 channel: NetworkChannel::ReliableOrdered,
                 payload,
             })
@@ -192,11 +226,95 @@ async fn reliable_reader(mut recv: RecvStream, client: ClientId, tx: UnboundedSe
     }
 }
 
-/// Reassembles inbound datagram fragments (newest-wins) into whole messages and
-/// forwards them as [`Inbound::Message`]s.
-async fn datagram_reader(conn: Arc<Connection>, client: ClientId, tx: UnboundedSender<InboundEvent>) {
-    let mut reassembler: seq::Reassembler = seq::Reassembler::new();
+/// Waits until `limit` lets `cost` through.
+async fn throttle(limit: &mut RateLimit, cost: usize) {
+    while let Err(wait) = limit.take(cost, Instant::now()) {
+        tokio::time::sleep(wait).await;
+    }
+}
 
+/// Forwards a peer's reliable frames to the game, no faster than `limits` allows.
+///
+/// A payload is read only once its peer has the rate and the room for it. Until
+/// then it stays in QUIC's receive window, and past that on the peer's side: a
+/// reliable message cannot be dropped, and a peer that keeps its queue full forever
+/// costs no more than the queue. A frame over the limit cannot be skipped either,
+/// so it disconnects the peer.
+async fn peer_reliable_reader(
+    conn: Arc<Connection>,
+    mut recv: RecvStream,
+    client: ClientId,
+    limits: PeerLimits,
+    queue: Arc<ByteQueue<Received>>,
+) {
+    let reading = async {
+        let now: Instant = Instant::now();
+        let mut messages: RateLimit = RateLimit::new(limits.messages_per_second, now);
+        let mut bytes: RateLimit = RateLimit::new(limits.bytes_per_second, now);
+
+        while let Some(header) = read_header(&mut recv, limits.max_message_bytes).await {
+            let len: usize = match header {
+                Ok(len) => len,
+                Err(e) => {
+                    log::warn!("Disconnecting client {client}: {e} (PeerLimits::max_message_bytes).");
+                    conn.close(VarInt::from_u32(MESSAGE_TOO_LARGE_CODE), b"message too large");
+                    return;
+                }
+            };
+
+            throttle(&mut messages, 1).await;
+            throttle(&mut bytes, len).await;
+            let room: OwnedSemaphorePermit = queue.reserve(len).await;
+            let Some(payload): Option<Vec<u8>> = read_payload(&mut recv, len).await else {
+                return;
+            };
+
+            let channel: NetworkChannel = NetworkChannel::ReliableOrdered;
+            queue.push_reserved(Received { channel, payload }, room);
+        }
+    };
+
+    // A peer that left must not stay in the game while what it had sent trickles in.
+    tokio::select! {
+        biased;
+        () = reading => {}
+        _ = conn.closed() => {}
+    }
+}
+
+/// Forwards a peer's unreliable messages to the game, dropping those over `limits`
+/// or with no room in its queue. It never waits for either, so QUIC's datagram
+/// buffer keeps moving.
+async fn peer_datagram_reader(conn: Arc<Connection>, limits: PeerLimits, queue: Arc<ByteQueue<Received>>) {
+    let now: Instant = Instant::now();
+    let mut messages: RateLimit = RateLimit::new(limits.messages_per_second, now);
+    let mut bytes: RateLimit = RateLimit::new(limits.bytes_per_second, now);
+
+    datagram_reader(
+        conn,
+        seq::Reassembler::with_max_len(limits.max_message_bytes),
+        |len: usize| bytes.take(len, Instant::now()).is_ok(),
+        |payload: Vec<u8>| {
+            let len: usize = payload.len();
+            let channel: NetworkChannel = NetworkChannel::UnreliableSequenced;
+            let taken: bool =
+                messages.take(1, Instant::now()).is_ok() && queue.try_push(Received { channel, payload }, len).is_ok();
+            if !taken {
+                log::debug!("Dropping a peer's {len}-byte unreliable message: over its limits.");
+            }
+        },
+    )
+    .await;
+}
+
+/// Reassembles inbound datagram fragments (newest-wins) into whole messages and
+/// hands them to `deliver`. Datagrams whose length `admit` refuses are dropped.
+async fn datagram_reader(
+    conn: Arc<Connection>,
+    mut reassembler: seq::Reassembler,
+    mut admit: impl FnMut(usize) -> bool,
+    mut deliver: impl FnMut(Vec<u8>),
+) {
     loop {
         let dgram: Datagram = match conn.receive_datagram().await {
             Ok(dgram) => dgram,
@@ -204,6 +322,10 @@ async fn datagram_reader(conn: Arc<Connection>, client: ClientId, tx: UnboundedS
         };
 
         let data: Bytes = dgram.payload();
+        if !admit(data.len()) {
+            continue;
+        }
+
         let Some((seq_num, index, count, fragment)): Option<(u32, u16, u16, &[u8])> = seq::split(&data) else {
             continue;
         };
@@ -212,17 +334,7 @@ async fn datagram_reader(conn: Arc<Connection>, client: ClientId, tx: UnboundedS
             continue;
         };
 
-        let sent: bool = tx
-            .send(Inbound::Message {
-                client,
-                channel: NetworkChannel::UnreliableSequenced,
-                payload,
-            })
-            .is_ok();
-
-        if !sent {
-            break;
-        }
+        deliver(payload);
     }
 }
 
@@ -306,13 +418,13 @@ enum Ctrl {
 ///
 /// `reliable` is `None` once the peer fell behind and is being disconnected.
 ///
-/// `_inbound_tx` keeps the peer's inbound channel open for as long as the peer
-/// holds its slot, so the game hears `Disconnected` only once the slot is free.
+/// `_inbound` keeps the peer's inbound channel open for as long as the peer holds
+/// its slot, so the game hears `Disconnected` only once the slot is free.
 struct ConnHandle {
-    conn:        Arc<Connection>,
-    reliable:    Option<ByteQueue<Bytes>>,
-    send_seq:    u32,
-    _inbound_tx: UnboundedSender<InboundEvent>,
+    conn:     Arc<Connection>,
+    reliable: Option<ByteQueue<Bytes>>,
+    send_seq: u32,
+    _inbound: Arc<ByteQueue<Received>>,
 }
 
 /// Queues a reliable message for one peer, disconnecting it if it does not fit.
@@ -369,7 +481,7 @@ async fn run_server(
     tickrate: f64,
     protocol_id: u64,
     max_clients: usize,
-    reliable_bytes: usize,
+    limits: PeerLimits,
     handshake_timeout: Duration,
     peers_tx: UnboundedSender<InboundPeer>,
     mut outbound_rx: UnboundedReceiver<Queued<Outgoing>>,
@@ -400,7 +512,7 @@ async fn run_server(
                     id,
                     tickrate,
                     protocol_id,
-                    reliable_bytes,
+                    limits,
                     handshake_timeout,
                     ctrl_tx.clone(),
                 ));
@@ -444,6 +556,7 @@ async fn establish(
     id: ClientId,
     tickrate: f64,
     protocol_id: u64,
+    max_message_bytes: usize,
 ) -> Option<(Arc<Connection>, SendStream, RecvStream)> {
     let session_request: SessionRequest = match incoming.await {
         Ok(request) => request,
@@ -470,7 +583,7 @@ async fn establish(
         }
     };
 
-    let hello: Option<Vec<u8>> = read_frame(&mut recv).await;
+    let hello: Option<Vec<u8>> = read_frame(&mut recv, max_message_bytes).await;
     let peer_protocol: Option<u64> = hello
         .as_ref()
         .and_then(|frame: &Vec<u8>| frame.get(0..HELLO_LEN))
@@ -512,12 +625,13 @@ async fn handshake_server(
     id: ClientId,
     tickrate: f64,
     protocol_id: u64,
-    reliable_bytes: usize,
+    limits: PeerLimits,
     handshake_timeout: Duration,
     ctrl_tx: UnboundedSender<Ctrl>,
 ) {
+    let establishing = establish(incoming, id, tickrate, protocol_id, limits.max_message_bytes);
     let established: Option<(Arc<Connection>, SendStream, RecvStream)> =
-        match tokio::time::timeout(handshake_timeout, establish(incoming, id, tickrate, protocol_id)).await {
+        match tokio::time::timeout(handshake_timeout, establishing).await {
             Ok(established) => established,
             Err(_) => {
                 log::warn!("Rejecting client {id}: handshake did not complete within {handshake_timeout:?}.");
@@ -530,28 +644,84 @@ async fn handshake_server(
         return;
     };
 
-    let (reliable, reliable_rx): (ByteQueue<Bytes>, UnboundedReceiver<Queued<Bytes>>) = ByteQueue::new(reliable_bytes);
-    let (inbound_tx, inbound_rx): (UnboundedSender<InboundEvent>, UnboundedReceiver<InboundEvent>) =
-        unbounded_channel();
+    let (reliable, reliable_rx): (ByteQueue<Bytes>, UnboundedReceiver<Queued<Bytes>>) =
+        ByteQueue::new(limits.send_queue_bytes - 2 * (limits.send_queue_bytes / 8));
+    let (inbound, inbound_rx): (ByteQueue<Received>, UnboundedReceiver<Queued<Received>>) =
+        ByteQueue::new(limits.receive_queue_bytes / 2);
+    let inbound: Arc<ByteQueue<Received>> = Arc::new(inbound);
     ctrl_tx
         .send(Ctrl::Ready {
             client: id,
             handle: ConnHandle {
-                conn:        conn.clone(),
-                reliable:    Some(reliable),
-                send_seq:    0,
-                _inbound_tx: inbound_tx.clone(),
+                conn:     conn.clone(),
+                reliable: Some(reliable),
+                send_seq: 0,
+                _inbound: inbound.clone(),
             },
             peer:   InboundPeer::new(id, inbound_rx),
         })
         .ok();
 
-    spawn_connection_tasks(conn.clone(), send, recv, reliable_rx, id, inbound_tx);
+    tokio::spawn(reliable_writer(send, reliable_rx));
+    tokio::spawn(peer_reliable_reader(conn.clone(), recv, id, limits, inbound.clone()));
+    tokio::spawn(peer_datagram_reader(conn.clone(), limits, inbound));
 
     tokio::spawn(async move {
         conn.closed().await;
         ctrl_tx.send(Ctrl::Closed { client: id }).ok();
     });
+}
+
+/// `limits` with every value raised or lowered to what a server can work with.
+fn clamped(limits: PeerLimits) -> PeerLimits {
+    let receive_queue_bytes: usize = limits
+        .receive_queue_bytes
+        .clamp(MIN_RECEIVE_QUEUE_BYTES, MAX_RECEIVE_QUEUE_BYTES);
+    let most_message_bytes: usize = (receive_queue_bytes / 8).min(MAX_FRAME_LEN);
+    if limits.max_message_bytes > most_message_bytes {
+        log::warn!(
+            "PeerLimits::max_message_bytes is {}, but only {most_message_bytes} fit in {receive_queue_bytes} \
+             receive_queue_bytes.",
+            limits.max_message_bytes
+        );
+    }
+
+    PeerLimits {
+        send_queue_bytes: limits
+            .send_queue_bytes
+            .clamp(MIN_SEND_QUEUE_BYTES, Semaphore::MAX_PERMITS),
+        messages_per_tick: limits.messages_per_tick.max(1),
+        receive_queue_bytes,
+        max_message_bytes: limits
+            .max_message_bytes
+            .clamp(MIN_MAX_MESSAGE_BYTES, most_message_bytes),
+        messages_per_second: limits.messages_per_second.max(1),
+        bytes_per_second: limits.bytes_per_second.max(MIN_BYTES_PER_SECOND),
+    }
+}
+
+/// QUIC's share of what `limits`, already [`clamped`], lets a peer take up.
+///
+/// - Sending: one eighth for the stream buffer and one for the datagram buffer,
+///   which drops its oldest datagrams by itself when full.
+/// - Receiving: the same, with a quarter of the stream's eighth kept for the other
+///   streams, so that a game stream nobody is reading does not block HTTP/3's own.
+///   Of the rest, a half is the peer's queue, and a quarter an unreliable message
+///   and its fragments. A reliable one still arriving takes its room in the queue.
+fn quic_transport(limits: &PeerLimits) -> QuicTransportConfig {
+    let send: usize = limits.send_queue_bytes / 8;
+    let receive: u32 = (limits.receive_queue_bytes / 8) as u32;
+
+    let mut transport: QuicTransportConfig = QuicTransportConfig::default();
+    transport
+        .send_window(send as u64)
+        .datagram_send_buffer_size(send)
+        .stream_receive_window((receive - receive / 4).into())
+        .receive_window(receive.into())
+        .datagram_receive_buffer_size(Some(receive as usize))
+        .max_concurrent_bidi_streams(MAX_PEER_STREAMS.into())
+        .max_concurrent_uni_streams(MAX_PEER_STREAMS.into());
+    transport
 }
 
 /// Authoritative server over WebTransport (any native target), QUIC/HTTP-3
@@ -565,7 +735,7 @@ pub struct WebTransportServer {
     peers:             Vec<InboundPeer>,
     messages_per_tick: usize,
     outbound:          ByteQueue<Outgoing>,
-    queue:             InboundQueue<Vec<u8>>,
+    queue:             InboundQueue<Queued<Received>>,
 }
 
 impl WebTransportServer {
@@ -610,14 +780,10 @@ impl WebTransportServer {
         let (peers_tx, new_peers_rx): (UnboundedSender<InboundPeer>, UnboundedReceiver<InboundPeer>) =
             unbounded_channel();
 
-        let send_queue_bytes: usize = limits
-            .send_queue_bytes
-            .clamp(MIN_SEND_QUEUE_BYTES, Semaphore::MAX_PERMITS);
-        // One eighth for QUIC's stream buffer and one for its datagram buffer,
-        // which drops its oldest datagrams by itself when full.
-        let quic_buffer: usize = send_queue_bytes / 8;
+        let limits: PeerLimits = clamped(limits);
+        let transport: QuicTransportConfig = quic_transport(&limits);
         let (outbound, outbound_rx): (ByteQueue<Outgoing>, UnboundedReceiver<Queued<Outgoing>>) =
-            ByteQueue::new(send_queue_bytes);
+            ByteQueue::new(limits.send_queue_bytes);
 
         let cert: CertSource = cert.clone();
         let (endpoint, cert_hash): (Endpoint<endpoint_side::Server>, Option<[u8; 32]>) =
@@ -631,11 +797,6 @@ impl WebTransportServer {
                         .map(|c: &Certificate| *c.hash().as_ref()),
                     CertSource::Pem { .. } => None,
                 };
-
-                let mut transport: QuicTransportConfig = QuicTransportConfig::default();
-                transport
-                    .send_window(quic_buffer as u64)
-                    .datagram_send_buffer_size(quic_buffer);
 
                 let mut config: ServerConfig = ServerConfig::builder()
                     .with_bind_address(bind)
@@ -652,7 +813,7 @@ impl WebTransportServer {
             tickrate,
             protocol_id,
             max_clients.max(1),
-            send_queue_bytes - 2 * quic_buffer,
+            limits,
             handshake_timeout,
             peers_tx,
             outbound_rx,
@@ -664,7 +825,7 @@ impl WebTransportServer {
             cert_hash,
             new_peers_rx,
             peers: Vec::new(),
-            messages_per_tick: limits.messages_per_tick.max(1),
+            messages_per_tick: limits.messages_per_tick,
             outbound,
             queue: InboundQueue::new(),
         })
@@ -836,7 +997,7 @@ async fn client_handshake(
         return Err(ConnectError::Failed);
     }
 
-    let welcome: Vec<u8> = match read_frame(&mut recv).await {
+    let welcome: Vec<u8> = match read_frame(&mut recv, MAX_FRAME_LEN).await {
         Some(frame) => frame,
         None => {
             log::error!("webtransport: server closed before the welcome frame (protocol id mismatch?)");
@@ -905,7 +1066,24 @@ async fn run_client(
     inbound_tx.send(Inbound::Connected(id)).ok();
 
     let (reliable_tx, reliable_rx): (UnboundedSender<Bytes>, UnboundedReceiver<Bytes>) = unbounded_channel();
-    spawn_connection_tasks(conn.clone(), send, recv, reliable_rx, SERVER_ID, inbound_tx.clone());
+    tokio::spawn(reliable_writer(send, reliable_rx));
+    tokio::spawn(reliable_reader(recv, inbound_tx.clone()));
+
+    let unreliable_tx: UnboundedSender<InboundEvent> = inbound_tx.clone();
+    tokio::spawn(datagram_reader(
+        conn.clone(),
+        seq::Reassembler::new(),
+        |_: usize| true,
+        move |payload: Vec<u8>| {
+            unreliable_tx
+                .send(Inbound::Message {
+                    client: SERVER_ID,
+                    channel: NetworkChannel::UnreliableSequenced,
+                    payload,
+                })
+                .ok();
+        },
+    ));
 
     let watch_conn: Arc<Connection> = conn.clone();
     tokio::spawn(async move {
@@ -1192,10 +1370,13 @@ mod tests {
     };
 
     use super::{
-        MIN_SEND_QUEUE_BYTES, WebTransportClient, WebTransportServer, read_frame, self_signed_identity, try_build,
-        write_frame,
+        FIRST_READ_LEN, MIN_RECEIVE_QUEUE_BYTES, MIN_SEND_QUEUE_BYTES, WebTransportClient, WebTransportServer, clamped,
+        next_read_len, read_frame, self_signed_identity, try_build, write_frame,
     };
-    use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, PeerLimits, build};
+    use crate::{
+        config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, PeerLimits, build},
+        frame::MAX_FRAME_LEN,
+    };
 
     const SETTLE_BUDGET: Duration = Duration::from_secs(HANDSHAKE_TIMEOUT.as_secs() * 3);
     const REJECT_BUDGET: Duration = Duration::from_secs(3);
@@ -1584,7 +1765,7 @@ mod tests {
             write_frame(send, &DEFAULT_PROTOCOL_ID.to_le_bytes())
                 .await
                 .expect("hello is sent");
-            read_frame(recv).await.expect("server welcomes the peer")
+            read_frame(recv, MAX_FRAME_LEN).await.expect("server welcomes the peer")
         });
 
         let id: ClientId = ClientId::from_le_bytes(welcome[..8].try_into().expect("welcome starts with the id"));
@@ -1710,6 +1891,235 @@ mod tests {
         });
 
         assert!(received.iter().copied().eq(0..FLOOD), "{received:?}");
+    }
+
+    #[test]
+    fn a_payload_takes_up_memory_only_as_it_arrives() {
+        assert_eq!(next_read_len(0, MAX_FRAME_LEN), FIRST_READ_LEN);
+        assert_eq!(next_read_len(0, 10), 10);
+
+        let mut received: usize = 0;
+        while received < MAX_FRAME_LEN {
+            let more: usize = next_read_len(received, MAX_FRAME_LEN);
+            assert!(more > 0 && more <= received.max(FIRST_READ_LEN));
+            received += more;
+        }
+        assert_eq!(received, MAX_FRAME_LEN);
+    }
+
+    #[test]
+    fn limits_no_server_can_work_with_are_clamped() {
+        let least: PeerLimits = clamped(PeerLimits {
+            send_queue_bytes:    0,
+            messages_per_tick:   0,
+            receive_queue_bytes: 0,
+            max_message_bytes:   0,
+            messages_per_second: 0,
+            bytes_per_second:    0,
+        });
+        assert_eq!(least.receive_queue_bytes, MIN_RECEIVE_QUEUE_BYTES);
+        assert!(least.max_message_bytes > 0 && least.messages_per_second > 0 && least.bytes_per_second > 0);
+
+        let most: PeerLimits = clamped(PeerLimits {
+            send_queue_bytes:    usize::MAX,
+            messages_per_tick:   usize::MAX,
+            receive_queue_bytes: usize::MAX,
+            max_message_bytes:   usize::MAX,
+            messages_per_second: usize::MAX,
+            bytes_per_second:    usize::MAX,
+        });
+        assert_eq!(most.max_message_bytes, MAX_FRAME_LEN);
+
+        let defaults: PeerLimits = PeerLimits::default();
+        assert_eq!(clamped(defaults).max_message_bytes, defaults.max_message_bytes);
+        drop(server_with_limits(1, most));
+    }
+
+    /// No limit on the rate, for tests about the other limits.
+    const UNTHROTTLED: PeerLimits = PeerLimits {
+        send_queue_bytes:    8 * 1024 * 1024,
+        messages_per_tick:   usize::MAX,
+        receive_queue_bytes: MIN_RECEIVE_QUEUE_BYTES,
+        max_message_bytes:   MIN_RECEIVE_QUEUE_BYTES / 8,
+        messages_per_second: usize::MAX,
+        bytes_per_second:    usize::MAX,
+    };
+
+    #[test]
+    fn a_flood_never_holds_more_than_the_receive_queue_and_loses_nothing_reliable() {
+        const MESSAGE_LEN: usize = 8 * 1024;
+        const FLOOD: u32 = 256;
+
+        let mut server: WebTransportServer = server_with_limits(1, UNTHROTTLED);
+        let mut flooder: WebTransportClient = client_to(server.local_addr(), &joining(&server));
+        assert!(pump(&mut server, &mut flooder, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        // Eight times the whole limit.
+        for number in 0..FLOOD {
+            let mut payload: Vec<u8> = vec![0; MESSAGE_LEN];
+            payload[..4].copy_from_slice(&number.to_le_bytes());
+            flooder.send(SERVER_ID, NetworkChannel::ReliableOrdered, &payload);
+        }
+        // Time for all of it to arrive, were there nothing to stop it.
+        sleep(Duration::from_millis(500));
+
+        let mut received: Vec<u32> = Vec::new();
+        pump(&mut server, &mut flooder, SETTLE_BUDGET, |s, _c| {
+            let mut held: usize = 0;
+            while let Some(event) = s.poll() {
+                if let NetworkEvent::Message(_, _, payload) = event {
+                    held += payload.len();
+                    received.push(u32::from_le_bytes(payload[..4].try_into().expect("four bytes")));
+                }
+            }
+            assert!(held <= MIN_RECEIVE_QUEUE_BYTES / 2, "{held} bytes were waiting at once");
+            received.len() == FLOOD as usize
+        });
+
+        assert!(received.iter().copied().eq(0..FLOOD), "{received:?}");
+    }
+
+    #[test]
+    fn a_flooder_with_a_full_queue_leaves_at_once_and_frees_its_slot() {
+        const FLOOD: usize = 4000;
+
+        let limits: PeerLimits = PeerLimits {
+            messages_per_tick: 1,
+            ..UNTHROTTLED
+        };
+        let mut server: WebTransportServer = server_with_limits(1, limits);
+        let addr: SocketAddr = server.local_addr();
+
+        // More than the queue and QUIC's window hold, so it is still sending when it leaves.
+        let mut flooder: StalledPeer = stall_handshake(addr);
+        let send: &mut SendStream = &mut flooder.streams.0;
+        flooder.runtime.block_on(async move {
+            write_frame(send, &DEFAULT_PROTOCOL_ID.to_le_bytes())
+                .await
+                .expect("hello is sent");
+            let flood = async {
+                for _ in 0..FLOOD {
+                    write_frame(send, b"flood").await.expect("the flood is sent");
+                }
+            };
+            tokio::time::timeout(Duration::from_millis(500), flood).await.ok();
+        });
+        flooder.connection.close(0u32.into(), b"");
+
+        let mut events: Vec<&'static str> = Vec::new();
+        let mut received: usize = 0;
+        let deadline: Instant = Instant::now() + SETTLE_BUDGET;
+        while Instant::now() < deadline && !events.contains(&"disconnected") {
+            server.update();
+            while let Some(event) = server.poll() {
+                match event {
+                    NetworkEvent::Connected(..) => events.push("connected"),
+                    NetworkEvent::Message(..) => received += 1,
+                    NetworkEvent::Disconnected(..) => events.push("disconnected"),
+                }
+            }
+            sleep(Duration::from_millis(5));
+        }
+        assert_eq!(events, ["connected", "disconnected"]);
+        assert!(received < FLOOD / 4, "it stayed for {received} messages after leaving");
+
+        let mut next: WebTransportClient = client_to(addr, &joining(&server));
+        assert!(
+            pump(&mut server, &mut next, SETTLE_BUDGET, |_s, c| c.is_connected()),
+            "the flooder's slot was never freed"
+        );
+    }
+
+    #[test]
+    fn a_message_over_the_limit_disconnects_only_its_sender() {
+        let mut server: WebTransportServer = server_with_limits(2, UNTHROTTLED);
+        let addr: SocketAddr = server.local_addr();
+        let mut other: WebTransportClient = client_to(addr, &joining(&server));
+        assert!(pump(&mut server, &mut other, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        let mut sender: WebTransportClient = client_to(addr, &joining(&server));
+        assert!(pump(&mut server, &mut sender, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        let largest: usize = UNTHROTTLED.max_message_bytes;
+        sender.send(SERVER_ID, NetworkChannel::ReliableOrdered, &vec![1; largest]);
+        sender.send(SERVER_ID, NetworkChannel::ReliableOrdered, &vec![2; largest + 1]);
+
+        let mut received: Vec<usize> = Vec::new();
+        let mut lost: usize = 0;
+        pump(&mut server, &mut sender, SETTLE_BUDGET, |s, c| {
+            while let Some(event) = s.poll() {
+                match event {
+                    NetworkEvent::Message(_, _, payload) => received.push(payload.len()),
+                    NetworkEvent::Disconnected(..) => lost += 1,
+                    NetworkEvent::Connected(..) => {}
+                }
+            }
+            lost > 0 && !c.is_connected()
+        });
+
+        assert_eq!(received, [largest], "a message of exactly the limit is still taken");
+        assert_eq!(lost, 1);
+        assert!(!sender.is_connected());
+
+        other.update();
+        assert!(other.is_connected());
+    }
+
+    #[test]
+    fn a_server_still_sends_messages_larger_than_it_takes() {
+        let mut server: WebTransportServer = server_with_limits(1, UNTHROTTLED);
+        let mut client: WebTransportClient = client_to(server.local_addr(), &joining(&server));
+        assert!(pump(&mut server, &mut client, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        let payload: Vec<u8> = vec![7; UNTHROTTLED.max_message_bytes * 8];
+        server.broadcast(NetworkChannel::ReliableOrdered, &payload);
+        assert!(pump(&mut server, &mut client, SETTLE_BUDGET, |_s, c| {
+            matches!(c.poll(), Some(NetworkEvent::Message(_, _, received)) if received == payload)
+        }));
+    }
+
+    #[test]
+    fn past_the_rate_unreliable_messages_are_dropped_and_reliable_ones_slowed() {
+        const PER_SECOND: usize = 20;
+        const RELIABLE: usize = 30;
+
+        let limits: PeerLimits = PeerLimits {
+            messages_per_second: PER_SECOND,
+            ..UNTHROTTLED
+        };
+        let mut server: WebTransportServer = server_with_limits(1, limits);
+        let mut client: WebTransportClient = client_to(server.local_addr(), &joining(&server));
+        // Taken before the peer exists, so a slow machine can only make these looser.
+        let joined: Instant = Instant::now();
+        assert!(pump(&mut server, &mut client, SETTLE_BUDGET, |_s, c| c.is_connected()));
+
+        let started: Instant = Instant::now();
+        for _ in 0..RELIABLE {
+            client.send(SERVER_ID, NetworkChannel::ReliableOrdered, b"reliable");
+        }
+
+        let mut reliable: usize = 0;
+        let mut unreliable: usize = 0;
+        pump(&mut server, &mut client, SETTLE_BUDGET, |s, c| {
+            for _ in 0..10 {
+                c.send(SERVER_ID, NetworkChannel::UnreliableSequenced, b"unreliable");
+            }
+            while let Some(event) = s.poll() {
+                match event {
+                    NetworkEvent::Message(_, NetworkChannel::ReliableOrdered, _) => reliable += 1,
+                    NetworkEvent::Message(..) => unreliable += 1,
+                    _ => {}
+                }
+            }
+            reliable == RELIABLE
+        });
+
+        assert_eq!(reliable, RELIABLE, "reliable messages are slowed, never lost");
+        let least: Duration = Duration::from_secs(1) * (RELIABLE - PER_SECOND) as u32 / PER_SECOND as u32;
+        assert!(started.elapsed() >= least, "{RELIABLE} messages took {:?}", started.elapsed());
+
+        let most: f64 = PER_SECOND as f64 * (1.0 + joined.elapsed().as_secs_f64());
+        assert!(unreliable > 0 && unreliable as f64 <= most, "{unreliable} of at most {most}");
     }
 
     struct MuteServer {

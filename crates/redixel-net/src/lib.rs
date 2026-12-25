@@ -4,6 +4,8 @@ mod frame;
 mod inbound;
 #[cfg(not(target_arch = "wasm32"))]
 mod peer_queue;
+#[cfg(not(target_arch = "wasm32"))]
+mod rate;
 mod seq;
 #[cfg(target_arch = "wasm32")]
 mod wasm;

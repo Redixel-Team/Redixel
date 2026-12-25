@@ -17,16 +17,10 @@ use web_sys::{
 
 use crate::{
     config::{HANDSHAKE_TIMEOUT, NetConfig, NetMode},
-    frame::parse_welcome,
+    frame::{FrameTooLarge, MAX_FRAME_LEN, parse_welcome, payload_len},
     inbound::{Inbound, InboundQueue},
     seq,
 };
-
-/// Hard cap on a single reliable frame — mirrors native's `MAX_FRAME_LEN`
-/// (`webtransport.rs`, which doesn't exist on wasm32, so it isn't shared).
-/// The receiver allocates exactly the length a peer announces, so this bounds
-/// that allocation.
-const MAX_FRAME_LEN: usize = 4 * 1024 * 1024;
 
 /// Shared inbound buffer: spawned `spawn_local` tasks push into it, `update`
 /// drains it into the client's [`InboundQueue`]. wasm32 has no OS threads, so
@@ -157,15 +151,10 @@ async fn read_next_chunk(reader: &ReadableStreamDefaultReader) -> Option<Uint8Ar
 async fn read_frame_wasm(reader: &ReadableStreamDefaultReader, buf: &mut Vec<u8>) -> Option<Vec<u8>> {
     loop {
         if buf.len() >= 4 {
-            let len_bytes: [u8; 4] = buf[0..4].try_into().expect("checked buf.len() >= 4 above");
-            let len: usize = u32::from_le_bytes(len_bytes) as usize;
-
-            if len > MAX_FRAME_LEN {
-                log::warn!(
-                    "Peer announced a {len}-byte frame over the {MAX_FRAME_LEN}-byte limit; dropping the stream."
-                );
-                return None;
-            }
+            let header: [u8; 4] = buf[0..4].try_into().expect("checked buf.len() >= 4 above");
+            let len: usize = payload_len(header, MAX_FRAME_LEN)
+                .inspect_err(|e: &FrameTooLarge| log::warn!("Dropping the server's stream: {e}."))
+                .ok()?;
 
             if buf.len() >= 4 + len {
                 let payload: Vec<u8> = buf[4..4 + len].to_vec();

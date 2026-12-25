@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use redixel_core::ClientId;
+use redixel_core::{ClientId, NetworkChannel};
 use tokio::sync::{
     OwnedSemaphorePermit, Semaphore,
     mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -63,24 +63,49 @@ impl<T> ByteQueue<T> {
     /// Queues `item`, waiting for room. One larger than the whole queue waits for
     /// it to empty and goes alone, instead of waiting forever.
     pub(crate) async fn push(&self, item: T, payload_len: usize) {
-        let cost: u32 = u32::try_from(Self::cost(payload_len).min(self.limit)).unwrap_or(u32::MAX);
+        let room: OwnedSemaphorePermit = self.reserve(payload_len).await;
+        self.push_reserved(item, room);
+    }
 
-        if let Ok(room) = self.room.clone().acquire_many_owned(cost).await {
-            self.tx.send(Queued { item, _room: room }).ok();
-        }
+    /// Waits for the room [`push`](Self::push) would, for a payload yet to arrive.
+    pub(crate) async fn reserve(&self, payload_len: usize) -> OwnedSemaphorePermit {
+        let cost: u32 = u32::try_from(Self::cost(payload_len).min(self.limit)).unwrap_or(u32::MAX);
+        self.room
+            .clone()
+            .acquire_many_owned(cost)
+            .await
+            .expect("the semaphore is never closed")
+    }
+
+    /// Queues `item` in the `room` [`reserve`](Self::reserve) set aside for it.
+    pub(crate) fn push_reserved(&self, item: T, room: OwnedSemaphorePermit) {
+        self.tx.send(Queued { item, _room: room }).ok();
+    }
+}
+
+/// One message from a peer, on its way to the game.
+pub(crate) struct Received {
+    pub(crate) channel: NetworkChannel,
+    pub(crate) payload: Vec<u8>,
+}
+
+impl AsRef<[u8]> for Received {
+    fn as_ref(&self) -> &[u8] {
+        &self.payload
     }
 }
 
 /// A peer's inbound messages on their way to the game. Every peer has a channel
-/// of its own, so one's backlog neither delays nor costs the others anything.
+/// of its own, so one's backlog neither delays nor costs the others anything. A
+/// message keeps its room until the game is done with the tick it was handed in.
 pub(crate) struct InboundPeer {
     client:    ClientId,
-    rx:        UnboundedReceiver<Inbound<Vec<u8>>>,
+    rx:        UnboundedReceiver<Queued<Received>>,
     announced: bool,
 }
 
 impl InboundPeer {
-    pub(crate) fn new(client: ClientId, rx: UnboundedReceiver<Inbound<Vec<u8>>>) -> Self {
+    pub(crate) fn new(client: ClientId, rx: UnboundedReceiver<Queued<Received>>) -> Self {
         Self {
             client,
             rx,
@@ -96,7 +121,7 @@ impl InboundPeer {
     /// channel is dropped. `Disconnected` then follows this last share, and what
     /// is left past it is discarded: a peer that flooded and left must not stay in
     /// the game until its backlog is worked through.
-    pub(crate) fn drain(&mut self, budget: usize, queue: &mut InboundQueue<Vec<u8>>) -> bool {
+    pub(crate) fn drain(&mut self, budget: usize, queue: &mut InboundQueue<Queued<Received>>) -> bool {
         if !self.announced {
             self.announced = true;
             queue.push(Inbound::Connected(self.client));
@@ -108,7 +133,11 @@ impl InboundPeer {
 
         for _ in 0..budget {
             let Ok(message) = self.rx.try_recv() else { break };
-            queue.push(message);
+            queue.push(Inbound::Message {
+                client:  self.client,
+                channel: message.item.channel,
+                payload: message,
+            });
         }
 
         if gone {
@@ -121,11 +150,10 @@ impl InboundPeer {
 
 #[cfg(test)]
 mod tests {
-    use redixel_core::{NetworkChannel, NetworkEvent};
+    use redixel_core::NetworkEvent;
 
     use super::*;
 
-    type Event = Inbound<Vec<u8>>;
     type Payloads = (ByteQueue<Vec<u8>>, UnboundedReceiver<Queued<Vec<u8>>>);
 
     const LIMIT: usize = 64 * 1024;
@@ -163,24 +191,25 @@ mod tests {
         assert_eq!(fill(&queue, payload_len), 1);
     }
 
-    fn message(client: ClientId, number: u32) -> Event {
-        Inbound::Message {
-            client,
+    /// Whether there was room for message `number`, which is four bytes long.
+    fn receive(queue: &ByteQueue<Received>, number: u32) -> bool {
+        let message: Received = Received {
             channel: NetworkChannel::ReliableOrdered,
             payload: number.to_le_bytes().to_vec(),
-        }
+        };
+        queue.try_push(message, 4).is_ok()
     }
 
-    fn peer(client: ClientId, messages: u32) -> (UnboundedSender<Event>, InboundPeer) {
-        let (tx, rx): (UnboundedSender<Event>, UnboundedReceiver<Event>) = unbounded_channel();
+    fn peer(client: ClientId, messages: u32) -> (ByteQueue<Received>, InboundPeer) {
+        let (tx, rx): (ByteQueue<Received>, UnboundedReceiver<Queued<Received>>) = ByteQueue::new(LIMIT);
         for number in 0..messages {
-            tx.send(message(client, number)).ok();
+            assert!(receive(&tx, number));
         }
         (tx, InboundPeer::new(client, rx))
     }
 
     fn tick(peers: &mut Vec<InboundPeer>, budget: usize) -> Vec<String> {
-        let mut queue: InboundQueue<Vec<u8>> = InboundQueue::new();
+        let mut queue: InboundQueue<Queued<Received>> = InboundQueue::new();
         peers.retain_mut(|peer: &mut InboundPeer| peer.drain(budget, &mut queue));
 
         let mut events: Vec<String> = Vec::new();
@@ -196,13 +225,13 @@ mod tests {
 
     #[test]
     fn a_flood_is_spread_over_ticks_and_delays_nobody_else() {
-        let (_flooder, flooding): (UnboundedSender<Event>, InboundPeer) = peer(1, 5);
-        let (quiet, quiet_peer): (UnboundedSender<Event>, InboundPeer) = peer(2, 1);
+        let (_flooder, flooding): (ByteQueue<Received>, InboundPeer) = peer(1, 5);
+        let (quiet, quiet_peer): (ByteQueue<Received>, InboundPeer) = peer(2, 1);
         let mut peers: Vec<InboundPeer> = vec![flooding, quiet_peer];
 
         assert_eq!(tick(&mut peers, 2), ["1 connected", "1: 0", "1: 1", "2 connected", "2: 0"]);
 
-        quiet.send(message(2, 1)).ok();
+        assert!(receive(&quiet, 1));
         drop(quiet);
         assert_eq!(tick(&mut peers, 2), ["1: 2", "1: 3", "2: 1", "2 disconnected"]);
         assert_eq!(tick(&mut peers, 2), ["1: 4"]);
@@ -211,12 +240,26 @@ mod tests {
 
     #[test]
     fn a_flooder_that_leaves_is_gone_after_one_more_share() {
-        let (flooder, flooding): (UnboundedSender<Event>, InboundPeer) = peer(1, 100);
+        let (flooder, flooding): (ByteQueue<Received>, InboundPeer) = peer(1, 100);
         let mut peers: Vec<InboundPeer> = vec![flooding];
         drop(flooder);
 
         assert_eq!(tick(&mut peers, 2), ["1 connected", "1: 0", "1: 1", "1 disconnected"]);
         assert!(tick(&mut peers, 2).is_empty(), "a peer must disconnect exactly once");
         assert!(peers.is_empty());
+    }
+
+    #[test]
+    fn a_message_takes_up_room_until_the_tick_it_was_handed_in_is_over() {
+        let (flooder, mut flooding): (ByteQueue<Received>, InboundPeer) = peer(1, 0);
+        while receive(&flooder, 0) {}
+
+        let mut queue: InboundQueue<Queued<Received>> = InboundQueue::new();
+        flooding.drain(1, &mut queue);
+        assert!(!receive(&flooder, 0), "the game may still be reading it");
+
+        queue.reset();
+        assert!(receive(&flooder, 0));
+        assert!(!receive(&flooder, 0));
     }
 }

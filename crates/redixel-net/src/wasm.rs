@@ -7,7 +7,7 @@ use std::{
 };
 
 use js_sys::{Function, Promise, Uint8Array};
-use redixel_core::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID};
+use redixel_core::{ClientId, ConnectError, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
@@ -439,14 +439,24 @@ impl WasmWebTransportClient {
     /// `https://{connect}`, pinning `config.server_cert_hash` when present
     /// (LAN / self-signed — see [`NetConfig::with_server_cert_hash`]).
     /// Connection itself happens asynchronously; construction only fails if
-    /// the browser rejects the `WebTransport` session synchronously.
-    pub fn new(connect: SocketAddr, config: &NetConfig) -> Result<Self, JsValue> {
+    /// the browser rejects the `WebTransport` session synchronously, or if
+    /// `config.server_code` is malformed or comes without the hash: a browser
+    /// does not show the certificate to compare a code with.
+    pub fn new(connect: SocketAddr, config: &NetConfig) -> io::Result<Self> {
+        if config.parsed_server_code()?.is_some() && config.server_cert_hash.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "a browser cannot check a server code; give it the server's certificate hash instead",
+            ));
+        }
+
         let url: String = match &config.server_name {
             Some(name) => format!("https://{name}:{}", connect.port()),
             None => format!("https://{connect}"),
         };
 
-        let transport: WebTransport = new_transport(&url, config)?;
+        let transport: WebTransport =
+            new_transport(&url, config).map_err(|e: JsValue| io::Error::other(format!("{e:?}")))?;
         let mailbox: Mailbox = Rc::new(RefCell::new(VecDeque::new()));
         let writers: Rc<RefCell<Option<Writers>>> = Rc::new(RefCell::new(None));
         let server_tickrate: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
@@ -511,6 +521,12 @@ impl NetworkManager for WasmWebTransportClient {
 
     fn is_connected(&self) -> bool {
         self.connected && !self.dead.get()
+    }
+
+    /// Never [`ConnectError::ServerNotVerified`]: a browser does not say why a
+    /// connection failed.
+    fn connect_error(&self) -> Option<ConnectError> {
+        (self.dead.get() && self.writers.borrow().is_none()).then_some(ConnectError::Failed)
     }
 
     fn server_tickrate(&self) -> Option<f64> {
@@ -638,8 +654,7 @@ pub fn try_build(config: &NetConfig, _tickrate: f64) -> io::Result<Box<dyn Netwo
             "a browser cannot host a WebTransport server",
         )),
         NetMode::Client { connect } => {
-            let client: WasmWebTransportClient = WasmWebTransportClient::new(*connect, config)
-                .map_err(|e: JsValue| io::Error::other(format!("{e:?}")))?;
+            let client: WasmWebTransportClient = WasmWebTransportClient::new(*connect, config)?;
             log::info!("WebTransport client connecting to {connect}.");
             Ok(Box::new(client))
         }

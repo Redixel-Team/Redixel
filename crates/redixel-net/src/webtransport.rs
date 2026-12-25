@@ -4,14 +4,16 @@ use std::{
     io,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
 
 use bytes::Bytes;
-use redixel_core::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID};
+use redixel_core::{
+    ClientId, ConnectError, NetworkChannel, NetworkEvent, NetworkManager, NoOpNetwork, SERVER_ID, net::certificate_code,
+};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::{
@@ -21,14 +23,18 @@ use tokio::{
 };
 use wtransport::{
     ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig, VarInt,
-    config::QuicTransportConfig,
+    config::{
+        ClientConfigBuilder, QuicTransportConfig,
+        states::{WantsRootStore, WantsTransportConfigClient},
+    },
     datagram::Datagram,
     endpoint::{IncomingSession, SessionRequest, endpoint_side},
-    error::StreamWriteError,
+    error::{ConnectingError, StreamWriteError},
     stream::OpeningBiStream,
     tls::{
-        Certificate,
+        Certificate, CertificateChain, Sha256Digest,
         error::{InvalidSan, PemLoadError},
+        self_signed::time::{self, OffsetDateTime},
     },
 };
 
@@ -64,6 +70,10 @@ const TOO_SLOW_CODE: u32 = 2;
 /// Least memory a peer's send queue may be configured to, below which QUIC's
 /// share of it would hold only a handful of packets.
 const MIN_SEND_QUEUE_BYTES: usize = 64 * 1024;
+
+/// QUIC application error code sent to a server whose certificate does not match
+/// the code the client was given.
+const CERTIFICATE_MISMATCH_CODE: u32 = 3;
 
 /// Worker threads backing a server's transport runtime.
 ///
@@ -252,12 +262,21 @@ fn send_unreliable(conn: &Connection, scratch: &mut Vec<u8>, send_seq: &mut u32,
     }
 }
 
+/// Makes the identity of a server with no certificate of its own: ECDSA P-256 and
+/// valid for 14 days in all, the most a client pinning its hash accepts. One of
+/// them is already past, so that a client whose clock is behind accepts it too.
+fn self_signed_identity() -> Result<Identity, InvalidSan> {
+    Identity::self_signed_builder()
+        .subject_alt_names(["localhost"])
+        .not_before(OffsetDateTime::now_utc() - time::Duration::days(1))
+        .validity_days(14)
+        .build()
+}
+
 /// Resolves a [`CertSource`] into a wtransport [`Identity`].
 async fn make_identity(cert: &CertSource) -> io::Result<Identity> {
     match cert {
-        CertSource::SelfSigned => {
-            Identity::self_signed(["localhost"]).map_err(|e: InvalidSan| io::Error::other(e.to_string()))
-        }
+        CertSource::SelfSigned => self_signed_identity().map_err(|e: InvalidSan| io::Error::other(e.to_string())),
         CertSource::Pem { cert, key } => Identity::load_pemfiles(cert, key)
             .await
             .map_err(|e: PemLoadError| io::Error::other(e.to_string())),
@@ -656,8 +675,8 @@ impl WebTransportServer {
         self.local_addr
     }
 
-    /// SHA-256 digest of the server's self-signed certificate, for wasm clients
-    /// to pin via [`NetConfig::with_server_cert_hash`](crate::NetConfig::with_server_cert_hash).
+    /// SHA-256 digest of the server's self-signed certificate, for clients to pin
+    /// via [`NetConfig::with_server_cert_hash`](crate::NetConfig::with_server_cert_hash).
     /// `None` for [`CertSource::Pem`] (a CA-trusted cert needs no pinning).
     pub fn cert_hash(&self) -> Option<[u8; 32]> {
         self.cert_hash
@@ -737,12 +756,36 @@ impl NetworkManager for WebTransportServer {
 struct ClientShared {
     rtt:             Arc<AtomicU64>,
     server_tickrate: Arc<AtomicU64>,
+    connect_error:   Arc<OnceLock<ConnectError>>,
 }
 
-/// Opens the session to `url`, announces `protocol_id`, and reads back the
+/// The server a client is after: its address and, if it was given one, the code
+/// its certificate must have.
+struct Destination {
+    url:  String,
+    code: Option<String>,
+}
+
+/// Whether the certificate `conn`'s server presented has the code `expected`.
+///
+/// Enough even when TLS accepted any certificate: the handshake still proves the
+/// server holds the key of the one it presented.
+fn matches_code(conn: &Connection, expected: &str) -> bool {
+    conn.peer_identity().is_some_and(|chain: CertificateChain| {
+        chain
+            .as_slice()
+            .first()
+            .is_some_and(|leaf: &Certificate| certificate_code(leaf.hash().as_ref()) == expected)
+    })
+}
+
+/// Opens the session to `server`, announces `protocol_id`, and reads back the
 /// welcome frame — the client's whole handshake, and the counterpart to the
 /// server's [`establish`]. Returns the live connection, its reliable stream, the
-/// assigned id and the server's tickrate, or `None` if any step failed.
+/// assigned id and the server's tickrate, or why any step failed.
+///
+/// A server whose certificate does not match its code is hung up on before anything
+/// of the game's is sent to it.
 ///
 /// Every step is awaited here rather than in [`run_client`] so that *all* of
 /// them sit inside one [`HANDSHAKE_TIMEOUT`]: a server that completes the QUIC
@@ -750,23 +793,33 @@ struct ClientShared {
 /// must not be able to hang the client on any single step.
 async fn client_handshake(
     endpoint: Endpoint<endpoint_side::Client>,
-    url: &str,
+    server: &Destination,
     protocol_id: u64,
-) -> Option<(Arc<Connection>, SendStream, RecvStream, ClientId, f64)> {
+) -> Result<(Arc<Connection>, SendStream, RecvStream, ClientId, f64), ConnectError> {
+    let Destination { url, code }: &Destination = server;
+
     let connection: Connection = match endpoint.connect(url).await {
         Ok(connection) => connection,
         Err(e) => {
             log::error!("webtransport connect to {url}: {e}");
-            return None;
+            return Err(connecting_error(&e));
         }
     };
+
+    if let Some(code) = code
+        && !matches_code(&connection, code)
+    {
+        log::error!("webtransport: the server at {url} does not have the code {code}; disconnecting.");
+        connection.close(VarInt::from_u32(CERTIFICATE_MISMATCH_CODE), b"certificate mismatch");
+        return Err(ConnectError::ServerNotVerified);
+    }
 
     let conn: Arc<Connection> = Arc::new(connection);
     let opening: OpeningBiStream = match conn.open_bi().await {
         Ok(opening) => opening,
         Err(e) => {
             log::error!("webtransport open_bi: {e}");
-            return None;
+            return Err(ConnectError::Failed);
         }
     };
 
@@ -774,20 +827,20 @@ async fn client_handshake(
         Ok(streams) => streams,
         Err(e) => {
             log::error!("webtransport open_bi finish: {e}");
-            return None;
+            return Err(ConnectError::Failed);
         }
     };
 
     if write_frame(&mut send, &protocol_id.to_le_bytes()).await.is_err() {
         log::error!("webtransport: failed to send hello");
-        return None;
+        return Err(ConnectError::Failed);
     }
 
     let welcome: Vec<u8> = match read_frame(&mut recv).await {
         Some(frame) => frame,
         None => {
             log::error!("webtransport: server closed before the welcome frame (protocol id mismatch?)");
-            return None;
+            return Err(ConnectError::Failed);
         }
     };
 
@@ -795,39 +848,57 @@ async fn client_handshake(
         Some(parsed) => parsed,
         None => {
             log::error!("webtransport: malformed welcome");
-            return None;
+            return Err(ConnectError::Failed);
         }
     };
 
-    Some((conn, send, recv, id, tickrate))
+    Ok((conn, send, recv, id, tickrate))
+}
+
+/// Tells a certificate TLS refused from every other way of failing to connect.
+fn connecting_error(e: &ConnectingError) -> ConnectError {
+    // wtransport keeps the TLS alert private, so rustls's wording is all there is to go by.
+    if e.to_string().contains("invalid peer certificate") {
+        ConnectError::ServerNotVerified
+    } else {
+        ConnectError::Failed
+    }
 }
 
 /// Client event loop: connects, announces its protocol id, learns its assigned
 /// id and the server's tickrate, then dispatches outbound traffic.
 async fn run_client(
     endpoint: Endpoint<endpoint_side::Client>,
-    url: String,
+    server: Destination,
     protocol_id: u64,
     handshake_timeout: Duration,
     inbound_tx: UnboundedSender<InboundEvent>,
     mut outbound_rx: UnboundedReceiver<Outgoing>,
     shared: ClientShared,
 ) {
-    let ClientShared { rtt, server_tickrate }: ClientShared = shared;
+    let ClientShared {
+        rtt,
+        server_tickrate,
+        connect_error,
+    }: ClientShared = shared;
 
-    let handshake: Option<(Arc<Connection>, SendStream, RecvStream, ClientId, f64)> =
-        match tokio::time::timeout(handshake_timeout, client_handshake(endpoint, &url, protocol_id)).await {
-            Ok(handshake) => handshake,
-            Err(_) => {
-                log::error!("webtransport: handshake with {url} did not complete within {handshake_timeout:?}.");
-                return;
-            }
-        };
+    let handshake: Result<(Arc<Connection>, SendStream, RecvStream, ClientId, f64), ConnectError> =
+        tokio::time::timeout(handshake_timeout, client_handshake(endpoint, &server, protocol_id))
+            .await
+            .unwrap_or_else(|_| {
+                log::error!(
+                    "webtransport: handshake with {} did not complete within {handshake_timeout:?}.",
+                    server.url
+                );
+                Err(ConnectError::Failed)
+            });
 
-    let Some((conn, send, recv, id, tickrate)): Option<(Arc<Connection>, SendStream, RecvStream, ClientId, f64)> =
-        handshake
-    else {
-        return;
+    let (conn, send, recv, id, tickrate): (Arc<Connection>, SendStream, RecvStream, ClientId, f64) = match handshake {
+        Ok(established) => established,
+        Err(e) => {
+            connect_error.set(e).ok();
+            return;
+        }
     };
 
     server_tickrate.store(tickrate.to_bits(), Ordering::Relaxed);
@@ -881,17 +952,19 @@ pub struct WebTransportClient {
     connected:       bool,
     rtt:             Arc<AtomicU64>,
     server_tickrate: Arc<AtomicU64>,
+    connect_error:   Arc<OnceLock<ConnectError>>,
 }
 
 impl WebTransportClient {
-    /// Connects to `connect`, announcing `protocol_id` in its hello frame — a
-    /// server configured with a different id closes the connection immediately.
+    /// Connects to `connect`, announcing `config.protocol_id` in its hello frame —
+    /// a server configured with a different id closes the connection immediately.
     ///
-    /// With `server_name` set, uses `https://{name}:{port}` and validates the
-    /// cert (production); otherwise `https://{ip}:{port}` with validation
-    /// disabled (LAN / self-signed).
-    pub fn new(connect: SocketAddr, server_name: Option<String>, protocol_id: u64) -> io::Result<Self> {
-        Self::with_handshake_timeout(connect, server_name, protocol_id, HANDSHAKE_TIMEOUT)
+    /// With `config.server_name` set, uses `https://{name}:{port}`; otherwise
+    /// `https://{connect}`. The server is verified as [`NetConfig`] describes;
+    /// with nothing to verify it by, or a malformed code, this is an
+    /// [`InvalidInput`](io::ErrorKind::InvalidInput) error and nothing is sent.
+    pub fn new(connect: SocketAddr, config: &NetConfig) -> io::Result<Self> {
+        Self::with_handshake_timeout(connect, config, HANDSHAKE_TIMEOUT)
     }
 
     /// [`new`](Self::new) with an explicit handshake timeout, so tests can drive
@@ -899,10 +972,16 @@ impl WebTransportClient {
     /// production 10 s.
     fn with_handshake_timeout(
         connect: SocketAddr,
-        server_name: Option<String>,
-        protocol_id: u64,
+        config: &NetConfig,
         handshake_timeout: Duration,
     ) -> io::Result<Self> {
+        let code: Option<String> = config.parsed_server_code()?;
+        let client_config: ClientConfig = client_config(config, code.is_some())?;
+        let url: String = match &config.server_name {
+            Some(name) => format!("https://{name}:{}", connect.port()),
+            None => format!("https://{connect}"),
+        };
+
         let runtime: Runtime = Builder::new_multi_thread()
             .worker_threads(CLIENT_WORKER_THREADS)
             .enable_all()
@@ -912,35 +991,22 @@ impl WebTransportClient {
         let (outbound_tx, outbound_rx): (UnboundedSender<Outgoing>, UnboundedReceiver<Outgoing>) = unbounded_channel();
         let rtt: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
         let server_tickrate: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        let connect_error: Arc<OnceLock<ConnectError>> = Arc::new(OnceLock::new());
 
-        let (url, insecure): (String, bool) = match &server_name {
-            Some(name) => (format!("https://{name}:{}", connect.port()), false),
-            None => (format!("https://{connect}"), true),
-        };
-
-        let endpoint: Endpoint<endpoint_side::Client> = runtime.block_on(async move {
-            let config: ClientConfig = if insecure {
-                ClientConfig::builder()
-                    .with_bind_default()
-                    .with_no_cert_validation()
-                    .build()
-            } else {
-                ClientConfig::builder().with_bind_default().with_native_certs().build()
-            };
-
-            Endpoint::client(config)
-        })?;
+        let endpoint: Endpoint<endpoint_side::Client> =
+            runtime.block_on(async move { Endpoint::client(client_config) })?;
 
         runtime.spawn(run_client(
             endpoint,
-            url,
-            protocol_id,
+            Destination { url, code },
+            config.protocol_id,
             handshake_timeout,
             inbound_tx,
             outbound_rx,
             ClientShared {
                 rtt:             rtt.clone(),
                 server_tickrate: server_tickrate.clone(),
+                connect_error:   connect_error.clone(),
             },
         ));
 
@@ -953,8 +1019,34 @@ impl WebTransportClient {
             connected: false,
             rtt,
             server_tickrate,
+            connect_error,
         })
     }
+}
+
+/// What TLS holds the server to: the strictest check `config` asks for, never a
+/// weaker one in its place. `has_code` is whether [`matches_code`] follows it.
+fn client_config(config: &NetConfig, has_code: bool) -> io::Result<ClientConfig> {
+    let builder: ClientConfigBuilder<WantsRootStore> = ClientConfig::builder().with_bind_default();
+
+    let builder: ClientConfigBuilder<WantsTransportConfigClient> = if let Some(hash) = config.server_cert_hash {
+        builder.with_server_certificate_hashes([Sha256Digest::new(hash)])
+    } else if config.server_name.is_some() {
+        builder.with_native_certs()
+    } else if has_code {
+        builder.with_no_cert_validation()
+    } else if config.insecure_skip_verify {
+        log::warn!("Connecting without verifying the server: anyone on the network can pose as it.");
+        builder.with_no_cert_validation()
+    } else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to connect with nothing to verify the server by: set its code, certificate hash or name in \
+             NetConfig",
+        ));
+    };
+
+    Ok(builder.build())
 }
 
 impl NetworkManager for WebTransportClient {
@@ -986,6 +1078,10 @@ impl NetworkManager for WebTransportClient {
 
     fn is_connected(&self) -> bool {
         self.connected
+    }
+
+    fn connect_error(&self) -> Option<ConnectError> {
+        self.connect_error.get().copied()
     }
 
     fn rtt(&self) -> f32 {
@@ -1050,12 +1146,12 @@ pub fn try_build(config: &NetConfig, tickrate: f64) -> io::Result<Box<dyn Networ
             );
             if let Some(hash) = server.cert_hash() {
                 log::info!("WebTransport server certificate hash (sha-256): {}", to_hex(&hash));
+                log::info!("WebTransport server code: {}", certificate_code(&hash));
             }
             Ok(Box::new(server))
         }
         NetMode::Client { connect } => {
-            let client: WebTransportClient =
-                WebTransportClient::new(*connect, config.server_name.clone(), config.protocol_id)?;
+            let client: WebTransportClient = WebTransportClient::new(*connect, config)?;
             log::info!("WebTransport client connecting to {connect}.");
             Ok(Box::new(client))
         }
@@ -1066,7 +1162,8 @@ pub fn try_build(config: &NetConfig, tickrate: f64) -> io::Result<Box<dyn Networ
 #[cfg(test)]
 mod tests {
     use std::{
-        net::SocketAddr,
+        io,
+        net::{SocketAddr, UdpSocket},
         path::PathBuf,
         sync::{
             Arc,
@@ -1074,17 +1171,30 @@ mod tests {
             mpsc::{Receiver, Sender, channel},
         },
         thread::sleep,
-        time::{Duration, Instant},
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use redixel_core::{ClientId, NetworkChannel, NetworkEvent, NetworkManager, SERVER_ID};
+    use redixel_core::{
+        ClientId, ConnectError, NetworkChannel, NetworkEvent, NetworkManager, SERVER_ID, net::certificate_code,
+    };
     use wtransport::{
         ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream, ServerConfig,
         config::QuicTransportConfig,
         endpoint::{IncomingSession, endpoint_side},
+        tls::{
+            Certificate,
+            client::ServerHashVerification,
+            rustls::{
+                client::danger::ServerCertVerifier,
+                pki_types::{CertificateDer, ServerName, UnixTime},
+            },
+        },
     };
 
-    use super::{MIN_SEND_QUEUE_BYTES, WebTransportClient, WebTransportServer, read_frame, try_build, write_frame};
+    use super::{
+        MIN_SEND_QUEUE_BYTES, WebTransportClient, WebTransportServer, read_frame, self_signed_identity, try_build,
+        write_frame,
+    };
     use crate::config::{CertSource, DEFAULT_PROTOCOL_ID, HANDSHAKE_TIMEOUT, NetConfig, PeerLimits, build};
 
     const SETTLE_BUDGET: Duration = Duration::from_secs(HANDSHAKE_TIMEOUT.as_secs() * 3);
@@ -1101,10 +1211,17 @@ mod tests {
             .expect("server binds")
     }
 
+    fn joining(server: &WebTransportServer) -> NetConfig {
+        NetConfig::client(server.local_addr()).with_server_cert_hash(server.cert_hash().expect("self-signed"))
+    }
+
+    fn client_to(addr: SocketAddr, config: &NetConfig) -> WebTransportClient {
+        WebTransportClient::new(addr, config).expect("client constructs")
+    }
+
     fn loopback_pair() -> (WebTransportServer, WebTransportClient) {
         let server: WebTransportServer = server_on_free_port(60.0);
-        let client: WebTransportClient =
-            WebTransportClient::new(server.local_addr(), None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        let client: WebTransportClient = client_to(server.local_addr(), &joining(&server));
         (server, client)
     }
 
@@ -1150,6 +1267,7 @@ mod tests {
         assert!(hash.is_some());
         assert_eq!(hash, server.cert_hash());
         assert_eq!(NetworkManager::certificate_hash(&client), None);
+        assert_eq!(NetworkManager::certificate_code(&client), None);
     }
 
     #[test]
@@ -1204,6 +1322,116 @@ mod tests {
         std::fs::remove_file(&key_path).ok();
     }
 
+    /// Whether a client with `config` gets in, or the reason it did not.
+    fn join(server: &mut WebTransportServer, config: &NetConfig) -> Result<(), ConnectError> {
+        let mut client: WebTransportClient = client_to(server.local_addr(), config);
+        let settled: bool = pump(
+            server,
+            &mut client,
+            SETTLE_BUDGET,
+            |_s: &mut WebTransportServer, c: &mut WebTransportClient| c.is_connected() || c.connect_error().is_some(),
+        );
+        assert!(settled, "the client neither connected nor failed");
+        client.connect_error().map_or(Ok(()), Err)
+    }
+
+    #[test]
+    fn a_client_connects_only_to_the_certificate_it_was_given() {
+        let mut server: WebTransportServer = server_with_capacity(60.0, 16);
+        let hash: [u8; 32] = server.cert_hash().expect("self-signed");
+        let code: String = NetworkManager::certificate_code(&server).expect("self-signed");
+        let client: NetConfig = NetConfig::client(server.local_addr());
+
+        let right_hash: NetConfig = client.clone().with_server_cert_hash(hash);
+        assert_eq!(join(&mut server, &right_hash), Ok(()));
+        assert_eq!(join(&mut server, &right_hash.with_server_code(&code)), Ok(()));
+        assert_eq!(join(&mut server, &client.clone().with_server_code(code.to_lowercase())), Ok(()));
+
+        // Asking for no checks too must not get a client past one that fails.
+        let refused: Result<(), ConnectError> = Err(ConnectError::ServerNotVerified);
+        let client: NetConfig = client.with_insecure_skip_verify();
+        assert_eq!(join(&mut server, &client.clone().with_server_cert_hash([7; 32])), refused);
+        assert_eq!(join(&mut server, &client.clone().with_server_code("0000000000")), refused);
+
+        let mut by_name: NetConfig = client.clone();
+        by_name.server_name = Some(server.local_addr().ip().to_string());
+        assert_eq!(join(&mut server, &by_name), refused, "no authority signed this certificate");
+
+        assert_eq!(join(&mut server, &client), Ok(()));
+    }
+
+    #[test]
+    fn a_client_with_nothing_to_verify_the_server_by_is_refused() {
+        let server: WebTransportServer = server_on_free_port(60.0);
+        let config: NetConfig = NetConfig::client(server.local_addr());
+        let refused = |config: &NetConfig| try_build(config, 60.0).err().map(|e: io::Error| e.kind());
+
+        assert_eq!(refused(&config), Some(io::ErrorKind::InvalidInput));
+        assert_eq!(
+            refused(&config.with_server_code("ABCDE").with_insecure_skip_verify()),
+            Some(io::ErrorKind::InvalidInput),
+            "a malformed code must not count as none"
+        );
+    }
+
+    #[test]
+    fn a_server_with_another_code_is_hung_up_on_before_the_hello() {
+        let server: MuteServer = mute_server();
+        let config: NetConfig = NetConfig::client(server.addr).with_server_code("0000000000");
+        let client: WebTransportClient = client_to(server.addr, &config);
+
+        let deadline: Instant = Instant::now() + SETTLE_BUDGET;
+        while Instant::now() < deadline && !(server.hung_up.load(Ordering::Relaxed) && client.connect_error().is_some())
+        {
+            sleep(Duration::from_millis(5));
+        }
+
+        assert!(server.hung_up.load(Ordering::Relaxed), "the client never hung up");
+        assert!(!server.stream_opened.load(Ordering::Relaxed), "the hello's stream was opened");
+        assert_eq!(client.connect_error(), Some(ConnectError::ServerNotVerified));
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_not_a_wrong_code() {
+        let silent: UdpSocket = UdpSocket::bind("127.0.0.1:0").expect("socket binds");
+        let addr: SocketAddr = silent.local_addr().expect("bound");
+        let config: NetConfig = NetConfig::client(addr).with_server_code("0000000000");
+        let client: WebTransportClient =
+            WebTransportClient::with_handshake_timeout(addr, &config, Duration::from_millis(200))
+                .expect("client constructs");
+
+        let deadline: Instant = Instant::now() + SETTLE_BUDGET;
+        while Instant::now() < deadline && client.connect_error().is_none() {
+            sleep(Duration::from_millis(5));
+        }
+        assert_eq!(client.connect_error(), Some(ConnectError::Failed));
+    }
+
+    #[test]
+    fn a_self_signed_certificate_can_be_pinned_for_13_days_by_clocks_a_little_off() {
+        let identity: Identity = self_signed_identity().expect("self-signed identity");
+        let certificate: &Certificate = &identity.certificate_chain().as_slice()[0];
+        let verifier: ServerHashVerification = ServerHashVerification::new([certificate.hash()]);
+        let now: Duration = SystemTime::now().duration_since(UNIX_EPOCH).expect("after 1970");
+        let accepted = |at: Duration| -> bool {
+            verifier
+                .verify_server_cert(
+                    &CertificateDer::from(certificate.der()),
+                    &[],
+                    &ServerName::try_from("localhost").expect("valid name"),
+                    &[],
+                    UnixTime::since_unix_epoch(at),
+                )
+                .is_ok()
+        };
+
+        const HOUR: Duration = Duration::from_secs(60 * 60);
+        assert!(accepted(now - 23 * HOUR));
+        assert!(accepted(now));
+        assert!(accepted(now + (13 * 24 - 1) * HOUR));
+        assert!(!accepted(now + (13 * 24 + 1) * HOUR));
+    }
+
     #[test]
     fn webtransport_handshake_over_localhost() {
         let (mut server, mut client): (WebTransportServer, WebTransportClient) = loopback_pair();
@@ -1224,8 +1452,9 @@ mod tests {
         let mut server: WebTransportServer = server_with_capacity(60.0, 1);
         let addr: SocketAddr = server.local_addr();
 
-        let mut first: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("first client constructs");
+        let config: NetConfig = joining(&server);
+
+        let mut first: WebTransportClient = client_to(addr, &config);
         assert!(
             pump(
                 &mut server,
@@ -1236,8 +1465,7 @@ mod tests {
             "the first client must fill the single slot"
         );
 
-        let mut second: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("second client constructs");
+        let mut second: WebTransportClient = client_to(addr, &config);
         let admitted: bool = pump(
             &mut server,
             &mut second,
@@ -1319,8 +1547,7 @@ mod tests {
         let stalled: StalledPeer = stall_handshake(addr);
         sleep(handshake_timeout * 3);
 
-        let mut client: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        let mut client: WebTransportClient = client_to(addr, &joining(&server));
         let connected: bool = pump(
             &mut server,
             &mut client,
@@ -1386,8 +1613,7 @@ mod tests {
         let mut server: WebTransportServer = server_with_limits(2, limits);
         let addr: SocketAddr = server.local_addr();
         let (_stalled, stalled_id, _thaw): (StalledPeer, ClientId, Sender<()>) = connect_and_freeze(addr);
-        let mut healthy: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        let mut healthy: WebTransportClient = client_to(addr, &joining(&server));
 
         let mut lost: Vec<ClientId> = Vec::new();
         let mut connected: usize = 0;
@@ -1428,8 +1654,7 @@ mod tests {
         });
         assert_eq!(lost, [stalled_id], "the stalled peer is over its limit and must be dropped");
 
-        let mut next: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        let mut next: WebTransportClient = client_to(addr, &joining(&server));
         assert!(
             pump(&mut server, &mut next, SETTLE_BUDGET, |s, c| {
                 collect_lost(s, &mut lost);
@@ -1465,8 +1690,7 @@ mod tests {
         };
         let mut server: WebTransportServer = server_with_limits(2, limits);
         let addr: SocketAddr = server.local_addr();
-        let mut flooder: WebTransportClient =
-            WebTransportClient::new(addr, None, DEFAULT_PROTOCOL_ID).expect("client constructs");
+        let mut flooder: WebTransportClient = client_to(addr, &joining(&server));
         assert!(pump(&mut server, &mut flooder, SETTLE_BUDGET, |_s, c| c.is_connected()));
 
         for number in 0..FLOOD {
@@ -1489,9 +1713,17 @@ mod tests {
     }
 
     struct MuteServer {
-        _runtime: tokio::runtime::Runtime,
-        addr:     SocketAddr,
-        hung_up:  Arc<AtomicBool>,
+        _runtime:      tokio::runtime::Runtime,
+        addr:          SocketAddr,
+        cert_hash:     [u8; 32],
+        stream_opened: Arc<AtomicBool>,
+        hung_up:       Arc<AtomicBool>,
+    }
+
+    impl MuteServer {
+        fn joining(&self) -> NetConfig {
+            NetConfig::client(self.addr).with_server_code(certificate_code(&self.cert_hash))
+        }
     }
 
     fn mute_server() -> MuteServer {
@@ -1501,10 +1733,12 @@ mod tests {
             .build()
             .expect("mute runtime builds");
 
+        let stream_opened: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
         let hung_up: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let identity: Identity = self_signed_identity().expect("self-signed identity");
+        let cert_hash: [u8; 32] = *identity.certificate_chain().as_slice()[0].hash().as_ref();
 
         let (endpoint, addr): (Endpoint<endpoint_side::Server>, SocketAddr) = runtime.block_on(async {
-            let identity: Identity = Identity::self_signed(["localhost"]).expect("self-signed identity");
             let config: ServerConfig = ServerConfig::builder()
                 .with_bind_address("127.0.0.1:0".parse().expect("valid address"))
                 .with_identity(identity)
@@ -1515,30 +1749,33 @@ mod tests {
             (endpoint, addr)
         });
 
-        let watcher: Arc<AtomicBool> = hung_up.clone();
+        let watchers: (Arc<AtomicBool>, Arc<AtomicBool>) = (stream_opened.clone(), hung_up.clone());
         runtime.spawn(async move {
             loop {
                 let incoming: IncomingSession = endpoint.accept().await;
-                let watcher: Arc<AtomicBool> = watcher.clone();
+                let (stream_opened, hung_up): (Arc<AtomicBool>, Arc<AtomicBool>) = watchers.clone();
 
                 tokio::spawn(async move {
                     let Ok(request) = incoming.await else { return };
                     let Ok(connection) = request.accept().await else { return };
                     let conn: Connection = connection;
-                    if conn.accept_bi().await.is_err() {
-                        return;
-                    }
+                    let _streams = conn
+                        .accept_bi()
+                        .await
+                        .inspect(|_| stream_opened.store(true, Ordering::Relaxed));
 
                     conn.closed().await;
-                    watcher.store(true, Ordering::Relaxed);
+                    hung_up.store(true, Ordering::Relaxed);
                 });
             }
         });
 
         MuteServer {
             _runtime: runtime,
-            hung_up,
             addr,
+            cert_hash,
+            stream_opened,
+            hung_up,
         }
     }
 
@@ -1548,7 +1785,7 @@ mod tests {
         let server: MuteServer = mute_server();
 
         let mut client: WebTransportClient =
-            WebTransportClient::with_handshake_timeout(server.addr, None, DEFAULT_PROTOCOL_ID, handshake_timeout)
+            WebTransportClient::with_handshake_timeout(server.addr, &server.joining(), handshake_timeout)
                 .expect("client constructs");
 
         let deadline: Instant = Instant::now() + handshake_timeout * 10;
@@ -1567,14 +1804,15 @@ mod tests {
         );
 
         assert!(!client.is_connected());
+        assert!(server.stream_opened.load(Ordering::Relaxed));
     }
 
     #[test]
     fn client_with_mismatched_protocol_id_is_rejected() {
         let server: WebTransportServer = server_on_free_port(60.0);
-        let mut client: WebTransportClient =
-            WebTransportClient::new(server.local_addr(), None, DEFAULT_PROTOCOL_ID ^ 0xFFFF)
-                .expect("client constructs");
+        let mut config: NetConfig = joining(&server);
+        config.protocol_id = DEFAULT_PROTOCOL_ID ^ 0xFFFF;
+        let mut client: WebTransportClient = client_to(server.local_addr(), &config);
         let mut server: WebTransportServer = server;
 
         let connected: bool = pump(

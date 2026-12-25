@@ -1,6 +1,8 @@
 //! Networking transports for the Redixel engine: WebTransport (native and browser) and an in-process loopback, all behind `NetworkManager`.
 
 mod frame;
+#[cfg(fuzzing)]
+pub mod fuzzing;
 mod inbound;
 #[cfg(not(target_arch = "wasm32"))]
 mod peer_queue;

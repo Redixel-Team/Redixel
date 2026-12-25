@@ -33,6 +33,16 @@ pub(crate) fn payload_len(header: [u8; 4], limit: usize) -> Result<usize, FrameT
     Ok(len)
 }
 
+/// Parses a client's hello frame — `[u64 protocol_id LE]`, the first one it sends —
+/// or `None` if `bytes` is too short to contain it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parse_hello(bytes: &[u8]) -> Option<u64> {
+    bytes
+        .get(0..8)
+        .and_then(|b: &[u8]| b.try_into().ok())
+        .map(u64::from_le_bytes)
+}
+
 /// Parses the server's welcome frame — `[u64 ClientId LE][f64 tickrate LE]`,
 /// sent immediately after a client's hello — into the assigned id and the
 /// server's authoritative tickrate. Pure and platform-agnostic so every
@@ -70,6 +80,15 @@ mod tests {
             })
         );
         assert!(payload_len([0xFF; 4], MAX_FRAME_LEN).is_err());
+    }
+
+    #[test]
+    fn parse_hello_takes_the_first_eight_bytes_and_no_fewer() {
+        let bytes: [u8; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert_eq!(parse_hello(&bytes), Some(0x0807_0605_0403_0201));
+        assert_eq!(parse_hello(&bytes[..8]), Some(0x0807_0605_0403_0201));
+        assert_eq!(parse_hello(&bytes[..7]), None);
+        assert_eq!(parse_hello(&[]), None);
     }
 
     #[test]

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Net:** `NetConfig` gains the public fields `server_code` and `insecure_skip_verify`, `WebTransportClient::new` takes a `NetConfig`, and `WasmWebTransportClient::new` returns an `io::Error`. Breaking for code using them directly.
 - **Net:** a self-signed certificate is dated a day back, so that players whose clock is behind can join. Clients given its hash refuse it after 13 days instead of 14.
 - **`shooter_mp`:** the desktop client takes the server's code as `--code=CODE`, or `--insecure`; the Android and iOS ones need `SERVER_CERT_HASH_HEX`, like the browser's.
+- **Docs:** Redixel now presents itself as a 2D engine with experimental 3D. `ROADMAP.md` lists what 3D does and does not do today.
 
 ### Removed
 

@@ -1,4 +1,4 @@
-//! Public façade of the Redixel 2D & 3D game engine: the `prelude`, the `entry_point!` macro and the per-platform `run_*` functions.
+//! Public façade of Redixel, a 2D game engine with experimental 3D: the `prelude`, the `entry_point!` macro and the per-platform `run_*` functions.
 
 #![warn(missing_docs)]
 

@@ -2,11 +2,13 @@
 
 [![Online Playground](https://img.shields.io/badge/Online-Playground-orange?style=for-the-badge)](https://redixel-web.vercel.app/)
 
-Redixel is a high-performance 2D & 3D game engine written in Rust, with a strict layered architecture targeting desktop, web, Android and iOS.
+Redixel is a high-performance 2D game engine written in Rust, with experimental 3D and a modular architecture targeting desktop, web, Android and iOS.
 
 The primary goal of this project is to build a clean, modular, and scalable engine architecture from scratch. It enforces strict software engineering standards—such as unidirectional data flow and strong layer separation—to prevent the technical debt common in growing game engines.
 
-**Highlights:** batched 2D rendering with sprites, text and layers · depth-buffered 3D rendering · 2D and 3D cameras · additive blending and bloom · WebGPU with a WebGL2 fallback in the browser · authoritative multiplayer over WebTransport, with cross-play between native and browser clients · sound effects and crossfading music · one `entry_point!` that boots the same game on every platform.
+**Highlights:** batched 2D rendering with sprites, text and layers · a camera per layer · additive blending and bloom · WebGPU with a WebGL2 fallback in the browser · authoritative multiplayer over WebTransport, with cross-play between native and browser clients · sound effects and crossfading music · one `entry_point!` that boots the same game on every platform.
+
+**3D is experimental:** it draws unlit triangles, with no models, lighting or shadows yet. The [roadmap](./ROADMAP.md#phase-4--experimental-3d) lists what it does and does not do today.
 
 ## Technology Stack
 
@@ -42,9 +44,9 @@ See [Getting Started](./docs/getting-started.md) for the full setup.
 | [`pong`](./examples/pong)               | Classic 2D game demonstrating input and collision      |
 | [`shooter`](./examples/shooter)         | 2D top-down shooter with AI, weapons, and particles    |
 | [`shooter_mp`](./examples/shooter_mp)   | Authoritative-server multiplayer shooter               |
-| [`sprite`](./examples/sprite)           | Textured 3D crate with tinted 2D sprites drawn over it, one animated from a spritesheet |
+| [`sprite`](./examples/sprite)           | Tinted 2D sprites, one animated from a spritesheet, over a textured crate in experimental 3D |
 | [`triangle`](./examples/triangle)       | Basic 2D rendering example                             |
-| [`triangle_3d`](./examples/triangle_3d) | Rotating 3D tetrahedron with perspective and depth     |
+| [`triangle_3d`](./examples/triangle_3d) | Experimental 3D: a rotating, unlit tetrahedron         |
 
 Most of them also run in the [online playground](https://redixel-web.vercel.app/).
 

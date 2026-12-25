@@ -6,13 +6,43 @@ Redixel supports an **authoritative server** architecture via WebTransport (QUIC
 # Server — binds to 0.0.0.0:5000 by default, or pass [bind_addr:port]
 cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- server [bind_addr:port]
 
-# Client — connects to 127.0.0.1:5000 by default, or pass [server_addr:port]
-cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- client [server_addr:port]
+# Client — connects to 127.0.0.1:5000 by default, or pass [server_addr:port].
+# CODE is the 10-character code the server logs on startup
+cargo run --release --manifest-path examples/shooter_mp/Cargo.toml -- client [server_addr:port] --code=CODE
 ```
 
 > If clients on other machines can't connect, check that **UDP 5000** is open on the server's firewall.
 
 **Cross-play:** every platform — Windows, Linux, macOS, Android, iOS, and the browser — shares the exact same `NetworkManager`/WebTransport wire protocol; only the transport binding differs (`wtransport` natively, `web-sys` in the browser). A headless server on Linux, a windowed client on Windows, and a client running in a browser tab can all join the same match interchangeably.
+
+## Verifying the server
+
+An address says nothing about who answers at it, so a client has to be told how to recognize its server. A native client given none of these refuses to connect, and `try_build` returns an `InvalidInput` error:
+
+| `NetConfig` | Accepts | For |
+| --- | --- | --- |
+| `server_name` | A certificate for that domain signed by a trusted authority | Online servers, with `CertSource::Pem` |
+| `with_server_cert_hash` | The one certificate with that SHA-256 | Invite links, and browsers joining a self-signed server |
+| `with_server_code` | The one certificate with that 10-character code | Players typing it. Native only |
+| `with_insecure_skip_verify` | **Any server** | Development only |
+
+- **The code** is the first 50 bits of the certificate's hash. A server has both, in `ctx.network().certificate_code()` and `certificate_hash()`, and logs them on startup. Case, spaces and hyphens do not matter when typing it; anything that is not 10 valid characters is an `InvalidInput` error before connecting.
+- **With several set**, the hash replaces the authority's signature, the code has to match on top of either, and the insecure option counts only on its own. A failed check never falls back to a weaker one.
+- **`with_insecure_skip_verify`** lets anyone on the network pose as the server, reading and changing everything the player sends and receives. Never ship a game with it. Browsers ignore it and always verify.
+- **Browsers** do not show a page the server's certificate, so they need the whole hash: a code without it is an `Unsupported` error.
+- **Self-signed certificates** are made each time a server starts, so the hash and the code change with it. Browsers and native clients refuse a pinned hash once the certificate is 13 days old: restart a server left open for longer. The code has no such limit.
+
+While `ctx.network().is_connected()` is `false`, `connect_error()` tells a client still trying (`None`) from one that gave up, and why:
+
+```rust
+match ctx.network().connect_error() {
+    Some(ConnectError::ServerNotVerified) => self.show("That is not the server this code belongs to."),
+    Some(_) => self.show("The server did not answer."),
+    None => {}
+}
+```
+
+In a browser it is always `ConnectError::Failed`, since browsers do not say why a connection failed.
 
 ## Hosting from a game
 
@@ -26,7 +56,7 @@ match try_build(&NetConfig::server("0.0.0.0:5000".parse().unwrap()), tickrate) {
 }
 ```
 
-The hosting game is the server: it owns the simulation and plays its own character straight from it, with no connection to itself. Other players join with `NetConfig::client`. `ctx.set_network(Box::new(NoOpNetwork))` leaves the match, dropping every connection. A browser can join but never host: `try_build` reports that instead of falling back to `NoOpNetwork`.
+The hosting game is the server: it owns the simulation and plays its own character straight from it, with no connection to itself. Other players join with `NetConfig::client(address).with_server_code(code)`, given the address and the code the host sees in `ctx.network().certificate_code()`. `ctx.set_network(Box::new(NoOpNetwork))` leaves the match, dropping every connection. A browser can join but never host: `try_build` reports that instead of falling back to `NoOpNetwork`.
 
 ### Limits per player
 
@@ -59,7 +89,7 @@ The page has to be served over HTTPS, since browsers only allow WebTransport the
 
 ## Playing from the browser
 
-The browser client needs the WASM toolchain from [Running on Web](./platforms/web.md) installed first. Browsers cannot simply disable certificate validation the way native/mobile clients do, so connecting to a self-signed LAN server requires **pinning its certificate hash**:
+The browser client needs the WASM toolchain from [Running on Web](./platforms/web.md) installed first. Connecting to a self-signed LAN server requires **pinning its certificate hash**:
 
 1. **Start the server** and copy the hash it logs on startup:
 
@@ -76,4 +106,4 @@ The browser client needs the WASM toolchain from [Running on Web](./platforms/we
    cargo run --release --manifest-path examples/shooter_mp/Cargo.toml --target wasm32-unknown-unknown
    ```
 
-> Restart the server and the pinned hash goes stale — a fresh self-signed certificate is generated each run, so re-copy it and rebuild the client. Connecting to a CA-trusted `server_name` deployment needs no pinning: leave `SERVER_CERT_HASH_HEX` empty.
+> Restart the server and the pinned hash goes stale — a fresh self-signed certificate is generated each run, so re-copy it and rebuild the client. Connecting to a CA-trusted `server_name` deployment needs no pinning: leave `SERVER_CERT_HASH_HEX` empty. The Android and iOS clients have no argv either, and take the address and the hash from the same file.

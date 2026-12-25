@@ -3,6 +3,7 @@ name = "builder"
 description = "An internal build tool that extracts game metadata from example packages and generates a JSON manifest for the Redixel Web frontend."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true

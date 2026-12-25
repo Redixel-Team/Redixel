@@ -140,6 +140,18 @@ All changes must go through a Pull Request (PR).
 - **Requirement:** Every new feature or bug fix must include relevant tests.
 - **Execution:** Ensure all unit tests pass locally by running `cargo test` before opening a PR.
 - **Integration:** If your feature affects the rendering pipeline, ensure it does not break existing examples.
+- **Sanitizers:** CI also runs the tests under AddressSanitizer, `fps-bench` under it with the Vulkan validation layers on, and `redixel-math`, `redixel-core` and the pure parts of `redixel-net` under Miri. Any memory or validation error fails it. To run the same on Linux, with the `vulkan-validationlayers` package and the nightly named in `.github/workflows/sanitizers.yml` (add the `miri` and `rust-src` components):
+
+  ```sh
+  export RUSTUP_TOOLCHAIN=nightly-YYYY-MM-DD
+  cargo miri test -p redixel-math -p redixel-core
+  cargo miri test -p redixel-net --lib -- --skip webtransport
+
+  export RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=0:allow_addr2line=1
+  cargo test --workspace --target x86_64-unknown-linux-gnu
+  cargo build -p fps-bench --target x86_64-unknown-linux-gnu
+  FPS_BENCH_QUADS=500 .github/scripts/vulkan-validated.sh target/x86_64-unknown-linux-gnu/debug/fps-bench /dev/null
+  ```
 
 ### 3\. Changelog
 
@@ -186,6 +198,7 @@ To run the same checks locally:
     - Tests (`cargo test`, with and without the `net` feature)
     - Build (`cargo build`, plus `cargo apk build` for Android)
     - Version and changelog (`.github/scripts/check-version.sh`)
+    - AddressSanitizer, Vulkan validation layers and Miri (Linux only)
 4.  **Code Review:** Request a review from a team member. You cannot merge your own code.
 5.  Once approved and the pipeline is green, the PR can be merged. The pipeline, except the version and changelog check, runs again on the target branch after the merge.
 

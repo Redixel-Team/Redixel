@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Net:** `NetConfig::peer_limits`, a `PeerLimits` with the memory a server holds for messages waiting to reach one peer (`send_queue_bytes`, 8 MiB by default) and the messages from one peer it hands to the game each tick (`messages_per_tick`, 256 by default). See `docs/multiplayer.md`.
 - **Net:** `NetConfig::with_server_code` and `NetworkManager::certificate_code`: a player joins a self-signed server by typing its 10-character code. Native only; browsers still need the whole hash.
 - **Core:** `NetworkManager::connect_error`: why a client failed to connect, telling a server that is not the one expected from one that did not answer.
+- **Tooling:** CI runs the engine under AddressSanitizer, the Vulkan validation layers and Miri, and fails on any memory or validation error.
 
 ### Changed
 

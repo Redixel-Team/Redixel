@@ -3,9 +3,12 @@ name: Build & Test
 on:
   pull_request:
     branches: ['main', 'develop', 'dev-*']
+  push:
+    branches: ['main', 'develop', 'dev-*']
 
+# A new commit in a PR cancels its previous run; each push has its own group, so no merge loses its run
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -363,6 +366,7 @@ jobs:
         run: cat benchmark_summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Comment Results on PR
+        if: github.event_name == 'pull_request'
         continue-on-error: true
         run: gh pr comment "${{ github.event.pull_request.number }}" --edit-last --create-if-none --body-file benchmark_summary.md
         env:

@@ -85,6 +85,13 @@ impl WindowManager {
         }
     }
 
+    /// Requests a physical surface size. Some display systems apply it
+    /// asynchronously and report the result in a later resize event.
+    pub fn request_surface_size(&self, width: u32, height: u32) -> Option<PhysicalSize<u32>> {
+        self.window
+            .request_surface_size(PhysicalSize::new(width, height).into())
+    }
+
     /// Updates the title bar with the configured title followed by the current
     /// FPS, and the network RTT in milliseconds when `rtt_ms` is `Some` (a
     /// connected client). No-op on WASM.

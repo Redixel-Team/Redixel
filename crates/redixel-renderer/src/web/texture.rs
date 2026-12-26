@@ -1,5 +1,5 @@
 use image::RgbaImage;
-use redixel_core::{RedixelError, TextureId};
+use redixel_core::{RedixelError, TextureFilter, TextureId};
 use wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, Device, Extent3d, FilterMode, Origin3d, Queue, Sampler,
@@ -20,11 +20,12 @@ use crate::decode::{
 /// sequentially. A slot stays `None` when its image failed to decode, costing
 /// a warning and a checkerboard rather than a dead frame.
 pub struct TextureRegistry {
-    layout:  BindGroupLayout,
-    sampler: Sampler,
-    default: BindGroup,
-    missing: BindGroup,
-    entries: Vec<Option<BindGroup>>,
+    layout:          BindGroupLayout,
+    nearest_sampler: Sampler,
+    linear_sampler:  Sampler,
+    default:         BindGroup,
+    missing:         BindGroup,
+    entries:         Vec<Option<BindGroup>>,
 }
 
 impl TextureRegistry {
@@ -54,8 +55,8 @@ impl TextureRegistry {
             ],
         });
 
-        let sampler: Sampler = device.create_sampler(&SamplerDescriptor {
-            label: Some("REDIXEL_TEXTURE_SAMPLER"),
+        let nearest_sampler: Sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("REDIXEL_TEXTURE_NEAREST_SAMPLER"),
             address_mode_u: AddressMode::ClampToEdge,
             address_mode_v: AddressMode::ClampToEdge,
             address_mode_w: AddressMode::ClampToEdge,
@@ -63,12 +64,21 @@ impl TextureRegistry {
             min_filter: FilterMode::Nearest,
             ..Default::default()
         });
+        let linear_sampler: Sampler = device.create_sampler(&SamplerDescriptor {
+            label: Some("REDIXEL_TEXTURE_LINEAR_SAMPLER"),
+            address_mode_u: AddressMode::ClampToEdge,
+            address_mode_v: AddressMode::ClampToEdge,
+            address_mode_w: AddressMode::ClampToEdge,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            ..Default::default()
+        });
 
         let default: BindGroup = Self::create_entry(
             device,
             queue,
             &layout,
-            &sampler,
+            &nearest_sampler,
             "REDIXEL_TEXTURE_DEFAULT",
             1,
             1,
@@ -79,7 +89,7 @@ impl TextureRegistry {
             device,
             queue,
             &layout,
-            &sampler,
+            &nearest_sampler,
             "REDIXEL_TEXTURE_MISSING",
             CHECKERBOARD_SIZE,
             CHECKERBOARD_SIZE,
@@ -88,7 +98,8 @@ impl TextureRegistry {
 
         Self {
             layout,
-            sampler,
+            nearest_sampler,
+            linear_sampler,
             default,
             missing,
             entries: Vec::new(),
@@ -106,12 +117,25 @@ impl TextureRegistry {
     /// The slot is emptied first, so a failed reload of an id that already held
     /// an image falls back to the checkerboard rather than leaving the stale one.
     pub fn upload(&mut self, device: &Device, queue: &Queue, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
+        self.upload_filtered(device, queue, id, bytes, TextureFilter::Nearest)
+    }
+
+    /// Decodes `bytes` like [`upload`](Self::upload), choosing how the texture
+    /// is sampled when its draw size differs from its source dimensions.
+    pub fn upload_filtered(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        id: TextureId,
+        bytes: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), RedixelError> {
         *self.slot(id) = None;
 
         let rgba: RgbaImage = decode_rgba(bytes, device.limits().max_texture_dimension_2d)?;
         let (width, height): (u32, u32) = rgba.dimensions();
 
-        self.upload_rgba(device, queue, id, width, height, &rgba)
+        self.upload_rgba_filtered(device, queue, id, width, height, &rgba, filter)
     }
 
     /// Uploads tightly packed RGBA8 `texels` into the slot named by `id`,
@@ -125,12 +149,31 @@ impl TextureRegistry {
         height: u32,
         texels: &[u8],
     ) -> Result<(), RedixelError> {
+        self.upload_rgba_filtered(device, queue, id, width, height, texels, TextureFilter::Nearest)
+    }
+
+    /// [`upload_rgba`](Self::upload_rgba) with an explicit sampling mode.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_rgba_filtered(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), RedixelError> {
         *self.slot(id) = None;
         check_rgba(width, height, texels, device.limits().max_texture_dimension_2d)?;
 
         let label: String = format!("REDIXEL_TEXTURE_{}", id.index());
+        let sampler: &Sampler = match filter {
+            TextureFilter::Nearest => &self.nearest_sampler,
+            TextureFilter::Linear => &self.linear_sampler,
+        };
         let bind_group: BindGroup =
-            Self::create_entry(device, queue, &self.layout, &self.sampler, &label, width, height, texels);
+            Self::create_entry(device, queue, &self.layout, sampler, &label, width, height, texels);
 
         *self.slot(id) = Some(bind_group);
         Ok(())

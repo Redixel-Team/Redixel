@@ -5,7 +5,9 @@ use std::{borrow::Borrow, iter, mem::ManuallyDrop, num::NonZeroU64, sync::Arc, t
 
 use hal::{Adapter as _, CommandEncoder as _, Device as _, Instance as _, Queue as _, Surface as _};
 use raw_window_handle::HasDisplayHandle as _;
-use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureId, Viewport};
+use redixel_core::{
+    Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureFilter, TextureId, Viewport,
+};
 use redixel_math::{Color, Vec2};
 use redixel_profile as profile;
 use wgpu_hal as hal;
@@ -270,8 +272,8 @@ pub(super) struct FrameInput<'a> {
 pub(super) trait Backend: Send {
     /// Decodes `bytes` into `id`'s slot. The slot is emptied first, so a
     /// failed reload falls back to the checkerboard rather than keeping a
-    /// stale image.
-    fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError>;
+    /// stale image. `filter` picks the sampler the texture is read through.
+    fn load_texture(&mut self, id: TextureId, bytes: &[u8], filter: TextureFilter) -> Result<(), RedixelError>;
     /// Uploads RGBA8 `texels` into `id`'s slot, emptied first likewise.
     fn load_texture_rgba(&mut self, id: TextureId, width: u32, height: u32, texels: &[u8]) -> Result<(), RedixelError>;
     fn suspend(&mut self);
@@ -465,9 +467,16 @@ impl<A: ApiExt> Gpu<A> {
         }
     }
 
-    /// Creates a texture from tightly packed RGBA8 texels, waiting for the
-    /// upload to finish.
-    fn upload(&mut self, label: &str, width: u32, height: u32, texels: &[u8]) -> Result<GpuTexture<A>, RedixelError> {
+    /// Creates a texture from tightly packed RGBA8 texels, read through
+    /// `filter`'s sampler, waiting for the upload to finish.
+    fn upload(
+        &mut self,
+        label: &str,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+        filter: ScaleFilter,
+    ) -> Result<GpuTexture<A>, RedixelError> {
         self.join_present();
 
         let mut upload: Upload<'_, A> = Upload {
@@ -477,10 +486,29 @@ impl<A: ApiExt> Gpu<A> {
             last_submitted: &mut self.last_submitted,
             encoder:        &mut self.upload_encoder,
             layout:         &self.pipelines.texture_layout,
-            sampler:        &self.pipelines.sampler,
+            sampler:        self.pipelines.sampler(filter),
         };
         // SAFETY: the present thread was just joined, so the queue is ours.
         unsafe { upload.texture(label, width, height, texels) }
+    }
+
+    /// Uploads RGBA8 `texels` into `id`'s slot, emptied first, read through
+    /// `filter`'s sampler.
+    fn upload_rgba(
+        &mut self,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        texels: &[u8],
+        filter: ScaleFilter,
+    ) -> Result<(), RedixelError> {
+        self.unload_texture(id);
+        check_rgba(width, height, texels, self.max_texture)?;
+
+        let label: String = format!("REDIXEL_TEXTURE_{}", id.index());
+        let texture: GpuTexture<A> = self.upload(&label, width, height, texels, filter)?;
+        self.textures.replace(id, Some(texture));
+        Ok(())
     }
 
     /// Empties `id`'s slot, so drawing with it renders the checkerboard.
@@ -889,21 +917,20 @@ impl<A: ApiExt> Gpu<A> {
 }
 
 impl<A: ApiExt> Backend for Gpu<A> {
-    fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
+    fn load_texture(&mut self, id: TextureId, bytes: &[u8], filter: TextureFilter) -> Result<(), RedixelError> {
         self.unload_texture(id);
 
         let rgba: image::RgbaImage = decode_rgba(bytes, self.max_texture)?;
         let (width, height): (u32, u32) = rgba.dimensions();
-        self.load_texture_rgba(id, width, height, &rgba)
+        let filter: ScaleFilter = match filter {
+            TextureFilter::Nearest => ScaleFilter::Nearest,
+            TextureFilter::Linear => ScaleFilter::Linear,
+        };
+        self.upload_rgba(id, width, height, &rgba, filter)
     }
 
     fn load_texture_rgba(&mut self, id: TextureId, width: u32, height: u32, texels: &[u8]) -> Result<(), RedixelError> {
-        self.unload_texture(id);
-        check_rgba(width, height, texels, self.max_texture)?;
-
-        let texture: GpuTexture<A> = self.upload(&format!("REDIXEL_TEXTURE_{}", id.index()), width, height, texels)?;
-        self.textures.replace(id, Some(texture));
-        Ok(())
+        self.upload_rgba(id, width, height, texels, ScaleFilter::Nearest)
     }
 
     fn suspend(&mut self) {

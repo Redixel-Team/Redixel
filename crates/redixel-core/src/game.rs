@@ -12,7 +12,7 @@ use crate::{
     net::NetworkManager,
     rect::Rect,
     resolution::InternalResolution,
-    texture::{TextureId, TextureRegion},
+    texture::{TextureFilter, TextureId, TextureRegion},
 };
 
 /// The entry point for user game logic.
@@ -224,6 +224,14 @@ pub trait GameContext<A: InputAction> {
     /// Height of the rendering surface in pixels.
     fn surface_height(&self) -> u32;
 
+    /// Requests a new rendering-surface size in physical pixels.
+    ///
+    /// Window systems may clamp or ignore the request. The actual applied size
+    /// is reported later through [`surface_width`](Self::surface_width) and
+    /// [`surface_height`](Self::surface_height). Headless contexts and custom
+    /// contexts that do not manage a window may leave the default no-op.
+    fn request_surface_size(&mut self, _width: u32, _height: u32) {}
+
     /// Returns a read-only view of the current input state.
     ///
     /// Use this to query actions, raw keys, and mouse state.
@@ -246,6 +254,16 @@ pub trait GameContext<A: InputAction> {
     /// `bytes` is the encoded file, not raw pixels. Prefer `include_bytes!`,
     /// which works identically on desktop, web, and mobile.
     fn load_texture(&mut self, bytes: &[u8]) -> TextureId;
+
+    /// Registers an image using the requested sampling mode.
+    ///
+    /// The default implementation keeps existing custom contexts compatible
+    /// by delegating to [`load_texture`](Self::load_texture). The engine
+    /// runtime honours the filter for the uploaded GPU texture.
+    fn load_texture_filtered(&mut self, bytes: &[u8], filter: TextureFilter) -> TextureId {
+        let _ = filter;
+        self.load_texture(bytes)
+    }
 
     /// Reads an image from disk and registers it, as [`load_texture`](Self::load_texture) does.
     ///

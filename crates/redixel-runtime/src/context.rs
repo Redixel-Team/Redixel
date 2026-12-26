@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Cursor};
 
 use redixel_core::{
-    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureId, TextureRegion,
+    Blend, Bloom, FontId, InternalResolution, Layer, Rect, RedixelError, TextureFilter, TextureId, TextureRegion,
     audio::{AudioChannel, AudioConfig, MusicOptions, SoundId, clamp_fade, clamp_pitch, clamp_volume},
     camera::{Camera2d, Camera3d},
     game::{GameContext, InputBind, InputQuery},
@@ -45,8 +45,9 @@ pub enum DrawCommand {
 /// game code may pass a temporary, and the upload happens later in the frame.
 #[derive(Debug, Clone)]
 pub struct TextureRequest {
-    pub id:    TextureId,
-    pub bytes: Vec<u8>,
+    pub id:     TextureId,
+    pub bytes:  Vec<u8>,
+    pub filter: TextureFilter,
 }
 
 /// An audio command buffered by `GameContext` and flushed by the runtime, its
@@ -116,6 +117,7 @@ pub struct Context<A: InputAction> {
     fixed_alpha: f64,
     surface_width: u32,
     surface_height: u32,
+    surface_size_request: Option<(u32, u32)>,
     next_texture_id: u32,
     texture_sizes: HashMap<TextureId, (u32, u32)>,
     next_sound_id: u32,
@@ -158,6 +160,7 @@ impl<A: InputAction> Context<A> {
             fixed_alpha: 0.0,
             surface_width: 0,
             surface_height: 0,
+            surface_size_request: None,
             next_texture_id: 0,
             texture_sizes: HashMap::new(),
             next_sound_id: 0,
@@ -216,13 +219,13 @@ impl<A: InputAction> Context<A> {
     }
 
     /// Reserves the next handle and queues `bytes` for the runtime to upload.
-    fn queue_texture(&mut self, bytes: Vec<u8>) -> TextureId {
+    fn queue_texture(&mut self, bytes: Vec<u8>, filter: TextureFilter) -> TextureId {
         let id: TextureId = self.reserve_texture_id();
         if let Some(size) = image_size(&bytes) {
             self.texture_sizes.insert(id, size);
         }
 
-        self.texture_requests.push(TextureRequest { id, bytes });
+        self.texture_requests.push(TextureRequest { id, bytes, filter });
         id
     }
 
@@ -283,6 +286,10 @@ impl<A: InputAction> Context<A> {
         self.input.set_resolution(window, self.internal_resolution);
     }
 
+    pub(crate) fn take_surface_size_request(&mut self) -> Option<(u32, u32)> {
+        self.surface_size_request.take()
+    }
+
     /// Advances input state machine. Called at the start of every frame,
     /// before OS events are processed.
     pub(crate) fn tick_input(&mut self) {
@@ -327,6 +334,7 @@ impl<A: InputAction> Context<A> {
     /// does, and the queues would otherwise grow for the life of the process.
     pub(crate) fn reset_frame(&mut self) {
         self.should_exit = false;
+        self.surface_size_request = None;
         self.commands.clear();
         self.layers.clear();
         self.fonts.trim();
@@ -437,6 +445,12 @@ impl<A: InputAction> GameContext<A> for Context<A> {
             .map_or(self.surface_height, |r: InternalResolution| r.height)
     }
 
+    fn request_surface_size(&mut self, width: u32, height: u32) {
+        if width > 0 && height > 0 {
+            self.surface_size_request = Some((width, height));
+        }
+    }
+
     fn input(&self) -> &dyn InputQuery<A> {
         &self.input
     }
@@ -446,13 +460,17 @@ impl<A: InputAction> GameContext<A> for Context<A> {
     }
 
     fn load_texture(&mut self, bytes: &[u8]) -> TextureId {
-        self.queue_texture(bytes.to_vec())
+        self.queue_texture(bytes.to_vec(), TextureFilter::Nearest)
+    }
+
+    fn load_texture_filtered(&mut self, bytes: &[u8], filter: TextureFilter) -> TextureId {
+        self.queue_texture(bytes.to_vec(), filter)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn load_texture_file(&mut self, path: &str) -> TextureId {
         match std::fs::read(path) {
-            Ok(bytes) => self.queue_texture(bytes),
+            Ok(bytes) => self.queue_texture(bytes, TextureFilter::Nearest),
             Err(e) => {
                 log::warn!("Failed to read texture '{path}': {e}. Drawing the missing-texture checkerboard.");
                 self.reserve_texture_id()

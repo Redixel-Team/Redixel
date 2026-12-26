@@ -15,7 +15,7 @@ mod textures;
 
 use std::sync::Arc;
 
-use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, RedixelError, TextureId};
+use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, RedixelError, TextureFilter, TextureId};
 use redixel_math::{Color, Vec2, Vec3};
 use wgpu_types::{AdapterInfo, Backends, PresentMode};
 use winit::{dpi::PhysicalSize, window::Window};
@@ -57,7 +57,17 @@ impl Renderer {
     /// The runtime issued `id` to game code before this ran, so a failure
     /// leaves the slot empty and draws against it render the checkerboard.
     pub fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
-        self.gpu.load_texture(id, bytes)
+        self.load_texture_filtered(id, bytes, TextureFilter::Nearest)
+    }
+
+    /// Decodes `bytes` and uploads the image with an explicit sampling mode.
+    pub fn load_texture_filtered(
+        &mut self,
+        id: TextureId,
+        bytes: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), RedixelError> {
+        self.gpu.load_texture(id, bytes, filter)
     }
 
     /// Uploads tightly packed sRGB RGBA8 `texels` into the slot named by `id`,

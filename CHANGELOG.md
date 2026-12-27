@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),  
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.9.0]
+
+### Added
+
+- **Core:** `GameContext::load_texture_filtered`, with `TextureFilter`: loads an image with linear filtering, so that smooth artwork does not look jagged when drawn at another size. `load_texture` keeps the hard edges of pixel art. `Renderer::load_texture_filtered` does the work.
+- **Core:** `GameContext::request_surface_size`: a game asks for another window size, in physical pixels, while it runs. The window system may adjust or ignore it.
+
 ## [0.8.0]
 
 ### Added

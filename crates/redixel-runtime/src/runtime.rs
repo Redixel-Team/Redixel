@@ -401,9 +401,9 @@ impl<G: Game> Runtime<G> {
     /// requested in `on_update` is resident by that frame's `on_render`.
     fn upload_textures(renderer: &mut Renderer, context: &mut Context<G::Action>) {
         for request in context.drain_texture_requests() {
-            let TextureRequest { id, bytes } = request;
+            let TextureRequest { id, bytes, filter } = request;
 
-            if let Err(e) = renderer.load_texture(id, &bytes) {
+            if let Err(e) = renderer.load_texture_filtered(id, &bytes, filter) {
                 log::warn!(
                     "Failed to load texture {}: {e}. Drawing the missing-texture checkerboard.",
                     id.index()
@@ -640,6 +640,13 @@ impl<G: Game> Runtime<G> {
             }
         }
 
+        if let Some((width, height)) = state.sim.context.take_surface_size_request()
+            && let Some(size) = state.window.request_surface_size(width, height)
+        {
+            state.renderer.resize(size);
+            state.sim.context.update_state(size.width, size.height);
+        }
+
         profile::phase("frame_end");
         state.sim.context.reset_frame();
         let limit: f64 = state.sim.context.frame_rate_limit.unwrap_or(0.0);
@@ -862,7 +869,8 @@ impl<G: Game> ApplicationHandler for Runtime<G> {
 mod tests {
     use mpsc::TryRecvError;
     use redixel_core::{
-        AudioChannel, GameContext, KeyCode, MusicOptions, Rect, SoundId, TextureId, TextureRegion, audio::MIN_PITCH,
+        AudioChannel, GameContext, KeyCode, MusicOptions, Rect, SoundId, TextureFilter, TextureId, TextureRegion,
+        audio::MIN_PITCH,
     };
     use redixel_math::{Color, Vec2};
     use redixel_renderer::QuadInstance;
@@ -1122,6 +1130,28 @@ mod tests {
     }
 
     #[test]
+    fn surface_size_request_keeps_the_latest_valid_size_and_drains_once() {
+        let mut ctx: Context<()> = Context::new();
+
+        ctx.request_surface_size(960, 540);
+        ctx.request_surface_size(0, 720);
+        ctx.request_surface_size(1920, 1080);
+
+        assert_eq!(ctx.take_surface_size_request(), Some((1920, 1080)));
+        assert_eq!(ctx.take_surface_size_request(), None);
+    }
+
+    #[test]
+    fn reset_frame_discards_an_unhandled_surface_size_request() {
+        let mut ctx: Context<()> = Context::new();
+        ctx.request_surface_size(1280, 720);
+
+        ctx.reset_frame();
+
+        assert_eq!(ctx.take_surface_size_request(), None);
+    }
+
+    #[test]
     fn load_texture_assigns_sequential_ids() {
         let mut ctx: Context<()> = Context::new();
 
@@ -1146,6 +1176,20 @@ mod tests {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].id, id);
         assert_eq!(requests[0].bytes, b"png bytes");
+        assert_eq!(requests[0].filter, TextureFilter::Nearest);
+    }
+
+    #[test]
+    fn filtered_texture_request_keeps_its_sampling_mode() {
+        let mut ctx: Context<()> = Context::new();
+        let id: TextureId = ctx.load_texture_filtered(b"smooth png", TextureFilter::Linear);
+
+        let requests: Vec<TextureRequest> = ctx.drain_texture_requests().collect();
+
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].id, id);
+        assert_eq!(requests[0].bytes, b"smooth png");
+        assert_eq!(requests[0].filter, TextureFilter::Linear);
     }
 
     #[test]

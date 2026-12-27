@@ -26,7 +26,7 @@ pub mod prelude {
         AudioChannel, Blend, Bloom, Camera2d, Camera3d, ClientId, ConnectError, FontId, Game, GameContext, InputAction,
         InputSource, InternalResolution, KeyCode, KeyState, Layer, MouseButton, MusicOptions, NetworkChannel,
         NetworkEvent, NetworkManager, NoOpNetwork, Projection, Ray, Rect, RedixelError, SERVER_ID, ScaleFilter,
-        ScaleMode, SequenceBuffer, SoundId, TextureId, TextureRegion, Touch, TouchId, TouchPhase,
+        ScaleMode, SequenceBuffer, SoundId, TextureFilter, TextureId, TextureRegion, Touch, TouchId, TouchPhase,
     };
     pub use redixel_math::{Color, Mat4, Vec2, Vec3};
     #[cfg(feature = "net")]

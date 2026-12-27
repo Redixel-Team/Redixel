@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use redixel_core::{Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureId, Viewport};
+use redixel_core::{
+    Blend, Bloom, Camera3d, InternalResolution, Layer, RedixelError, ScaleFilter, TextureFilter, TextureId, Viewport,
+};
 use redixel_math::{Color, Vec2, Vec3};
 use redixel_profile as profile;
 use wgpu::{
@@ -99,7 +101,18 @@ impl Renderer {
     /// to leave the handle usable: the slot stays empty and draws against it
     /// render the checkerboard.
     pub fn load_texture(&mut self, id: TextureId, bytes: &[u8]) -> Result<(), RedixelError> {
-        self.textures.upload(&self.device.device, &self.device.queue, id, bytes)
+        self.load_texture_filtered(id, bytes, TextureFilter::Nearest)
+    }
+
+    /// Decodes `bytes` and uploads the image with an explicit sampling mode.
+    pub fn load_texture_filtered(
+        &mut self,
+        id: TextureId,
+        bytes: &[u8],
+        filter: TextureFilter,
+    ) -> Result<(), RedixelError> {
+        self.textures
+            .upload_filtered(&self.device.device, &self.device.queue, id, bytes, filter)
     }
 
     /// Uploads tightly packed sRGB RGBA8 `texels` into the slot named by `id`,

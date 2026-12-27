@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "redixel-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "log",
  "redixel-math",
@@ -1328,11 +1328,11 @@ dependencies = [
 
 [[package]]
 name = "redixel-math"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "redixel-net"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytes",
  "js-sys",

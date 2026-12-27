@@ -29,4 +29,4 @@ pub use net::{
 };
 pub use rect::Rect;
 pub use resolution::{InternalResolution, ScaleFilter, ScaleMode, Viewport};
-pub use texture::{TextureId, TextureRegion};
+pub use texture::{TextureFilter, TextureId, TextureRegion};
